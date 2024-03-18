@@ -87,10 +87,17 @@ gates[[samples]] = gates_
 gs[[samples]] = cyto_setup(file.path(fcs_paths[samples]), details = FALSE, markers = FALSE)
 
 parent_node = "root"
-for (i in 2:5) {
+for (i in 2:6) {
   gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = parent_node)
   parent_node = paste(parent_node, gates[[samples]][[i]]@filterId, sep = "/")
 }
+
+gs_get_pop_paths(gs[[samples]])
+
+for (i in 7:length(nodelist)) {
+  gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
+}
+
 recompute(gs[[samples]])
 
 pop_counts = gs_pop_get_count_fast(gs[[samples]], format = "long")
@@ -111,10 +118,17 @@ gates[[samples]] = gates_
 gs[[samples]] = cyto_setup(file.path(fcs_paths[samples]), details = FALSE, markers = FALSE)
 
 parent_node = "root"
-for (i in 2:5) {
+for (i in 2:6) {
   gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = parent_node)
   parent_node = paste(parent_node, gates[[samples]][[i]]@filterId, sep = "/")
 }
+
+gs_get_pop_paths(gs[[samples]])
+
+for (i in 7:length(nodelist)) {
+  gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
+}
+
 recompute(gs[[samples]])
 
 pop_counts = rbind(pop_counts, gs_pop_get_count_fast(gs[[samples]], format = "long"))
