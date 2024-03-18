@@ -167,3 +167,13 @@ ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
   theme(legend.position = "none")
 
 ggsave("figures/hierarchical_gating_counts_comparison.pdf", width = 10, height = 10, units = "in")
+
+
+
+p <- ggcyto(gs[[1]][1:2], aes(x = `FJComp-R710-A`, y =  `FJComp-V595-A`), subset = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
+p
+
+p <- ggcyto(gs[[1]][1:2], aes(x = `FJComp-R710-A`, y =  `FJComp-V595-A`), subset = "root")
+p
+
+
