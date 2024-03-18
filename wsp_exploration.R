@@ -174,6 +174,7 @@ p <- ggcyto(gs[[1]][1:2], aes(x = `FJComp-R710-A`, y =  `FJComp-V595-A`), subset
 p
 
 p <- ggcyto(gs[[1]][1:2], aes(x = `FJComp-R710-A`, y =  `FJComp-V595-A`), subset = "root")
-p
+p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(gates[[samples]][[7]], col = "red")
+
 
 
