@@ -87,15 +87,15 @@ gates[[samples]] = gates_
 gs[[samples]] = cyto_setup(file.path(fcs_paths[samples]), details = FALSE, markers = FALSE)
 
 parent_node = "root"
-for (i in 2:6) {
+for (i in 2:7) {
   gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = parent_node)
   parent_node = paste(parent_node, gates[[samples]][[i]]@filterId, sep = "/")
 }
 
 gs_get_pop_paths(gs[[samples]])
 
-for (i in 7:length(nodelist)) {
-  gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
+for (i in 8:length(nodelist)) {
+  gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells/PB")
 }
 
 recompute(gs[[samples]])
@@ -118,15 +118,15 @@ gates[[samples]] = gates_
 gs[[samples]] = cyto_setup(file.path(fcs_paths[samples]), details = FALSE, markers = FALSE)
 
 parent_node = "root"
-for (i in 2:6) {
+for (i in 2:7) {
   gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = parent_node)
   parent_node = paste(parent_node, gates[[samples]][[i]]@filterId, sep = "/")
 }
 
 gs_get_pop_paths(gs[[samples]])
 
-for (i in 7:length(nodelist)) {
-  gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
+for (i in 8:length(nodelist)) {
+  gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells/PB")
 }
 
 recompute(gs[[samples]])
@@ -135,3 +135,33 @@ pop_counts = rbind(pop_counts, gs_pop_get_count_fast(gs[[samples]], format = "lo
 
 save(pop_counts, file = "data/pop_counts_hierarchical_gating.Rdata")
 
+merged_pop_counts_ = dplyr::select(pop_counts, sample = name, population = Population, count_R = Count)
+
+# Load the counts from the spreadsheets
+counts_amber = read_csv("tables/hierarchical_counts.csv")
+
+# convert counts_amber to long format, keep the column sample, all other column names should be in column population,
+# the values should go into column count_amber
+counts_amber_long = counts_amber %>% 
+  pivot_longer(-sample, names_to = "population", values_to = "count_amber")
+
+unique(counts_amber_long$population)
+unique(merged_pop_counts_$population)
+unique(pop_counts$Population)
+
+#add / to the population column
+counts_amber_long$population = paste0("/", counts_amber_long$population)
+
+# merge the two data frames
+merged_pop_counts = left_join(merged_pop_counts_, counts_amber_long, by = c("sample", "population"))
+
+unique(merged_pop_counts$population)
+# make a scatter plot of the counts from the two sources
+ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
+  geom_point() +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+  facet_wrap(~population, scales = "free") +
+  theme_minimal() +
+  labs(x = "counts stephan", y = "counts") +
+  # dont show legend
+  theme(legend.position = "none")
