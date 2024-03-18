@@ -166,4 +166,4 @@ ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
   # dont show legend
   theme(legend.position = "none")
 
-
+ggsave("figures/hierarchical_gating_counts_comparison.pdf", width = 10, height = 10, units = "in")
