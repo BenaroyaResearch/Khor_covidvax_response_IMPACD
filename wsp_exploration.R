@@ -87,10 +87,18 @@ gates[[samples]] = gates_
 gs[[samples]] = cyto_setup(file.path(fcs_paths[samples]), details = FALSE, markers = FALSE)
 
 parent_node = "root"
+gates[[samples]][[7]]@filterId = "PB+"
+
 for (i in 2:7) {
   gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = parent_node)
   parent_node = paste(parent_node, gates[[samples]][[i]]@filterId, sep = "/")
 }
+
+PBgate = booleanFilter(`!PB+`, filterId = 'PB')
+
+gs_get_pop_paths(gs[[samples]])
+
+gs_pop_add(gs[[samples]], PBgate, parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
 
 gs_get_pop_paths(gs[[samples]])
 
@@ -118,10 +126,18 @@ gates[[samples]] = gates_
 gs[[samples]] = cyto_setup(file.path(fcs_paths[samples]), details = FALSE, markers = FALSE)
 
 parent_node = "root"
+gates[[samples]][[7]]@filterId = "PB+"
+
 for (i in 2:7) {
   gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = parent_node)
   parent_node = paste(parent_node, gates[[samples]][[i]]@filterId, sep = "/")
 }
+
+PBgate = booleanFilter(`!PB+`, filterId = 'PB')
+
+gs_get_pop_paths(gs[[samples]])
+
+gs_pop_add(gs[[samples]], PBgate, parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
 
 gs_get_pop_paths(gs[[samples]])
 
@@ -156,6 +172,8 @@ counts_amber_long$population = paste0("/", counts_amber_long$population)
 merged_pop_counts = left_join(merged_pop_counts_, counts_amber_long, by = c("sample", "population"))
 
 unique(merged_pop_counts$population)
+merged_pop_counts = dplyr::filter(merged_pop_counts, population != "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells/PB+")
+
 # make a scatter plot of the counts from the two sources
 ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
   geom_point() +
@@ -171,10 +189,7 @@ ggsave("figures/hierarchical_gating_counts_comparison.pdf", width = 10, height =
 
 
 p <- ggcyto(gs[[1]][1:2], aes(x = `FJComp-R710-A`, y =  `FJComp-V595-A`), subset = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
-p
-
-p <- ggcyto(gs[[1]][1:2], aes(x = `FJComp-R710-A`, y =  `FJComp-V595-A`), subset = "root")
-p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(gates[[samples]][[7]], col = "red")
+p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(gates[[samples]][[7]], col = "red") + scale_fill_viridis_c() + geom_gate(PBgate, col = "blue")
 
 
 
