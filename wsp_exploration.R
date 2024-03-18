@@ -165,3 +165,5 @@ ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
   labs(x = "counts stephan", y = "counts") +
   # dont show legend
   theme(legend.position = "none")
+
+
