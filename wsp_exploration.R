@@ -91,6 +91,7 @@ for (i in 2:5) {
   gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = parent_node)
   parent_node = paste(parent_node, gates[[samples]][[i]]@filterId, sep = "/")
 }
+recompute(gs[[samples]])
 
 pop_counts = gs_pop_get_count_fast(gs[[samples]], format = "long")
 
@@ -114,5 +115,9 @@ for (i in 2:5) {
   gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = parent_node)
   parent_node = paste(parent_node, gates[[samples]][[i]]@filterId, sep = "/")
 }
+recompute(gs[[samples]])
 
 pop_counts = rbind(pop_counts, gs_pop_get_count_fast(gs[[samples]], format = "long"))
+
+save(pop_counts, file = "data/pop_counts_hierarchical_gating.Rdata")
+
