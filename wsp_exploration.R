@@ -404,41 +404,52 @@ merged_pop_counts = left_join(merged_pop_counts_, counts_amber_long, by = c("sam
 unique(merged_pop_counts$population)
 merged_pop_counts = dplyr::filter(merged_pop_counts, !is.na(count_amber))
 
+merged_pop_counts = merge(merged_pop_counts, dplyr::select(design, sample, batch, group))
+
 # make a scatter plot of the counts from the two sources
-ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
+ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = group)) +
   geom_point() +
   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
   facet_wrap(~population, scales = "free") +
   theme_minimal() +
-  labs(x = "counts stephan", y = "counts") +
+  labs(x = "counts stephan", y = "counts")
   # dont show legend
-  theme(legend.position = "none")
+  # theme(legend.position = "none")
 
-ggsave("figures/all_parameters_counts_comparison.pdf", width = 20, height = 20, units = "in")
+ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = batch)) +
+  geom_point() +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+  facet_wrap(~population, scales = "free") +
+  theme_minimal() +
+  labs(x = "counts stephan", y = "counts")
+
+ggsave("figures/all_parameters_counts_comparison.pdf", width = 12, height = 12, units = "in")
 
 # ---------------------------------------------------------------------------
-# Trace down discrepencies
+# Trace down discrepancies
 # ---------------------------------------------------------------------------
 # there are a bunch of entries where we get zero counts, but amber has non-zeros!
-merged_pop_counts$problems = abs((merged_pop_counts$count_amber - merged_pop_counts$count_R)) > 200
+merged_pop_counts$problems = abs((merged_pop_counts$count_amber - merged_pop_counts$count_R)) > 1000
 
-problems = dplyr::filter(merged_pop_counts, problems)
+problems = dplyr::filter(merged_pop_counts, problems, population == "/Live_Stringent/Barcode/IgG by CD19")
 unique(problems$sample)
 unique(problems$population)
 
 
 print(problems[1, ])
 
-batch_ = 13
-group_ = "preEnriched"
+batch_ = 12
+group_ = "enriched"
+# group_ = "pre"
 
-gate = "CCR6+ by CD19"
+gate = "IgG by CD19"
 subset = "/Live_Stringent/Barcode"
 
-thisGate = gates[[group_]][[batch_]][[4]]
+thisGate = gates[[group_]][[batch_]][[23]]
 print(thisGate)
 
-p <- ggcyto(gs[[group_]][[batch_]], aes(x = "FJComp-V660-A", y = "FJComp-R780-A"), subset = "root")
+p <- ggcyto(gs[[group_]][[batch_]], aes(x = "FJComp-R730-A", y = "FJComp-R780-A"), subset = subset)
 p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(thisGate, col = "red")
 
-# looking at this, it seems as if pre enriched and enriched files are mixed into this gs!
+# first pass: looking at this, it seems as if pre enriched and enriched files are mixed into this gs!
+# second pass:  the gates all looked good?
