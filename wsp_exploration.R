@@ -56,6 +56,9 @@ for (path_ in paths_) {
 }
 
 for (iRow in 1:nrow(design)) {
+  if (file.exists(design$transformed_fcs[iRow])) {
+    next
+  }
   ff = read.FCS(design$fcs_file[iRow], truncate_max_range = FALSE)
   ff_t = flowCore::transform(ff, transList_wsp)
   
@@ -224,10 +227,13 @@ gates = list()
 gs = list()
 
 # ---------------------------------------------------------------------------
-# Gate for the preEnriched samples
+# Setup data (batches, enriched/preEnriched)
 samples = "preEnriched"
 
-idx = 1 # id of the preEnriched sample in the flowJo workspace
+idxs = 1 # ids of the preEnriched sample in the flowJo workspace
+# can check for ID with gs_flowJo[[1]], gs_flowJo[[2]], gs_flowJo[[3]], ...
+# for the all parameter gatings, we need to go by "batch id"
+
 
 gates_ = list()
 for (i in 2:length(nodelist)) {
@@ -237,28 +243,126 @@ for (i in 2:length(nodelist)) {
 gates[[samples]] = gates_ 
 
 
-gs[[samples]] = cyto_setup(file.path(fcs_paths[samples]), details = FALSE, markers = FALSE)
+# take a look at the "by CD19" gates
+thisGate = gates_[[4]]
+print(names(thisGate@parameters))
+p <- ggcyto(gs_flowJo[[1]], aes(x = "FJComp-V660-A", y = "FJComp-R780-A"), subset = "root")
+p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(thisGate, col = "red")
+# I assume that Amber used CD19 to help her with gating
+# For IMPACD we can probably reduce this gate to use only the non CD19 component
 
-parent_node = "root"
-gates[[samples]][[7]]@filterId = "PB+"
+# we are going to have batch specific entries - it seems that every other sample is pre enriched/enriched
+# But I should be careful with this, and actually extract the file names (and batch id) from 
+# every entry in the gs
 
-for (i in 2:7) {
-  gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = parent_node)
-  parent_node = paste(parent_node, gates[[samples]][[i]]@filterId, sep = "/")
+samples = data.frame(samplename = sampleNames(gs_flowJo))
+samples$batch = as.numeric(gsub(".*Batch([0-9]+).*", "\\1", samples$samplename))
+samples$group = ifelse(grepl("PRE", samples$samplename), "pre", "enriched")
+
+# start building out gates
+gates = list()
+for (sample in c("pre", "enriched")) {
+  gates[[sample]] = list()
 }
 
-PBgate = booleanFilter(`!PB+`, filterId = 'PB')
-
-gs_get_pop_paths(gs[[samples]])
-
-gs_pop_add(gs[[samples]], PBgate, parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
-
-gs_get_pop_paths(gs[[samples]])
-
-for (i in 8:length(nodelist)) {
-  gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells/PB")
+for (iControl in 1:nrow(samples)) {
+  group_ = samples$group[iControl]
+  batch_ = samples$batch[iControl]
+  
+  gates_ = list()
+  for (i in 2:length(nodelist)) {
+    gates_[[i]] = gs_pop_get_gate(gs_flowJo, nodelist[i])[[iControl]]
+  }
+  
+  gates[[group_]][[batch_]] = gates_
 }
 
-recompute(gs[[samples]])
+# After organizing the gates, we need to organize the fcs files into gating sets
+# Let's see if we can build the gs objects with flowCore
 
-pop_counts = gs_pop_get_count_fast(gs[[samples]], format = "long")
+# first, add batch ID to design matrix:
+batch_ids1 = as.numeric(gsub(".*Batch([0-9]+).*", "\\1", design$sample))
+batch_ids2 = as.numeric(gsub(".*B([0-9]+).*", "\\1", design$sample))
+design$batch = batch_ids1
+design$batch[!is.na(batch_ids2)] = batch_ids2[!is.na(batch_ids2)]
+
+design$group = ifelse(grepl("PRE", design$sample), "pre", "enriched")
+
+gs = list()
+for (sample in c("pre", "enriched")) {
+  gs[[sample]] = list()
+}
+
+for (group_ in unique(design$group)) {
+  for (batch_ in unique(design$batch)) {
+    flowSet = read.flowSet(dplyr::filter(design, group == group_,
+                                                 batch == batch_)$transformed_fcs,
+                           truncate_max_range = FALSE)
+    
+    gs[[group_]][[batch_]] = GatingSet(flowSet)
+  }
+}
+
+fcs_data <- read.FCS(design$fcs_file[1])
+
+# Extract header information
+header_info <- fcs_data@description
+
+fcs_data <- read.FCS(design$transformed_fcs[1])
+
+# Extract header information
+header_info <- fcs_data@description
+# 
+# flowSet = read.flowSet(design$fcs_file[1:10], truncate_max_range = FALSE)
+# gsTest = GatingSet(flowSet)
+
+# gs[[samples]] = cyto_setup(file.path(fcs_paths[samples]), details = FALSE, markers = FALSE)
+
+
+
+for (group_ in unique(design$group)) {
+  for (batch_ in unique(design$batch)) {
+    parent_node = "root"
+    
+    for (i in 2:3) {
+      gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = parent_node)
+      parent_node = paste(parent_node, gates[[group_]][[batch_]][[i]]@filterId, sep = "/")
+    }
+  }
+}
+
+# look at the nodes, and pick where we want to continue from
+gs_get_pop_paths(gs[[1]][[1]])
+
+parent = "/Live_Stringent/Barcode"
+
+for (group_ in unique(design$group)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 4:length(nodelist)) {
+      gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = parent)
+    }
+  }
+}
+
+
+pop_counts = c()
+
+for (group_ in unique(design$group)) {
+  for (batch_ in unique(design$batch)) {
+    recompute(gs[[group_]][[batch_]])
+    
+    pop_counts = rbind(pop_counts, 
+                       gs_pop_get_count_fast(gs[[group_]][[batch_]], format = "long")
+                       )
+  }
+}
+
+p <- ggcyto(gs[[1]][[1]][1], aes(x = "FJComp-V660-A", y = "FJComp-R780-A"), subset = "root")
+p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(thisGate, col = "red")
+
+p <- ggcyto(gs_flowJo[[1]], aes(x = "FJComp-V660-A", y = "FJComp-R780-A"), subset = "root")
+p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(thisGate, col = "red")
+
+
+
+
