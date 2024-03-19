@@ -287,7 +287,9 @@ batch_ids2 = as.numeric(gsub(".*B([0-9]+).*", "\\1", design$sample))
 design$batch = batch_ids1
 design$batch[!is.na(batch_ids2)] = batch_ids2[!is.na(batch_ids2)]
 
-design$group = ifelse(grepl("PRE", design$sample), "pre", "enriched")
+design$group = ifelse(grepl("PRE|Pre", design$sample), "pre", "enriched")
+# x$group = ifelse(grepl("PRE|Pre", x$sample), "pre", "enriched")
+
 
 gs = list()
 for (sample in c("pre", "enriched")) {
@@ -296,6 +298,9 @@ for (sample in c("pre", "enriched")) {
 
 for (group_ in unique(design$group)) {
   for (batch_ in unique(design$batch)) {
+    samples_ = dplyr::filter(design, group == group_, batch == batch_)
+    
+    print(paste0("group: ", group_, " batch: ", batch_, " samples: ", nrow(samples_)))
     flowSet = read.flowSet(dplyr::filter(design, group == group_,
                                                  batch == batch_)$transformed_fcs,
                            truncate_max_range = FALSE)
@@ -360,7 +365,6 @@ for (group_ in unique(design$group)) {
   }
 }
 
-
 # First time I ran this, I got a lot of 0 events - reason was that the data I loaded into the gs was not transformed
 # I figured this out since the gs data had a range from 0-4000, while gs_flowJo ranged from 0 to 50
 # both plots here should look more or less identical (will probably be different fcs files, but the scale should be comparable)
@@ -372,4 +376,69 @@ p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(thisGate, col = "re
 
 
 
+save(pop_counts, file = "data/pop_counts_all_parameter_gating.Rdata")
 
+# ---------------------------------------------------------------------------
+# Compare the results to Ambers counts
+# ---------------------------------------------------------------------------
+merged_pop_counts_ = dplyr::select(pop_counts, sample = name, population = Population, count_R = Count)
+
+# Load the counts from the spreadsheets
+counts_amber = read_csv("tables/all_parameter_counts.csv")
+
+# convert counts_amber to long format, keep the column sample, all other column names should be in column population,
+# the values should go into column count_amber
+counts_amber_long = counts_amber %>% 
+  pivot_longer(-sample, names_to = "population", values_to = "count_amber")
+
+unique(counts_amber_long$population)
+unique(merged_pop_counts_$population)
+unique(pop_counts$Population)
+
+#add / to the population column
+counts_amber_long$population = paste0("/", counts_amber_long$population)
+
+# merge the two data frames
+merged_pop_counts = left_join(merged_pop_counts_, counts_amber_long, by = c("sample", "population"))
+
+unique(merged_pop_counts$population)
+merged_pop_counts = dplyr::filter(merged_pop_counts, !is.na(count_amber))
+
+# make a scatter plot of the counts from the two sources
+ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
+  geom_point() +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+  facet_wrap(~population, scales = "free") +
+  theme_minimal() +
+  labs(x = "counts stephan", y = "counts") +
+  # dont show legend
+  theme(legend.position = "none")
+
+ggsave("figures/all_parameters_counts_comparison.pdf", width = 20, height = 20, units = "in")
+
+# ---------------------------------------------------------------------------
+# Trace down discrepencies
+# ---------------------------------------------------------------------------
+# there are a bunch of entries where we get zero counts, but amber has non-zeros!
+merged_pop_counts$problems = abs((merged_pop_counts$count_amber - merged_pop_counts$count_R)) > 200
+
+problems = dplyr::filter(merged_pop_counts, problems)
+unique(problems$sample)
+unique(problems$population)
+
+
+print(problems[1, ])
+
+batch_ = 13
+group_ = "preEnriched"
+
+gate = "CCR6+ by CD19"
+subset = "/Live_Stringent/Barcode"
+
+thisGate = gates[[group_]][[batch_]][[4]]
+print(thisGate)
+
+p <- ggcyto(gs[[group_]][[batch_]], aes(x = "FJComp-V660-A", y = "FJComp-R780-A"), subset = "root")
+p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(thisGate, col = "red")
+
+# looking at this, it seems as if pre enriched and enriched files are mixed into this gs!
