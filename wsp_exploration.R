@@ -5,17 +5,18 @@ library(IMPACD)
 
 fcs_directory = "fcs_files"
 
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # Explore the hierarchical gating results first
+# ---------------------------------------------------------------------------
 wsfile = file.path(fcs_directory, "B cell panel/B cell_hierarchical gating/2024-03-07_HierarchicalGating_B cells_IC01-19_D1.wsp")
 ws = open_flowjo_xml(wsfile)
-
-wsfile = "/nfs/spribitzer/projects/Khor_covidvax_response/data/B cell panel/B cell_all parameter gating/2024-03-12 D1/2024-03-12_B cell_ALL parameters_D1.wsp"
-
 
 summary(ws)
 
 gs_flowJo = flowjo_to_gatingset(ws, 
                                 skip_faulty_gate = TRUE, 
+                                name = 1,
                                 path = file.path(fcs_directory, "all_bcell_fcs"))
 
 plot(gs_flowJo)
@@ -28,10 +29,9 @@ print(nodelist)
 trans <- gh_get_transformations(gs_flowJo[[1]])
 transList_wsp <- transformList(from = names(trans), trans)
 
-
-
-
-# create design matrix
+# ---------------------------------------------------------------------------
+# Create design matrix
+# ---------------------------------------------------------------------------
 fcs_files = list.files(file.path(fcs_directory, "all_bcell_fcs"), pattern = ".fcs$", full.names = TRUE)
 design = data.frame(fcs_file = fcs_files)
 
@@ -67,10 +67,13 @@ fcs_paths = paths_
 names(fcs_paths)[str_detect(fcs_paths, "enriched")] = "enriched"
 names(fcs_paths)[str_detect(fcs_paths, "pre")] = "preEnriched"
 
-
+# ---------------------------------------------------------------------------
+# Do the gating
+# ---------------------------------------------------------------------------
 gates = list()
 gs = list()
 
+# ---------------------------------------------------------------------------
 # Gate for the preEnriched samples
 samples = "preEnriched"
 
@@ -110,7 +113,8 @@ recompute(gs[[samples]])
 
 pop_counts = gs_pop_get_count_fast(gs[[samples]], format = "long")
 
-# Gate for the enriches samples
+# ---------------------------------------------------------------------------
+# Gate for the enriched samples
 samples = "enriched"
 
 idx = 2 # id of the preEnriched sample in the flowJo workspace
@@ -151,6 +155,9 @@ pop_counts = rbind(pop_counts, gs_pop_get_count_fast(gs[[samples]], format = "lo
 
 save(pop_counts, file = "data/pop_counts_hierarchical_gating.Rdata")
 
+# ---------------------------------------------------------------------------
+# Compare the results to Ambers counts
+# ---------------------------------------------------------------------------
 merged_pop_counts_ = dplyr::select(pop_counts, sample = name, population = Population, count_R = Count)
 
 # Load the counts from the spreadsheets
@@ -186,10 +193,72 @@ ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
 
 ggsave("figures/hierarchical_gating_counts_comparison.pdf", width = 10, height = 10, units = "in")
 
+# ---------------------------------------------------------------------------
+# Repeat for all parameters gating
+# ---------------------------------------------------------------------------
+wsfile = "/nfs/spribitzer/projects/Khor_covidvax_response/fcs_files/B cell panel/B cell_all parameter gating/2024-03-12 D1/2024-03-12_B cell_ALL parameters_D1.wsp"
+ws = open_flowjo_xml(wsfile)
+
+summary(ws)
+
+gs_flowJo = flowjo_to_gatingset(ws, 
+                                skip_faulty_gate = TRUE, 
+                                name = 1,
+                                path = "/nfs/spribitzer/projects/Khor_covidvax_response/fcs_files/all_bcell_fcs/")
+
+plot(gs_flowJo)
+
+nodelist = gs_get_pop_paths(gs_flowJo, path = 1)
+print(nodelist)
+
+gs_get_pop_paths(gs_flowJo) # show nodes with their gating hierarchy
+
+# load transformations
+trans <- gh_get_transformations(gs_flowJo[[1]])
+transList_wsp <- transformList(from = names(trans), trans)
+
+# ---------------------------------------------------------------------------
+# Do the gating
+# ---------------------------------------------------------------------------
+gates = list()
+gs = list()
+
+# ---------------------------------------------------------------------------
+# Gate for the preEnriched samples
+samples = "preEnriched"
+
+idx = 1 # id of the preEnriched sample in the flowJo workspace
+
+gates_ = list()
+for (i in 2:length(nodelist)) {
+  gates_[[i]] = gs_pop_get_gate(gs_flowJo, nodelist[i])[[idx]]
+}
+
+gates[[samples]] = gates_ 
 
 
-p <- ggcyto(gs[[1]][1:2], aes(x = `FJComp-R710-A`, y =  `FJComp-V595-A`), subset = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
-p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(gates[[samples]][[7]], col = "red") + scale_fill_viridis_c() + geom_gate(PBgate, col = "blue")
+gs[[samples]] = cyto_setup(file.path(fcs_paths[samples]), details = FALSE, markers = FALSE)
 
+parent_node = "root"
+gates[[samples]][[7]]@filterId = "PB+"
 
+for (i in 2:7) {
+  gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = parent_node)
+  parent_node = paste(parent_node, gates[[samples]][[i]]@filterId, sep = "/")
+}
 
+PBgate = booleanFilter(`!PB+`, filterId = 'PB')
+
+gs_get_pop_paths(gs[[samples]])
+
+gs_pop_add(gs[[samples]], PBgate, parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells")
+
+gs_get_pop_paths(gs[[samples]])
+
+for (i in 8:length(nodelist)) {
+  gs_pop_add(gs[[samples]], gates[[samples]][[i]], parent = "/Live_Stringent/Barcode_Stringent/LYM/CD19+ dump-/B cells/PB")
+}
+
+recompute(gs[[samples]])
+
+pop_counts = gs_pop_get_count_fast(gs[[samples]], format = "long")
