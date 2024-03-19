@@ -451,5 +451,21 @@ print(thisGate)
 p <- ggcyto(gs[[group_]][[batch_]], aes(x = "FJComp-R730-A", y = "FJComp-R780-A"), subset = subset)
 p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(thisGate, col = "red")
 
-# first pass: looking at this, it seems as if pre enriched and enriched files are mixed into this gs!
-# second pass:  the gates all looked good?
+
+batch_ = 19
+group_ = "enriched"
+# group_ = "pre"
+
+gate = "IgG by CD19"
+subset = "/Live_Stringent/Barcode"
+
+thisGate = gates[[group_]][[batch_]][[23]]
+print(thisGate)
+
+p <- ggcyto(gs[[group_]][[batch_]], aes(x = "FJComp-R730-A", y = "FJComp-R780-A"), subset = subset)
+p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(thisGate, col = "red")
+
+
+p <- ggcyto(gs_flowJo[[14]], aes(x = "FJComp-R730-A", y = "FJComp-R780-A"), subset = subset)
+p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(thisGate, col = "red")
+# looking at this, it seems at least as if the transformations are good?
