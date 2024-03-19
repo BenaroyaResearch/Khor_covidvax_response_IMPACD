@@ -43,10 +43,10 @@ design$control = str_detect(design$sample_name, "IC")
 
 fcs_transformed_directory = file.path(fcs_directory, "transformed_flow_data")
 
-design$transformed_fcs = "preEnriched"
-design$transformed_fcs[design$enriched] = "enriched"
+# design$transformed_fcs = "preEnriched"
+# design$transformed_fcs[design$enriched] = "enriched"
 
-design$transformed_fcs = file.path(fcs_transformed_directory, design$transformed_fcs, design$sample)
+design$transformed_fcs = file.path(fcs_transformed_directory, design$sample)
 
 # The first time I analyze this data set, I am actually loading and transforming the data
 
@@ -56,6 +56,7 @@ for (path_ in paths_) {
 }
 
 for (iRow in 1:nrow(design)) {
+  print(iRow)
   if (file.exists(design$transformed_fcs[iRow])) {
     next
   }
@@ -307,11 +308,13 @@ fcs_data <- read.FCS(design$fcs_file[1])
 
 # Extract header information
 header_info <- fcs_data@description
+header_info$transformation
 
 fcs_data <- read.FCS(design$transformed_fcs[1])
 
 # Extract header information
 header_info <- fcs_data@description
+header_info$transformation
 # 
 # flowSet = read.flowSet(design$fcs_file[1:10], truncate_max_range = FALSE)
 # gsTest = GatingSet(flowSet)
@@ -357,6 +360,10 @@ for (group_ in unique(design$group)) {
   }
 }
 
+
+# First time I ran this, I got a lot of 0 events - reason was that the data I loaded into the gs was not transformed
+# I figured this out since the gs data had a range from 0-4000, while gs_flowJo ranged from 0 to 50
+# both plots here should look more or less identical (will probably be different fcs files, but the scale should be comparable)
 p <- ggcyto(gs[[1]][[1]][1], aes(x = "FJComp-V660-A", y = "FJComp-R780-A"), subset = "root")
 p + geom_hex(bins = 64) + scale_fill_viridis_c() + geom_gate(thisGate, col = "red")
 
