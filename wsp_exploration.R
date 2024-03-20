@@ -212,6 +212,13 @@ ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
   labs(x = "counts stephan", y = "counts") +
   # reduce fontsize for facet labels
   theme(strip.text = element_text(size = 4)) +
+  # use scientific notation for axis ticks
+  # scale_x_continuous(labels = scales::scientific) +
+  # scale_y_continuous(labels = scales::scientific) +
+  # reduce fontsize for axis labels
+  theme(axis.text.x = element_text(size = 4),
+        axis.text.y = element_text(size = 4),
+        axis.title = element_text(size = 6)) +
  theme(legend.position = "none")
 
 ggsave("figures/hierarchical_gating_counts_comparison.pdf", width = 10, height = 5, units = "in")
@@ -476,7 +483,11 @@ ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
   labs(x = "counts stephan", y = "counts amber") +
 # dont show legend
   theme(legend.position = "none") + 
-  theme(strip.text = element_text(size = 6))
+  # reduce font size of axis text
+  theme(axis.text.x = element_text(size = 4),
+        axis.text.y = element_text(size = 4),
+        axis.title = element_text(size = 6)) +
+  theme(strip.text = element_text(size = 8))
 
 ggsave("figures/all_parameters_counts_comparison.pdf", width = 12, height = 5, units = "in")
 
