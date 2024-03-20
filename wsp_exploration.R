@@ -210,10 +210,11 @@ ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
   facet_wrap(~population, scales = "free") +
   theme_minimal() +
   labs(x = "counts stephan", y = "counts") +
-  # dont show legend
-  theme(legend.position = "none")
+  # reduce fontsize for facet labels
+  theme(strip.text = element_text(size = 4)) +
+ theme(legend.position = "none")
 
-ggsave("figures/hierarchical_gating_counts_comparison.pdf", width = 10, height = 10, units = "in")
+ggsave("figures/hierarchical_gating_counts_comparison.pdf", width = 10, height = 5, units = "in")
 
 
 # ---------------------------------------------------------------------------
@@ -446,35 +447,38 @@ merged_pop_counts = left_join(merged_pop_counts_, counts_amber_long, by = c("sam
 unique(merged_pop_counts$population)
 merged_pop_counts = dplyr::filter(merged_pop_counts, !is.na(count_amber))
 
-merged_pop_counts = merge(merged_pop_counts, dplyr::select(design, sample, batch, group))
+merged_pop_counts$shortPopulation = str_replace(merged_pop_counts$population, "/Live_Stringent/Barcode", "...")
 
-# make a scatter plot of the counts from the two sources
-ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = group)) +
-  geom_point() +
-  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
-  facet_wrap(~population, scales = "free") +
-  theme_minimal() +
-  labs(x = "counts stephan", y = "counts")
-  # dont show legend
-  # theme(legend.position = "none")
+# merged_pop_counts = merge(merged_pop_counts, dplyr::select(design, sample, batch, group))
 
-ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = batch)) +
-  geom_point() +
-  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
-  facet_wrap(~population, scales = "free") +
-  theme_minimal() +
-  labs(x = "counts stephan", y = "counts")
+# # make a scatter plot of the counts from the two sources
+# ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = group)) +
+#   geom_point() +
+#   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+#   facet_wrap(~population, scales = "free") +
+#   theme_minimal() +
+#   labs(x = "counts stephan", y = "counts")
+#   # dont show legend
+#   # theme(legend.position = "none")
+# 
+# ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = batch)) +
+#   geom_point() +
+#   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+#   facet_wrap(~population, scales = "free") +
+#   theme_minimal() +
+#   labs(x = "counts stephan", y = "counts")
 
 ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
   geom_point() +
   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
-  facet_wrap(~population, scales = "free") +
+  facet_wrap(~shortPopulation, scales = "free") +
   theme_minimal() +
-  labs(x = "counts stephan", y = "counts") +
+  labs(x = "counts stephan", y = "counts amber") +
 # dont show legend
-  theme(legend.position = "none")
+  theme(legend.position = "none") + 
+  theme(strip.text = element_text(size = 6))
 
-ggsave("figures/all_parameters_counts_comparison.pdf", width = 12, height = 12, units = "in")
+ggsave("figures/all_parameters_counts_comparison.pdf", width = 12, height = 5, units = "in")
 
 # ---------------------------------------------------------------------------
 # Track down discrepancies
