@@ -285,8 +285,10 @@ samples$group = ifelse(grepl("PRE", samples$samplename), "pre", "enriched")
 
 # start building out gates
 gates = list()
-for (sample in c("pre", "enriched")) {
-  gates[[sample]] = list()
+trans = list()
+for (group_ in c("pre", "enriched")) {
+  gates[[group_]] = list()
+  trans[[group_]] = list()
 }
 
 for (iControl in 1:nrow(samples)) {
@@ -299,9 +301,25 @@ for (iControl in 1:nrow(samples)) {
   }
   
   gates[[group_]][[batch_]] = gates_
+  
+  trans_ = gh_get_transformations(gs_flowJo[[iControl]])
+  trans[[group_]][[batch_]] <- transformList(from = names(trans_), trans_)
 }
 
-
+# ---------------------------------------------------------------------------
+# Transform fcs again
+# ---------------------------------------------------------------------------
+for (iRow in 1:nrow(design)) {
+  print(iRow)
+  # if (file.exists(design$transformed_fcs[iRow])) {
+  #   next
+  # }
+  ff = read.FCS(design$fcs_file[iRow], truncate_max_range = TRUE)
+  # ff = read.FCS(design$fcs_file[iRow], truncate_max_range = FALSE)
+  ff_t = flowCore::transform(ff, trans[[design$group[iRow]]][[design$batch[iRow]]])
+  
+  write.FCS(ff_t, file = design$transformed_fcs[iRow])
+}
 # ---------------------------------------------------------------------------
 # Setup gating sets
 # ---------------------------------------------------------------------------
@@ -447,6 +465,15 @@ ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = batch)) +
   theme_minimal() +
   labs(x = "counts stephan", y = "counts")
 
+ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
+  geom_point() +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+  facet_wrap(~population, scales = "free") +
+  theme_minimal() +
+  labs(x = "counts stephan", y = "counts") +
+# dont show legend
+  theme(legend.position = "none")
+
 ggsave("figures/all_parameters_counts_comparison.pdf", width = 12, height = 12, units = "in")
 
 # ---------------------------------------------------------------------------
@@ -468,7 +495,8 @@ ggsave("figures/all_parameters_counts_comparison.pdf", width = 12, height = 12, 
 # this must have messed with the projection during transformation! I regenerated
 # all the transformed fcs files using truncate_max_range = True and got perfect 
 # results for the heirarchical gating.
-# However, the all parameter gating was still off! The data 
+# However, the all parameter gating was still off! Turns out, I needed to import
+# transformations specifically for each batch!
 merged_pop_counts$problems = abs((merged_pop_counts$count_amber - merged_pop_counts$count_R)) > 1000
 
 problems = dplyr::filter(merged_pop_counts, problems, population == "/Live_Stringent/Barcode/IgG by CD19")
