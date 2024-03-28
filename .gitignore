@@ -3,3 +3,5 @@
 *.Rproj*
 fcs_files
 .Rproj.user
+.RData
+.Rhistory
