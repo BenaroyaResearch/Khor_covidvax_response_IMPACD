@@ -14,7 +14,7 @@ ws = open_flowjo_xml(wsfile)
 
 summary(ws)
 
-gs_flowJo = flowjo_to_gatingset(ws, 
+gs_flowJo_2 = flowjo_to_gatingset(ws, 
                                 skip_faulty_gate = TRUE, 
                                 name = 1,
                                 path = file.path(fcs_directory, "all_bcell_fcs"))
@@ -249,6 +249,65 @@ merged_pop_counts = merge(merged_pop_counts, dplyr::select(design, sample, batch
 
 # make a scatter plot of the counts from the two sources
 ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
+  geom_point() +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+  facet_wrap(~population, scales = "free") +
+  theme_bw() +
+  # reduce fontsize
+  theme(text = element_text(size = 6)) +
+  labs(x = "counts stephan", y = "counts") + 
+  # dont show legend
+  theme(legend.position = "none")
+
+ggsave("figures/hierarchical_and_all_pars.pdf", width = 12, height = 12, units = "in")
+
+
+# ---------------------------------------------------------------------------
+# Tracing down CXC3+
+# ---------------------------------------------------------------------------
+
+subset = dplyr::filter(merged_pop_counts, str_detect(population, "CXCR3"))
+
+ggplot(subset, aes(x = count_R, y = count_amber, color = sample)) +
+  geom_point() +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+  # facet_wrap(~population, scales = "free") +
+  theme_bw() +
+  # reduce fontsize
+  # theme(text = element_text(size = 6)) +
+  labs(x = "counts stephan", y = "counts") + 
+  # dont show legend
+  theme(legend.position = "none")
+
+ggplot(subset, aes(x = count_R, y = count_amber, color = factor(batch))) +
+  geom_point() +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+  # facet_wrap(~population, scales = "free") +
+  theme_bw() +
+  # reduce fontsize
+  # theme(text = element_text(size = 6)) +
+  labs(x = "counts stephan", y = "counts")
+
+subset_problems = dplyr::filter(subset, abs(count_R - count_amber) > 1000)
+
+# All the problematic samples come from batch preenriched16/enriched17!
+# But even more interestingly, the IC is not part of it!
+subset_IC = dplyr::filter(subset, str_detect(sample, "IC"), batch %in% c(16,17))
+# If I pull out the IC, the data looks perfect.
+
+# Are those samples being transformed differently?
+CXCR3_gate_idx = which(str_detect(nodelist, "CXCR3"))
+
+names(gates)
+CXCR3_gate_batch16 = gates[["pre"]][[16]][[CXCR3_gate_idx]]
+trans[["pre"]][[16]]
+
+# I don't think there is much I can do... I do no have access to any flowJo transformations
+# for those samples. They must be stored within a flowJo workspace that is different
+# from what I got. I will just exclude CXCR3 from the plot for now
+# make a scatter plot of the counts from the two sources
+ggplot(dplyr::filter(merged_pop_counts, !str_detect(population, "CXCR3")), 
+       aes(x = count_R, y = count_amber, color = sample)) +
   geom_point() +
   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
   facet_wrap(~population, scales = "free") +
