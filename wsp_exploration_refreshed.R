@@ -318,4 +318,4 @@ ggplot(dplyr::filter(merged_pop_counts, !str_detect(population, "CXCR3")),
   # dont show legend
   theme(legend.position = "none")
 
-ggsave("figures/hierarchical_and_all_pars.pdf", width = 12, height = 12, units = "in")
+ggsave("figures/hierarchical_and_all_pars.pdf", width = 12, height = 8, units = "in")
