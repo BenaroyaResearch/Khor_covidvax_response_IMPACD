@@ -94,10 +94,12 @@ for (path_ in paths_) {
   dir.create(path_, showWarnings = F, recursive = T)
 }
 
+# Everytime we get a new gating set/workspace, we need to transform the fcs files again.
 for (iRow in 1:nrow(design)) {
-  if (file.exists(design$transformed_fcs[iRow])) {
-    next
-  }
+  print(iRow)
+  # if (file.exists(design$transformed_fcs[iRow])) {
+    # next
+  # }
   ff = read.FCS(design$fcs_file[iRow], truncate_max_range = TRUE)
   # ff = read.FCS(design$fcs_file[iRow], truncate_max_range = FALSE)
   ff_t = flowCore::transform(ff, trans[[design$group[iRow]]][[design$batch[iRow]]])
@@ -246,7 +248,7 @@ merged_pop_counts = dplyr::filter(merged_pop_counts, !is.na(count_amber))
 merged_pop_counts = merge(merged_pop_counts, dplyr::select(design, sample, batch, sample))
 
 # make a scatter plot of the counts from the two sources
-ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = group)) +
+ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = sample)) +
   geom_point() +
   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
   facet_wrap(~population, scales = "free") +
