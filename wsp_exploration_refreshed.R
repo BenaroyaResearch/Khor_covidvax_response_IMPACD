@@ -49,6 +49,13 @@ design$group = ifelse(grepl("PRE|Pre", design$sample), "pre", "enriched")
 # ---------------------------------------------------------------------------
 # Get gates and transformations
 # ---------------------------------------------------------------------------
+# get the controls
+samples = data.frame(samplename = sampleNames(gs_flowJo))
+samples$batch = as.numeric(gsub(".*Batch([0-9]+).*", "\\1", samples$samplename))
+samples$group = ifelse(grepl("PRE", samples$samplename), "pre", "enriched")
+
+samples = dplyr::filter(samples, str_detect(samples$samplename, "IC"))
+
 
 # start building out gates
 gates = list()
@@ -123,13 +130,13 @@ for (group_ in unique(design$group)) {
   }
 }
 
-
 # ---------------------------------------------------------------------------
 # Gating
 # ---------------------------------------------------------------------------
 
 # Using plot(gs_flowJo), I reproduced the gating strategy Amber used. First,
 # we are going to go down to Barcode (just like she did before)
+
 
 print(nodelist)
 # barcode appears to be the fourth node, let's check:
@@ -166,15 +173,26 @@ parent = "/Live_Stringent/LYM/Barcode/CD19+ dump-"
 
 for (group_ in unique(design$group)) {
   for (batch_ in unique(design$batch)) {
+    gates[[group_]][[batch_]][[9]]@filterId = "PB-"
+  }
+}
+
+PBgate = booleanFilter(`!PB-`, filterId = 'PB')
+
+for (group_ in unique(design$group)) {
+  for (batch_ in unique(design$batch)) {
     
     parent_ = parent
     # Add B cells
     gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[8]], parent = parent_)
     parent_ = paste(parent_, gates[[group_]][[batch_]][[8]]@filterId, sep = "/")
       
-    # Add PB
+    # Add PB-
     gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[9]], parent = parent_)
-    parent_ = paste(parent_, gates[[group_]][[batch_]][[9]]@filterId, sep = "/")
+    
+    # Add PB
+    gs_pop_add(gs[[group_]][[batch_]], PBgate, parent = parent_)
+    parent_ = paste(parent_, PBgate@filterId, sep = "/")
       
     for (i in c(10, 11, 12, 13, 14)) {
       gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = parent_)
@@ -225,7 +243,7 @@ merged_pop_counts = left_join(merged_pop_counts_, counts_amber_long, by = c("sam
 unique(merged_pop_counts$population)
 merged_pop_counts = dplyr::filter(merged_pop_counts, !is.na(count_amber))
 
-merged_pop_counts = merge(merged_pop_counts, dplyr::select(design, sample, batch, group))
+merged_pop_counts = merge(merged_pop_counts, dplyr::select(design, sample, batch, sample))
 
 # make a scatter plot of the counts from the two sources
 ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = group)) +
@@ -233,8 +251,8 @@ ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = group)) +
   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
   facet_wrap(~population, scales = "free") +
   theme_minimal() +
-  labs(x = "counts stephan", y = "counts")
+  labs(x = "counts stephan", y = "counts") + 
   # dont show legend
-  # theme(legend.position = "none")
+  theme(legend.position = "none")
 
 ggsave("figures/hierarchical_and_all_pars.pdf", width = 12, height = 12, units = "in")
