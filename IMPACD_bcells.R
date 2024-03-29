@@ -1,0 +1,220 @@
+library(flowWorkspace)
+library(CytoML)
+library(tidyverse)
+library(IMPACD)
+
+fcs_directory = "fcs_files"
+
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Explore the hierarchical gating results first
+# ---------------------------------------------------------------------------
+wsfile = file.path(fcs_directory, "B cell panel/B cell_all parameter gating/2024-03-20 D2/2024-03-26_B cell_hierarchical_ALLparameter_Gates_D2.wsp")
+ws = open_flowjo_xml(wsfile)
+
+summary(ws)
+
+gs_flowJo = flowjo_to_gatingset(ws, 
+                                  skip_faulty_gate = TRUE, 
+                                  name = 1,
+                                  path = file.path(fcs_directory, "all_bcell_fcs"))
+
+plot(gs_flowJo)
+
+
+nodelist = gs_get_pop_paths(gs_flowJo, path = 1)
+print(nodelist)
+
+
+# ---------------------------------------------------------------------------
+# Create design matrix
+# ---------------------------------------------------------------------------
+fcs_files = list.files(file.path(fcs_directory, "all_bcell_fcs"), pattern = ".fcs$", full.names = TRUE)
+design = data.frame(fcs_file = fcs_files)
+
+design$sample = basename(design$fcs_file)
+design$sample_name = gsub(".fcs", "", design$sample)
+
+design$control = str_detect(design$sample_name, "IC")
+
+# add batch ID to design matrix:
+batch_ids1 = as.numeric(gsub(".*Batch([0-9]+).*", "\\1", design$sample))
+batch_ids2 = as.numeric(gsub(".*B([0-9]+).*", "\\1", design$sample))
+design$batch = batch_ids1
+design$batch[!is.na(batch_ids2)] = batch_ids2[!is.na(batch_ids2)]
+
+# identify study groups
+design$group = ifelse(grepl("PRE|Pre", design$sample), "pre", "enriched")
+
+# ---------------------------------------------------------------------------
+# Get gates and transformations
+# ---------------------------------------------------------------------------
+# get the controls
+samples = data.frame(samplename = sampleNames(gs_flowJo))
+samples$batch = as.numeric(gsub(".*Batch([0-9]+).*", "\\1", samples$samplename))
+samples$group = ifelse(grepl("PRE", samples$samplename), "pre", "enriched")
+
+samples = dplyr::filter(samples, str_detect(samples$samplename, "IC"))
+
+
+# start building out gates
+gates = list()
+trans = list()
+for (group_ in c("pre", "enriched")) {
+  gates[[group_]] = list()
+  trans[[group_]] = list()
+}
+
+for (iControl in 1:nrow(samples)) {
+  group_ = samples$group[iControl]
+  batch_ = samples$batch[iControl]
+  
+  gates_ = list()
+  for (i in 2:length(nodelist)) {
+    gates_[[i]] = gs_pop_get_gate(gs_flowJo, nodelist[i])[[iControl]]
+  }
+  
+  gates[[group_]][[batch_]] = gates_
+  
+  trans_ = gh_get_transformations(gs_flowJo[[iControl]])
+  trans[[group_]][[batch_]] <- transformList(from = names(trans_), trans_)
+}
+
+# ---------------------------------------------------------------------------
+# Transform fcs again
+# ---------------------------------------------------------------------------
+fcs_transformed_directory = file.path(fcs_directory, "transformed_flow_data")
+
+design$transformed_fcs = file.path(fcs_transformed_directory, design$sample)
+
+# The first time I analyze this data set, I am actually loading and transforming the data
+
+paths_ = unique(dirname(design$transformed_fcs))
+for (path_ in paths_) {
+  dir.create(path_, showWarnings = F, recursive = T)
+}
+
+# Everytime we get a new gating set/workspace, we need to transform the fcs files again.
+for (iRow in 1:nrow(design)) {
+  print(iRow)
+  if (file.exists(design$transformed_fcs[iRow])) {
+  next
+  }
+  ff = read.FCS(design$fcs_file[iRow], truncate_max_range = TRUE)
+  # ff = read.FCS(design$fcs_file[iRow], truncate_max_range = FALSE)
+  ff_t = flowCore::transform(ff, trans[[design$group[iRow]]][[design$batch[iRow]]])
+  
+  write.FCS(ff_t, file = design$transformed_fcs[iRow])
+}
+
+# ---------------------------------------------------------------------------
+# Setup gating sets
+# ---------------------------------------------------------------------------
+# After organizing the gates, we need to organize the fcs files into gating sets
+# instead of making folders and using symboling links (cyto_setup needs a folder to read files in)
+# let's see if we can build the gs objects with flowCore (flowSet() and GatingSet() )
+
+gs = list()
+for (sample in c("pre", "enriched")) {
+  gs[[sample]] = list()
+}
+
+for (group_ in unique(design$group)) {
+  for (batch_ in unique(design$batch)) {
+    samples_ = dplyr::filter(design, group == group_, batch == batch_)
+    
+    print(paste0("group: ", group_, " batch: ", batch_, " samples: ", nrow(samples_)))
+    flowSet = read.flowSet(dplyr::filter(design, group == group_,
+                                         batch == batch_)$transformed_fcs,
+                           truncate_max_range = FALSE)
+    
+    gs[[group_]][[batch_]] = GatingSet(flowSet)
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Root path
+# ---------------------------------------------------------------------------
+# [live stringent > LYM > Barcode > CD19+dump- > B cells > non-PBs] 
+
+print(nodelist)
+# barcode appears to be the fourth node, let's check:
+gate_ids = which(nodelist %in% c("Live_Stringent", "LYM", "Barcode", "CD19+ dump-", "B cells", "PB"))
+names(gate_ids) = c("Live_Stringent", "LYM", "Barcode", "CD19+ dump-", "B cells", "PB")
+
+# solve the PB gate
+for (group_ in unique(design$group)) {
+  for (batch_ in unique(design$batch)) {
+    gates[[group_]][[batch_]][[gate_ids["PB"]]]@filterId = "PB-"
+  }
+}
+
+names(gate_ids)[names(gate_ids) == "PB"] = "PB-"
+
+PBgate = booleanFilter(`!PB-`, filterId = 'PB')
+
+for (group_ in unique(design$group)) {
+  for (batch_ in unique(design$batch)) {
+    parent_node = "root"
+    
+    # root path everything but the PB- gate (since we don't want that as part of the path)
+    for (i in gate_ids[1:(length(gate_ids) - 1)] ) {
+      gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = parent_node)
+      parent_node = paste(parent_node, gates[[group_]][[batch_]][[i]]@filterId, sep = "/")
+    }
+    
+    # add PB- and PB gates
+    gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[gate_ids["PB-"]]], parent = parent_node)
+    gs_pop_add(gs[[group_]][[batch_]], PBgate, parent = parent_node)
+    
+    parent_node = paste(parent_node, PBgate@filterId, sep = "/")
+    }
+}
+
+root_path = parent_node
+
+level1_nodes = nodelist[c(5,6,15:length(nodelist))]
+level1_nodes
+
+gate_ids = which(nodelist %in% level1_nodes)
+names(gate_ids) = level1_nodes
+
+level1_gates = list()
+for (group_ in unique(design$group)) {
+  level1_gates[[group_]] = list()
+  
+  for (batch_ in unique(design$batch)) {
+    level1_gates[[group_]][[batch_]] = gates[[group_]][[batch_]][gate_ids]
+    names(level1_gates[[group_]][[batch_]]) = names(gate_ids)
+  }
+}
+
+# > head(gate_data)
+# name gate_type marker1 marker2 original_gate_position logical_gate transformed_gate_position
+# 1 CD49b+        1D Dy161Di             76.400000000000006        FALSE              c(138.34....
+# 2 CD49b-        1D Dy161Di             76.400000000000006        FALSE              c(138.34....
+gatemetadata = data.frame(name = level1_nodes, 
+                          gate_type = "2D", 
+                          marker1 = NA, 
+                          marker2 = NA, 
+                          original_gate_position = NA, 
+                          logical_gate = FALSE, 
+                          transformed_gate_position = NA)
+
+
+
+population_counts = list()
+for (group_ in unique(design$group)) {
+  population_counts[[group_]] = list()
+  
+  for (batch_ in unique(design$batch)) {
+    message(paste0("Stage 1 gating for batch ", batch_))
+    level1_paths = level1Gating(gs[[group_]][[batch_]], level1_nodes, gatemetadata, level1_gates[[group_]][[batch_]], root_path) 
+    
+    pop_counts_ = gs_pop_get_count_fast(gs[[group_]][[batch_]], format = "long")
+    population_counts[[group_]][[batch_]] = pop_counts_
+  }
+}
+
+gs_get_pop_paths(gs[[1]][[1]])
+
