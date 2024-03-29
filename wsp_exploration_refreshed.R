@@ -250,7 +250,9 @@ ggplot(merged_pop_counts, aes(x = count_R, y = count_amber, color = group)) +
   geom_point() +
   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
   facet_wrap(~population, scales = "free") +
-  theme_minimal() +
+  theme_bw() +
+  # reduce fontsize
+  theme(text = element_text(size = 6)) +
   labs(x = "counts stephan", y = "counts") + 
   # dont show legend
   theme(legend.position = "none")
