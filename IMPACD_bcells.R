@@ -208,8 +208,30 @@ for (group_ in unique(design$group)) {
   population_counts[[group_]] = list()
   
   for (batch_ in unique(design$batch)) {
-    message(paste0("Stage 1 gating for batch ", batch_))
+    message(paste0("Stage 1 gating for batch ", batch_, " in group ", group_))
     level1_paths = level1Gating(gs[[group_]][[batch_]], level1_nodes, gatemetadata, level1_gates[[group_]][[batch_]], root_path) 
+    
+    pop_counts_ = gs_pop_get_count_fast(gs[[group_]][[batch_]], format = "long")
+    population_counts[[group_]][[batch_]] = pop_counts_
+  }
+}
+population_counts_stage1 = population_counts
+
+gs_get_pop_paths(gs[[1]][[1]])
+
+
+population_counts = list()
+for (group_ in unique(design$group)) {
+  population_counts[[group_]] = list()
+  
+  for (batch_ in unique(design$batch)) {
+    message(paste0("Stage 2 gating for batch ", batch_, " in group ", group_))
+    level2_paths = level2Gating(gs[[group_]][[batch_]], 
+                                level1_nodes, gatemetadata, level1_gates[[group_]][[batch_]], 
+                                root_path,
+                                max_depth = 3,
+                                level1_nodes = level1_nodes,
+                                cellcountCutoff = 0) 
     
     pop_counts_ = gs_pop_get_count_fast(gs[[group_]][[batch_]], format = "long")
     population_counts[[group_]][[batch_]] = pop_counts_
@@ -217,4 +239,13 @@ for (group_ in unique(design$group)) {
 }
 
 gs_get_pop_paths(gs[[1]][[1]])
+
+counts = c()
+for (group_ in unique(design$group)) {
+  counts_ = bind_rows(population_counts[[group_]])
+  counts_$group = group_
+  counts = rbind(counts, counts_)
+}
+counts_stage2$PercentParent = counts_stage2$Count/counts_stage2$ParentCount*100
+counts_stage2$PercentParent[is.na(counts_stage2$PercentParent)] = NA
 
