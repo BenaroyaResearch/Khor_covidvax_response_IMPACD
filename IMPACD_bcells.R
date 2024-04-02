@@ -246,6 +246,74 @@ for (group_ in unique(design$group)) {
   counts_$group = group_
   counts = rbind(counts, counts_)
 }
-counts_stage2$PercentParent = counts_stage2$Count/counts_stage2$ParentCount*100
-counts_stage2$PercentParent[is.na(counts_stage2$PercentParent)] = NA
+counts$PercentParent = counts$Count/counts$ParentCount*100
+counts$PercentParent[is.na(counts$PercentParent)] = NA
+
+counts$rootPath = root_path
+
+# save to file
+dir.create("data", showWarnings = F, recursive = T)
+# write coutns to an Rdata file
+save(counts, file = "data/counts_Bcells.Rdata")
+
+# ---------------------------------------------------------------------------
+# second root path
+# ---------------------------------------------------------------------------
+
+parent_node = root_path
+
+print(nodelist)
+# barcode appears to be the fourth node, let's check:
+gate_ids = which(nodelist %in% c("RBD+"))
+names(gate_ids) = c("RBD+")
+
+
+for (group_ in unique(design$group)) {
+  for (batch_ in unique(design$batch)) {
+    # add RBD+ gate
+    gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[gate_ids["RBD+"]]], parent = parent_node)
+    
+  }
+}
+
+gs_get_pop_paths(gs[[1]][[1]])
+
+root_path = paste(parent_node, gates[[group_]][[batch_]][[gate_ids["RBD+"]]]@filterId, sep = "/")
+
+
+population_counts = list()
+for (group_ in unique(design$group)) {
+  population_counts[[group_]] = list()
+  
+  for (batch_ in unique(design$batch)) {
+    message(paste0("Stage 2 gating for batch ", batch_, " in group ", group_))
+    level2_paths = level2Gating(gs[[group_]][[batch_]], 
+                                level1_nodes, gatemetadata, level1_gates[[group_]][[batch_]], 
+                                root_path,
+                                max_depth = 3,
+                                level1_nodes = level1_nodes,
+                                cellcountCutoff = 0) 
+    
+    pop_counts_ = gs_pop_get_count_fast(gs[[group_]][[batch_]], format = "long")
+    population_counts[[group_]][[batch_]] = pop_counts_
+  }
+}
+
+counts2 = c()
+for (group_ in unique(design$group)) {
+  counts_ = bind_rows(population_counts[[group_]])
+  counts_$group = group_
+  counts2 = rbind(counts2, counts_)
+}
+counts2$PercentParent = counts2$Count/counts2$ParentCount*100
+counts2$PercentParent[is.na(counts2$PercentParent)] = NA
+
+counts2$rootPath = root_path
+
+counts = counts2
+
+dir.create("data", showWarnings = F, recursive = T)
+# write coutns to an Rdata file
+save(counts, file = "data/counts_Bcells.Rdata")
+
 
