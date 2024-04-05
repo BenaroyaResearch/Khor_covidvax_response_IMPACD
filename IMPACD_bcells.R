@@ -316,4 +316,35 @@ dir.create("data", showWarnings = F, recursive = T)
 # write coutns to an Rdata file
 save(counts, file = "data/counts_Bcells.Rdata")
 
+# ---------------------------------------------------------------------------
+# post processing
+# ---------------------------------------------------------------------------
 
+designBackup = design
+
+counts$rootPath = "all Bcells"
+counts$rootPath[str_detect(counts$Population, "RBD\\+")] = "antigen specific"
+
+unique(counts$rootPath)
+
+
+annotations_ = read_excel("tables/annotation_cleaned.xlsx", sheet = 1)
+
+# add a column ALid that is "AL" + the number, make sure the number is three digits, with leading zeros if needed
+annotations_$ALId = paste0("AL", formatC(as.numeric(annotations_$Alnumber), width = 3, format = "d", flag = "0"))
+annotations_ = dplyr::select(annotations_, -Alnumber)
+
+annotations_2 = read_excel("tables/annotation_cleaned.xlsx", sheet = 2)
+
+annotations = merge(annotations_, annotations_2, by = "testId") 
+
+# extract ALnumber from design$sample_name
+design$ALId = gsub(".*AL([0-9]+).*", "AL\\1", design$sample)
+design$ALId[design$control] = NA
+
+
+# merge annotations with design
+design = merge(annotations, design, by = "ALId", all.y = T)
+design$patientType[design$control] = "IC"
+
+                  
