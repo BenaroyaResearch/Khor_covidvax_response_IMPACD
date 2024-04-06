@@ -312,6 +312,11 @@ counts2$rootPath = root_path
 
 counts = counts2
 
+counts$rootPath = "all Bcells"
+counts$rootPath[str_detect(counts$Population, "RBD\\+")] = "antigen specific"
+
+unique(counts$rootPath)
+
 dir.create("data", showWarnings = F, recursive = T)
 # write coutns to an Rdata file
 save(counts, file = "data/counts_Bcells.Rdata")
@@ -321,12 +326,6 @@ save(counts, file = "data/counts_Bcells.Rdata")
 # ---------------------------------------------------------------------------
 
 designBackup = design
-
-counts$rootPath = "all Bcells"
-counts$rootPath[str_detect(counts$Population, "RBD\\+")] = "antigen specific"
-
-unique(counts$rootPath)
-
 
 annotations_ = read_excel("tables/annotation_cleaned.xlsx", sheet = 1)
 
@@ -347,4 +346,71 @@ design$ALId[design$control] = NA
 design = merge(annotations, design, by = "ALId", all.y = T)
 design$patientType[design$control] = "IC"
 
-                  
+# save design to Rdata
+save(design, file = "data/design_Bcells.Rdata")
+
+# ---------------------------------------------------------------------------
+# Modifier analysis
+design = dplyr::filter(design, patientType != "IC")
+design$studyGroup = design$patientType         
+
+allCounts = counts
+allCounts$PercentParent = allCounts$Count/allCounts$ParentCount*100
+
+countsList = list()
+summaries = list()
+stats = list()
+fullstats = list()
+
+results = list()
+
+for (group_ in unique(design$group)) {
+  for (rootPath_ in unique(allCounts$rootPath)) {
+    print(paste("Group: ", group_, " Root Path: ", rootPath_))
+    idx = paste0(group_, ", ", rootPath_)
+    
+    design_ = dplyr::filter(design, group == group_)
+    counts_ = dplyr::filter(allCounts, name %in% design_$sample, rootPath == rootPath_)
+    
+    counts_ = processGatingPaths(counts_, max_depth = 3)
+    counts_ = merge(counts_, 
+                    dplyr::select(design_, ALId, condition = studyGroup, sample),
+                    by.x = "name", by.y = "sample")
+    
+    countsList[[idx]] = counts_
+    
+    summaries[[idx]] = summarizePopulations(counts_)
+    
+    stats_ = generateStatistics(counts_, summaries[[idx]], "Control", c("Down Syndrome"))
+    
+    stats_ = processGatingPaths(stats_, max_depth = 3)
+    
+    fullstats[[idx]] = stats_
+    
+    stats_ = dplyr::filter(stats_, (group_1_median_count > 10 | group_2_median_count > 10))
+    # stats_stage2_cleaned$log2Fold[stats_stage2_cleaned$log2Fold == Inf] = 10
+    
+    if (nrow(stats_) == 0) {
+      next
+    }
+    
+    stats_$fdr = p.adjust(stats_$pvalue, method = "BH")
+    
+    stats[[idx]] = stats_
+    
+  }
+}
+
+for (group_ in unique(design$group)) {
+  for (rootPath_ in unique(allCounts$rootPath)) {
+    print(paste("Group: ", group_, " Root Path: ", rootPath_))
+    idx = paste0(group_, ", ", rootPath_)
+    
+    if (nrow(stats[[idx]])) {
+      next
+    }
+    results[[idx]] = modifierAnalysis(stats[[idx]], countsList[[idx]], p_cutoff = 0.05)
+  }
+}
+    
+    
