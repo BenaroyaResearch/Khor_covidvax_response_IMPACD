@@ -495,4 +495,32 @@ for (group_ in unique(combinedModifierResults$group)){
   
   write.csv(data_, file = paste0("results/modifierAnalysis_", group_, ".csv"), row.names = F, quote = F)
 }
-   
+
+
+uniqueSubsets = unique(combinedModifierResults$cellSubset)
+
+upsetPlotData = data.frame(cellSubset = uniqueSubsets)
+
+
+for (group_ in unique(combinedModifierResults$group)){
+  upsetPlotData[group_] = ifelse(upsetPlotData$cellSubset %in% combinedModifierResults$cellSubset[combinedModifierResults$group == group_], 1, 0)
+}
+
+unique(combinedModifierResults$group)
+names(fullstats)
+# "pre, antigen specific"  had no significant hits - have to add an empty column
+# upsetPlotData[names(fullstats)[2]] = 0
+
+ggUpset = upset(upsetPlotData,
+                nsets = length(names(fullstats)),
+                nintersects = 40,
+                # main.bar.color = colors$cellType[cellType_], sets.bar.color = colors$cellType[cellType_],
+                order.by = "freq",
+)
+
+ggUpset
+
+pdf(paste0("figures/upsetPlot_Bcell_subsets.pdf"), height = 3, width = 5)
+
+print(ggUpset)
+dev.off()
