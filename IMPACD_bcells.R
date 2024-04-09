@@ -426,13 +426,17 @@ combinedStats = dplyr::filter(combinedStats, depth > 0)
 combinedStats$cellSubset = sapply(combinedStats$path, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
 combinedStats$cellSubset = sapply(combinedStats$cellSubset, function(x) str_remove(x, "RBD\\+/"))
 
-uniqueSubsets = unique(combinedStats$cellSubset)
+uniqueSubsets = unique(dplyr::filter(combinedStats, fdr < 0.05)$cellSubset)
 
 upsetPlotData = data.frame(cellSubset = uniqueSubsets)
 
 
 for (group_ in unique(combinedStats$group)){
-  upsetPlotData[group_] = ifelse(upsetPlotData$cellSubset %in% combinedStats$cellSubset[combinedStats$group == group_], 1, 0)
+  upsetPlotData[group_] = ifelse(upsetPlotData$cellSubset %in% 
+                                   dplyr::filter(combinedStats, 
+                                                 group == group_,
+                                                 fdr < 0.05)$cellSubset,
+                                 1, 0)
 }
 
 unique(combinedStats$group)
@@ -463,7 +467,7 @@ for (group_ in names(stats)){
     dplyr::filter(depth > 0) %>%
     dplyr::select(cellSubset, log2Fold, pvalue, fdr, 
                   terminal_node, modifier_1, modifier_2, 
-                  root_node, depth
+                  root_node, depth,
                   group_1_name, group_2_name, 
                   group_1_median_pct_parent,group_2_median_pct_parent,
                   group_1_sd_pct_parent, group_2_sd_pct_parent,
