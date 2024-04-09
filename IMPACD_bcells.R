@@ -420,17 +420,13 @@ library(UpSetR)
 
 names(stats)
 
-uniqueSubsets = c()
-
 combinedStats = bind_rows(stats, .id = "group")
+combinedStats = dplyr::filter(combinedStats, depth > 0)
 
 combinedStats$cellSubset = sapply(combinedStats$path, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
 combinedStats$cellSubset = sapply(combinedStats$cellSubset, function(x) str_remove(x, "RBD\\+/"))
-  
-uniqueSubsets = c(uniqueSubsets, combinedStats$cellSubset)
 
-uniqueSubsets = unique(uniqueSubsets)
-uniqueSubsets = uniqueSubsets[8:length(uniqueSubsets)]
+uniqueSubsets = unique(combinedStats$cellSubset)
 
 upsetPlotData = data.frame(cellSubset = uniqueSubsets)
 
@@ -457,4 +453,46 @@ pdf(paste0("figures/upsetPlot_Bcell_subsets.pdf"), height = 3, width = 5)
 
 print(ggUpset)
 dev.off()
+
+
+dir.create("results", showWarnings = F, recursive = T)
+# write stats to a csv file
+for (group_ in names(stats)){
+  
+  data_ = stats[[group_]] %>% 
+    dplyr::filter(depth > 0) %>%
+    dplyr::select(cellSubset, log2Fold, pvalue, fdr, 
+                  terminal_node, modifier_1, modifier_2, 
+                  root_node,
+                  group_1_name, group_2_name, 
+                  group_1_median_pct_parent,group_2_median_pct_parent,
+                  group_1_sd_pct_parent, group_2_sd_pct_parent,
+                  group_1_median_count, group_2_median_count,
+                  group_1_sd_count,group_2_sd_count)
+  
+  write.csv(data_, file = paste0("results/stats_", group_, ".csv"), row.names = F)
+}
+
+
+combinedModifierResults = bind_rows(results, .id = "group")
+combinedModifierResults = dplyr::filter(combinedModifierResults, depth > 0)
+
+combinedModifierResults$cellSubset = sapply(combinedModifierResults$path, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
+combinedModifierResults$cellSubset = sapply(combinedModifierResults$cellSubset, function(x) str_remove(x, "RBD\\+/"))
+
+for (group_ in unique(combinedModifierResults$group)){
+  
+  data_ = combinedModifierResults %>% 
+    dplyr::filter(depth > 0, group == group_) %>%
+    dplyr::select(cellSubset, log2Fold, pvalue, fdr, 
+                  terminal_node, modifier_1, modifier_2, 
+                  root_node,
+                  group_1_name, group_2_name, 
+                  group_1_median_pct_parent,group_2_median_pct_parent,
+                  group_1_sd_pct_parent, group_2_sd_pct_parent,
+                  group_1_median_count, group_2_median_count,
+                  group_1_sd_count,group_2_sd_count)
+  
+  write.csv(data_, file = paste0("results/modifierAnalysis_", group_, ".csv"), row.names = F, quote = F)
+}
    
