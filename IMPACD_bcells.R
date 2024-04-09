@@ -406,11 +406,55 @@ for (group_ in unique(design$group)) {
     print(paste("Group: ", group_, " Root Path: ", rootPath_))
     idx = paste0(group_, ", ", rootPath_)
     
-    if (nrow(stats[[idx]])) {
+    if (is.null(stats[[idx]])) {
       next
     }
     results[[idx]] = modifierAnalysis(stats[[idx]], countsList[[idx]], p_cutoff = 0.05)
   }
 }
-    
-    
+
+# ---------------------------------------------------------------------------
+# Make an uspet plot (instead of a venn diagram)
+# ---------------------------------------------------------------------------    
+library(UpSetR)
+
+names(stats)
+
+uniqueSubsets = c()
+
+combinedStats = bind_rows(stats, .id = "group")
+
+combinedStats$cellSubset = sapply(combinedStats$path, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
+combinedStats$cellSubset = sapply(combinedStats$cellSubset, function(x) str_remove(x, "RBD\\+/"))
+  
+uniqueSubsets = c(uniqueSubsets, combinedStats$cellSubset)
+
+uniqueSubsets = unique(uniqueSubsets)
+uniqueSubsets = uniqueSubsets[8:length(uniqueSubsets)]
+
+upsetPlotData = data.frame(cellSubset = uniqueSubsets)
+
+
+for (group_ in unique(combinedStats$group)){
+  upsetPlotData[group_] = ifelse(upsetPlotData$cellSubset %in% combinedStats$cellSubset[combinedStats$group == group_], 1, 0)
+}
+
+unique(combinedStats$group)
+names(fullstats)
+# "pre, antigen specific"  had no significant hits - have to add an empty column
+upsetPlotData[names(fullstats)[2]] = 0
+
+ggUpset = upset(upsetPlotData,
+                          nsets = length(names(fullstats)),
+                          nintersects = 40,
+                          # main.bar.color = colors$cellType[cellType_], sets.bar.color = colors$cellType[cellType_],
+                          order.by = "freq",
+)
+
+ggUpset
+ 
+pdf(paste0("figures/upsetPlot_Bcell_subsets.pdf"), height = 3, width = 5)
+
+print(ggUpset)
+dev.off()
+   
