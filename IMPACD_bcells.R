@@ -639,5 +639,25 @@ for (marker in c("FCRL5+", "CD11c+", "CXCR5+", "IgG+")) {
     ggsave(fname, height = 4, width = 6)
 }
 
+for (marker in c("FCRL5+", "CD11c+", "CXCR5+", "IgG+")) {
+  countsData %>% 
+    dplyr::filter(compartment %in% c("pre, all Bcells", "enriched, antigen specific"),
+                  terminal_node == marker) %>%
+    ggplot(aes(x = timePoint, y = PercentParent)) +
+    geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) + 
+    # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+    geom_jitter(aes(fill = patientType), shape = 21, color = "#777777", size = 2, position=position_jitterdodge(dodge.width = 0.9)) + 
+    theme_bw() +
+    labs(x = "Time point", y = "Percent parent", fill = element_blank(), title = marker) +
+    # log scale
+    facet_grid(~compartment, scales = "free_y") +
+    scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+    scale_color_manual(values = c("#56B4E9", "#E69F00")) +
+    theme(legend.position = "none")
+  
+  fname = paste0("figures/", marker, "_byTimePoint_boxplot.pdf")
+  ggsave(fname, height = 4, width = 6)
+}
+
 
 
