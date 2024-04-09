@@ -520,7 +520,42 @@ ggUpset = upset(upsetPlotData,
 
 ggUpset
 
-pdf(paste0("figures/upsetPlot_Bcell_subsets.pdf"), height = 3, width = 5)
+pdf(paste0("figures/upsetPlot_Bcell_subsets_modifier_results.pdf"), height = 3, width = 5)
 
 print(ggUpset)
 dev.off()
+
+
+# Calculate RBD+ cells per 1 million Bcells
+# (Enriched-RBD+ * 1 million) / (Pre-B cells * 50)
+unique(annotations$longitudinalDrawDescription)
+RBD = annotations
+
+for (ALId_ in RBD$ALId) {
+  
+  pre_name = design$sample[design$ALId == ALId_ & design$group == "pre"]
+  enriched_name = design$sample[design$ALId == ALId_ & design$group == "enriched"]
+  
+  RBD_count = dplyr::filter(allCounts, 
+                            name == enriched_name, 
+                            Population == "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/PB/RBD+")$Count
+  PreBcells = dplyr::filter(allCounts, 
+                            name == pre_name, 
+                            Population == "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells")$Count
+  
+  RBD$RBD_count[RBD$ALId == ALId_] = RBD_count
+  RBD$PreBcells[RBD$ALId == ALId_] = PreBcells
+  
+  RBD$RBDperMil = (RBD$RBD_count * 1e6) / (RBD$PreBcells * 50) 
+}
+
+# make a boxplot of RBD$RBDperMil, x axis and color by patientType
+ggplot(RBD, aes(x = patientType, y = RBDperMil, color = patientType)) +
+  geom_boxplot() +
+  theme_minimal() +
+  labs(title = "RBD+ cells per 1 million B cells", x = "Patient Type", y = "RBD+ cells per 1 million B cells") +
+  # log scale
+  scale_y_log10(limits = c(1,10000)) 
+
+  
+
