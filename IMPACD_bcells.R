@@ -532,18 +532,27 @@ dev.off()
 # ---------------------------------------------------------------------------
 # assign time points
 # ---------------------------------------------------------------------------
-unique(annotations$longitudinalDrawDescription)
-T1 = c() #  pre vaccine (any time up to vaccine)
-T2 = c("Vax #2 delayed for five months - 7 - 14 days after Vax #2", "2 week post vax 2" ) # 7-14 days post vax (dose 2)
-T3 = c() # 30 days post dose 2
-others = c("Vax #2 delayed for 24 days - 6 months (+/- 3 weeks) after vax #2", "Vax #2 delayed for 24 days - 6 months (+/- 3 weeks) after vax #2")
+# read csv for time points
+timePoints = read.csv("tables/timePoints.csv", stringsAsFactors = F)
+
+
+# plot a histogram of the time points
+ggplot(timePoints, aes(x = timePoint)) +
+  geom_bar() +
+  theme_minimal() +
+  labs(title = "Time points", x = "Time point", y = "Count")
+
+ggsave("figures/timePoints_histogram.pdf")
+
+# merge time points with design
+design = merge(design, timePoints, by = "testId")
 
 # ---------------------------------------------------------------------------
 # Calculate RBD+ cells per 1 million Bcells
 # (Enriched-RBD+ * 1 million) / (Pre-B cells * 50)
 # ---------------------------------------------------------------------------
 
-RBD = annotations
+RBD = data.frame(ALId = unique(design$ALId))
 
 for (ALId_ in RBD$ALId) {
   
@@ -563,13 +572,18 @@ for (ALId_ in RBD$ALId) {
   RBD$RBDperMil = (RBD$RBD_count * 1e6) / (RBD$PreBcells * 50) 
 }
 
-# make a boxplot of RBD$RBDperMil, x axis and color by patientType
-ggplot(RBD, aes(x = patientType, y = RBDperMil, color = patientType)) +
-  geom_boxplot() +
-  theme_minimal() +
-  labs(title = "RBD+ cells per 1 million B cells", x = "Patient Type", y = "RBD+ cells per 1 million B cells") +
-  # log scale
-  scale_y_log10(limits = c(1,10000)) 
+design = merge(design, RBD, by = "ALId")
 
-  
+# make a boxplot of RBD$RBDperMil, x axis and color by patientType
+design %>% 
+  dplyr::select(patientType, RBDperMil, timePoint) %>%
+  distinct() %>%
+  ggplot(aes(x = timePoint, y = RBDperMil)) +
+    geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) + 
+    geom_jitter(aes(color = patientType), size = 2, position=position_jitter(0.1)) +
+    theme_bw() +
+    labs(title = "RBD+ cells per 1 million B cells", x = "Patient Type", y = "RBD+ cells per 1 million B cells") +
+    # log scale
+    scale_y_log10(limits = c(1,10000)) 
+
 
