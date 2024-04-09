@@ -574,18 +574,6 @@ for (ALId_ in RBD$ALId) {
 
 design = merge(design, RBD, by = "ALId")
 
-# make a boxplot of RBD$RBDperMil, x axis and color by patientType
-design %>% 
-  dplyr::select(patientType, RBDperMil, timePoint) %>%
-  distinct() %>%
-  ggplot(aes(x = timePoint, y = RBDperMil)) +
-    geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) + 
-    geom_jitter(aes(color = patientType), size = 2, position=position_jitter(0.1)) +
-    theme_bw() +
-    labs(title = "RBD+ cells per 1 million B cells", x = "Patient Type", y = "RBD+ cells per 1 million B cells") +
-    # log scale
-    scale_y_log10(limits = c(1,10000)) 
-
 design %>% 
   dplyr::select(patientType, RBDperMil, timePoint) %>%
   distinct() %>%
@@ -594,10 +582,14 @@ design %>%
   # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   geom_jitter(aes(fill = patientType), shape = 21, color = "#777777", size = 2, position=position_jitterdodge(dodge.width = 0.9)) + 
   theme_bw() +
-  labs(x = "Patient Type", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+  labs(x = "Time point", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
   # log scale
   scale_y_log10(limits = c(1,10000))+
   scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
   scale_color_manual(values = c("#56B4E9", "#E69F00"))
 
 ggsave("figures/RBDperMil_boxplot.pdf", height = 4, width = 6)
+
+# ---------------------------------------------------------------------------
+# Make Bernard count plots
+# ---------------------------------------------------------------------------
