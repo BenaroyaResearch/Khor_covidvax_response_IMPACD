@@ -463,7 +463,7 @@ for (group_ in names(stats)){
     dplyr::filter(depth > 0) %>%
     dplyr::select(cellSubset, log2Fold, pvalue, fdr, 
                   terminal_node, modifier_1, modifier_2, 
-                  root_node,
+                  root_node, depth
                   group_1_name, group_2_name, 
                   group_1_median_pct_parent,group_2_median_pct_parent,
                   group_1_sd_pct_parent, group_2_sd_pct_parent,
@@ -486,7 +486,7 @@ for (group_ in unique(combinedModifierResults$group)){
     dplyr::filter(depth > 0, group == group_) %>%
     dplyr::select(cellSubset, log2Fold, pvalue, fdr, 
                   terminal_node, modifier_1, modifier_2, 
-                  root_node,
+                  root_node, depth,
                   group_1_name, group_2_name, 
                   group_1_median_pct_parent,group_2_median_pct_parent,
                   group_1_sd_pct_parent, group_2_sd_pct_parent,
@@ -525,10 +525,20 @@ pdf(paste0("figures/upsetPlot_Bcell_subsets_modifier_results.pdf"), height = 3, 
 print(ggUpset)
 dev.off()
 
+# ---------------------------------------------------------------------------
+# assign time points
+# ---------------------------------------------------------------------------
+unique(annotations$longitudinalDrawDescription)
+T1 = c() #  pre vaccine (any time up to vaccine)
+T2 = c("Vax #2 delayed for five months - 7 - 14 days after Vax #2", "2 week post vax 2" ) # 7-14 days post vax (dose 2)
+T3 = c() # 30 days post dose 2
+others = c("Vax #2 delayed for 24 days - 6 months (+/- 3 weeks) after vax #2", "Vax #2 delayed for 24 days - 6 months (+/- 3 weeks) after vax #2")
 
+# ---------------------------------------------------------------------------
 # Calculate RBD+ cells per 1 million Bcells
 # (Enriched-RBD+ * 1 million) / (Pre-B cells * 50)
-unique(annotations$longitudinalDrawDescription)
+# ---------------------------------------------------------------------------
+
 RBD = annotations
 
 for (ALId_ in RBD$ALId) {
