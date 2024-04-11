@@ -805,3 +805,29 @@ pdf(paste0("figures/upsetPlot_Bcell_subsets_byTimePoint.pdf"), height = 3, width
 
 print(ggUpset)
 dev.off()
+
+uniqueSubsets = unique(combinedModifierResults$cellSubset)
+
+upsetPlotData = data.frame(cellSubset = uniqueSubsets)
+
+
+for (group_ in unique(combinedModifierResults$group)){
+  upsetPlotData[group_] = ifelse(upsetPlotData$cellSubset %in% combinedModifierResults$cellSubset[combinedModifierResults$group == group_], 1, 0)
+}
+
+unique(combinedModifierResults$group)
+
+ggUpset = upset(upsetPlotData,
+                nsets = length(unique(combinedModifierResults$group)),
+                nintersects = 40,
+                # main.bar.color = colors$cellType[cellType_], sets.bar.color = colors$cellType[cellType_],
+                order.by = "freq",
+)
+
+ggUpset
+
+pdf(paste0("figures/upsetPlot_Bcell_subsets_modifier_results_byTimePoint.pdf"), height = 3, width = 5)
+
+print(ggUpset)
+dev.off()
+
