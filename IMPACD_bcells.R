@@ -841,13 +841,20 @@ allCounts_ = dplyr::filter(allCounts, depth > 0, !str_detect(allCounts$name, "IC
 # # remove all rows that still start with "live_stringent"...those are paths that are part of the root path and not get remove by the abpve call
 # allCounts_$cellSubset = sapply(allCounts_$cellSubset, function(x) str_remove(x, "RBD\\+/"))
 
-counts_wide <- spread(dplyr::select(allCounts_, name, PercentParent, path), key = name, value = PercentParent)
+pctParent_wide <- spread(dplyr::select(allCounts_, name, PercentParent, path), key = name, value = PercentParent)
 
-counts_wide$cellSubset = sapply(counts_wide$path, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
+pctParent_wide$cellSubset = sapply(pctParent_wide$path, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
 
 # drop path and move cellSubset to first column
+pctParent_wide = dplyr::select(pctParent_wide, -path)
+pctParent_wide = dplyr::select(pctParent_wide, cellSubset, everything())
+
+# repeat the same for the actual counts - keep only subsets that satisy the median cutoff criterias
+# should be fine to use the cutoffs from "all_samples"?, or even better, use the filter criterias from our RNAseq approach!
+counts_wide <- spread(dplyr::select(allCounts_, name, Count, path), key = name, value = Count)
+
+counts_wide$cellSubset = sapply(counts_wide$path, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
 counts_wide = dplyr::select(counts_wide, -path)
 counts_wide = dplyr::select(counts_wide, cellSubset, everything())
 
-# repeat the same for the actual counts - keep only subsets that satisy the median cutoff criterias
-# should be fine to use the cutoffs from "all_samples"?
+counts_wide$medianCount = apply(dplyr::select(counts_wide, -cellSubset), 1, median, na.rm = T)
