@@ -374,7 +374,7 @@ for (group_ in unique(design$group)) {
     
     counts_ = processGatingPaths(counts_, max_depth = 3)
     counts_ = merge(counts_, 
-                    dplyr::select(design_, ALId, condition = studyGroup, sample),
+                    dplyr::select(design_, ALId, condition = patientType, sample),
                     by.x = "name", by.y = "sample")
     
     countsList[[idx]] = counts_
@@ -413,6 +413,8 @@ for (group_ in unique(design$group)) {
   }
 }
 
+# save to Rdata
+save(stats, fullstats, results, file = "data/analysis_Bcells.Rdata")
 # ---------------------------------------------------------------------------
 # Make an uspet plot (instead of a venn diagram)
 # ---------------------------------------------------------------------------    
@@ -660,4 +662,115 @@ for (marker in c("FCRL5+", "CD11c+", "CXCR5+", "IgG+")) {
 }
 
 
+# ---------------------------------------------------------------------------
+# Analysis by TimePoint
+# --------------------------------------------------------------------------- 
 
+summaries_timepoint = list()
+stats_timepoint = list()
+
+results_timepoint = list()
+counts_list_timepoint = list()
+
+for (group_ in unique(design$group)) {
+  for (timePoint_ in unique(design$timePoint)) {
+    for (rootPath_ in unique(allCounts$rootPath)) {
+      print(paste("Group: ", group_, " Timepoint: ", timePoint_, " Root Path: ", rootPath_))
+      idx = paste0(timePoint_, ", ", group_, ", ", rootPath_)
+      
+      design_ = dplyr::filter(design, group == group_, timePoint == timePoint_)
+      counts_ = dplyr::filter(allCounts, name %in% design_$sample, rootPath == rootPath_)
+      
+      counts_ = processGatingPaths(counts_, max_depth = 3)
+      counts_ = merge(counts_, 
+                      dplyr::select(design_, ALId, condition = patientType, sample),
+                      by.x = "name", by.y = "sample")
+      
+      counts_list_timepoint[[idx]] = counts_
+      
+      summaries_timepoint[[idx]] = summarizePopulations(counts_)
+      
+      stats_ = generateStatistics(counts_, summaries_timepoint[[idx]], "Control", c("Down Syndrome"))
+      
+      stats_ = processGatingPaths(stats_, max_depth = 3)
+      
+      stats_ = dplyr::filter(stats_, (group_1_median_count > 10 | group_2_median_count > 10))
+      # stats_stage2_cleaned$log2Fold[stats_stage2_cleaned$log2Fold == Inf] = 10
+      
+      if (nrow(stats_) == 0) {
+        next
+      }
+      
+      stats_$fdr = p.adjust(stats_$pvalue, method = "BH")
+      
+      stats_timepoint[[idx]] = stats_
+      
+    }
+  }
+}
+
+for (group_ in unique(design$group)) {
+  for (timePoint_ in unique(design$timePoint)) {
+    for (rootPath_ in unique(allCounts$rootPath)) {
+      print(paste("Group: ", group_, " Timepoint: ", timePoint_, " Root Path: ", rootPath_))
+      idx = paste0(timePoint_, ", ", group_, ", ", rootPath_)
+      
+      if (is.null(stats_timepoint[[idx]])) {
+        print("nothing to do here...")
+        next
+      }
+      results_timepoint[[idx]] = modifierAnalysis(stats_timepoint[[idx]], counts_list_timepoint[[idx]], p_cutoff = 0.05)
+    }
+  }
+}
+
+# save to Rdata
+save(stats_timepoint, counts_list_timepoint, summaries_timepoint, results_timepoint, file = "data/analysis_by_timepoint_Bcells.Rdata")
+
+combinedStats = bind_rows(stats_timepoint, .id = "group")
+combinedStats = dplyr::filter(combinedStats, depth > 0)
+
+combinedStats$cellSubset = sapply(combinedStats$path, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
+combinedStats$cellSubset = sapply(combinedStats$cellSubset, function(x) str_remove(x, "RBD\\+/"))
+
+uniqueSubsets = unique(dplyr::filter(combinedStats, fdr < 0.05)$cellSubset)
+
+dir.create("results/byTimePoint", showWarnings = F, recursive = T)
+# write stats to a csv file
+for (group_ in names(stats_timepoint)){
+  
+  data_ = combinedStats %>% 
+    dplyr::filter(depth > 0, group == group_) %>%
+    dplyr::select(cellSubset, log2Fold, pvalue, fdr, 
+                  terminal_node, modifier_1, modifier_2, 
+                  root_node, depth,
+                  group_1_name, group_2_name, 
+                  group_1_median_pct_parent,group_2_median_pct_parent,
+                  group_1_sd_pct_parent, group_2_sd_pct_parent,
+                  group_1_median_count, group_2_median_count,
+                  group_1_sd_count,group_2_sd_count)
+  
+  write.csv(data_, file = paste0("results/byTimePoint/stats_", group_, ".csv"), row.names = F)
+}
+
+combinedModifierResults = bind_rows(results_timepoint, .id = "group")
+combinedModifierResults = dplyr::filter(combinedModifierResults, depth > 0)
+
+combinedModifierResults$cellSubset = sapply(combinedModifierResults$path, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
+combinedModifierResults$cellSubset = sapply(combinedModifierResults$cellSubset, function(x) str_remove(x, "RBD\\+/"))
+
+for (group_ in unique(combinedModifierResults$group)){
+  
+  data_ = combinedModifierResults %>% 
+    dplyr::filter(depth > 0, group == group_) %>%
+    dplyr::select(cellSubset, log2Fold, pvalue, fdr, 
+                  terminal_node, modifier_1, modifier_2, 
+                  root_node, depth,
+                  group_1_name, group_2_name, 
+                  group_1_median_pct_parent,group_2_median_pct_parent,
+                  group_1_sd_pct_parent, group_2_sd_pct_parent,
+                  group_1_median_count, group_2_median_count,
+                  group_1_sd_count,group_2_sd_count)
+  
+  write.csv(data_, file = paste0("results/byTimePoint/modifierAnalysis_", group_, ".csv"), row.names = F, quote = F)
+}
