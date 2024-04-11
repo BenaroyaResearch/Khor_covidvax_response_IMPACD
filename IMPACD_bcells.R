@@ -2,6 +2,7 @@ library(flowWorkspace)
 library(CytoML)
 library(tidyverse)
 library(IMPACD)
+library(UpSetR)
 
 fcs_directory = "fcs_files"
 
@@ -774,3 +775,33 @@ for (group_ in unique(combinedModifierResults$group)){
   
   write.csv(data_, file = paste0("results/byTimePoint/modifierAnalysis_", group_, ".csv"), row.names = F, quote = F)
 }
+
+
+uniqueSubsets = unique(dplyr::filter(combinedStats, fdr < 0.05)$cellSubset)
+
+upsetPlotData = data.frame(cellSubset = uniqueSubsets)
+
+
+for (group_ in unique(combinedStats$group)){
+  upsetPlotData[group_] = ifelse(upsetPlotData$cellSubset %in% 
+                                   dplyr::filter(combinedStats, 
+                                                 group == group_,
+                                                 fdr < 0.05)$cellSubset,
+                                 1, 0)
+}
+
+unique(combinedStats$group)
+
+ggUpset = upset(upsetPlotData,
+                nsets = length(unique(combinedStats$group)),
+                nintersects = 40,
+                # main.bar.color = colors$cellType[cellType_], sets.bar.color = colors$cellType[cellType_],
+                order.by = "freq",
+)
+
+ggUpset
+
+pdf(paste0("figures/upsetPlot_Bcell_subsets_byTimePoint.pdf"), height = 3, width = 5)
+
+print(ggUpset)
+dev.off()
