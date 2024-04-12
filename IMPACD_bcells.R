@@ -826,7 +826,8 @@ ggUpset = upset(upsetPlotData,
 
 ggUpset
 
-pdf(paste0("figures/upsetPlot_Bcell_subsets_modifier_results_byTimePoint.pdf"), height = 3, width = 5)
+pdf(paste0("figures/upsetPlot_Bcell_subsets_modifier_results_byTimePoint.pdf"), 
+    height = 3, width = 5)
 
 print(ggUpset)
 dev.off()
