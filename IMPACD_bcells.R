@@ -819,7 +819,7 @@ unique(combinedModifierResults$group)
 
 ggUpset = upset(upsetPlotData,
                 nsets = length(unique(combinedModifierResults$group)),
-                nintersects = 40,
+                nintersects = 80,
                 # main.bar.color = colors$cellType[cellType_], sets.bar.color = colors$cellType[cellType_],
                 order.by = "freq",
 )
@@ -895,12 +895,146 @@ pctParent_wide = dplyr::filter(pctParent_wide, cellSubset %in% significantSubset
 
 design_ag = design
 design_ag$sample_name = paste0(design_ag$sample_name, "_agspecific")
+design_ag$compartment = "ag specific"
 
+design$compartment = "all Bcells"
 design_model = rbind(design, design_ag)
 
-cellSubsets = data.frame(cellSubset = pctParent_wide$cellSubset)
+
+cellSubsets = data.frame(cellSubset = pctParent_wide$cellSubset, id = 1:nrow(pctParent_wide))
 
 cellSubsets$path = paste0("/", cellSubsets$cellSubset)
 
 cellSubsets = processGatingPaths(cellSubsets, max_depth = 3)
 cellSubsets = dplyr::select(cellSubsets, -path, -root_node)
+
+pctParent_wide = dplyr::select(pctParent_wide, -cellSubset)
+# -----------------------------------------------------------------------------
+# limma analysis
+# -----------------------------------------------------------------------------
+
+# ensure pctParent and design are in the same order
+x = colnames(pctParent_wide)
+x = x[!(x %in%  design_model$sample_name)]
+# this samples are missing from the annotation - will have to track down why!
+
+# y = dplyr::filter(design, sample_name %in% x)
+
+pctParent_wide = pctParent_wide[ , design_model$sample_name]
+
+y = pctParent_wide
+rownames(pctParent_wide) = cellSubsets$cellSubset
+
+logfc_cutoff = 0
+p_cutoff = 0.05
+
+designModel = list()
+designMat = list()
+vwts = list()
+contrasts = list()
+contrastCoefs = list()
+vfit = list()
+corfit = list()
+vfitEB = list()
+topTables = list()
+
+library(limma)
+
+modelName = "fullModel"
+folderName = "full_dataset"
+
+resultsDir = "modelling"
+dir.create(file.path(resultsDir, folderName), showWarnings = FALSE)
+dir.create(file.path(resultsDir, folderName, "subset_lists"), showWarnings = FALSE)
+dir.create(file.path(resultsDir, folderName, "plots"), showWarnings = FALSE)
+dir.create(file.path(resultsDir, folderName, "enrichment"), showWarnings = FALSE)
+
+designModel[[modelName]] = design_model
+
+table(designModel[[modelName]]$patientType)
+table(designModel[[modelName]]$timePoint)
+table(designModel[[modelName]]$group)
+table(designModel[[modelName]]$compartment)
+
+
+designModel[[modelName]]$levels = paste0(designModel[[modelName]]$patientType, "-",
+                                         designModel[[modelName]]$group, "-",
+                                         designModel[[modelName]]$compartment
+                                         )
+unique(designModel[[modelName]]$levels)
+
+designMat[[modelName]] = model.matrix(~ 0 + levels, 
+                                      data = designModel[[modelName]])
+
+print(colnames(designMat[[modelName]]))
+
+colnames(designMat[[modelName]]) = colnames(designMat[[modelName]]) %>%
+  str_remove_all("levels") %>%
+  str_remove_all("\\$|\\(|\\)") %>%
+  str_remove_all("___") %>%
+  str_remove_all("__") %>%
+  str_replace_all("\\:", "_") %>%
+  str_replace_all("-", "_") %>%
+  str_replace_all(" ", "_")
+
+print(colnames(designMat[[modelName]]))
+
+contrasts[[modelName]] = makeContrasts(
+    pre_all_bcells = Down_Syndrome_pre_all_Bcells - Control_pre_all_Bcells,
+    # pre_ag_specific = ,
+    # enriched_all_bcells = ,
+    # enriched_ag_specific = ,
+    levels = designMat[[modelName]])
+
+
+x  = complete.cases(pctParent_wide)
+# Now run the differential expression analysis
+# 1. calculate the voom weights
+vwts[[modelName]]  = voomWithQualityWeights(pctParent_wide, design = designMat[[modelName]], plot = T, span = 0.1)
+
+# 2. linear fit
+vfit[[modelName]] = lmFit(vwts[[modelName]], design = designMat[[modelName]])
+
+# 3. Calculate contrast coefficients
+contrastCoefs[[modelName]] = contrasts.fit(vfit[[modelName]], contrasts[[modelName]])
+
+# 4. Correct for multiple testing
+vfitEB[[modelName]] = eBayes(contrastCoefs[[modelName]])
+
+# Take a look at the results (guess we could also plot them)
+top.table = topTable(vfitEB[[modelName]], coef = 1, sort.by = "P", n = Inf)
+head(top.table, 20)
+# Looking at the top table of the first contrast, p values are not looking that good
+# So let's run the donor effect first before writing this to file
+
+topTables[[modelName]] = list()
+
+for (iContrast in 1:ncol(contrastCoefs[[modelName]])) {
+  contrastName = colnames(contrastCoefs[[modelName]])[iContrast]
+  
+  top.table = topTable(vfitEB[[modelName]], coef = iContrast, sort.by = "P", n = Inf)
+  setDT(top.table, keep.rownames = "gene")
+  
+  top.table = categorize(top.table, enrichmentCategories, logFC_cutoff = logfc_cutoff, p_cutoff = p_cutoff)
+  
+  top.table = top.table %>% 
+    arrange(adj.P.Val, desc(abs(logFC)))
+  
+  top.table_ = dplyr::filter(top.table, regulation != "unaffected")
+  # top.table_ = dplyr::filter(top.table)
+  
+  top.table_ = dplyr::select(top.table_, gene, logFC, adj.P.Val, regulation)
+  
+  out_file = paste0(contrastName, ".csv")
+  out_file = file.path(resultsDir, folderName, "gene_lists", out_file)
+  
+  write.csv(top.table_,
+            out_file,
+            row.names = F,
+            quote=F)
+  
+  top.table$contrast = contrastName
+  
+  
+  topTables[[modelName]][[contrastName]] = top.table
+}
