@@ -849,6 +849,9 @@ pctParent_wide$cellSubset = sapply(pctParent_wide$path, function(x) str_remove(x
 pctParent_wide = dplyr::select(pctParent_wide, -path)
 pctParent_wide = dplyr::select(pctParent_wide, cellSubset, everything())
 
+# remove ".fcs" from columnames
+colnames(pctParent_wide) = gsub("\\.fcs", "", colnames(pctParent_wide))
+
 # repeat the same for the actual counts - keep only subsets that satisy the median cutoff criterias
 # should be fine to use the cutoffs from "all_samples"?, or even better, use the filter criterias from our RNAseq approach!
 counts_wide <- spread(dplyr::select(allCounts_, name, Count, path), key = name, value = Count)
@@ -857,4 +860,47 @@ counts_wide$cellSubset = sapply(counts_wide$path, function(x) str_remove(x, "/Li
 counts_wide = dplyr::select(counts_wide, -path)
 counts_wide = dplyr::select(counts_wide, cellSubset, everything())
 
-counts_wide$medianCount = apply(dplyr::select(counts_wide, -cellSubset), 1, median, na.rm = T)
+colnames(counts_wide) = gsub("\\.fcs", "", colnames(counts_wide))
+# counts_wide$medianCount = apply(dplyr::select(counts_wide, -cellSubset), 1, median, na.rm = T)
+
+
+significantSubsets = unique(combinedStats$cellSubset)
+
+
+# extract all rows that start with /RBD+
+RBDplus_counts = dplyr::filter(counts_wide, str_detect(cellSubset, "RBD\\+"))
+counts_wide = dplyr::filter(counts_wide, !str_detect(cellSubset, "RBD\\+"))
+
+RBDplus_counts$cellSubset = sapply(RBDplus_counts$cellSubset, function(x) str_remove(x, "RBD\\+/"))
+
+# add _agspeficic to all column names that are not cellSubset
+colnames(RBDplus_counts)[!colnames(RBDplus_counts) %in% "cellSubset"] = paste0(colnames(RBDplus_counts)[!colnames(RBDplus_counts) %in% "cellSubset"], "_agspecific")
+
+counts_wide = merge(counts_wide, RBDplus_counts, by = "cellSubset", all.x = T, all.y = T)
+counts_wide = dplyr::filter(counts_wide, cellSubset %in% significantSubsets)
+
+
+# repeat for pct_parent
+RBDplus_pctParent = dplyr::filter(pctParent_wide, str_detect(cellSubset, "RBD\\+"))
+pctParent_wide = dplyr::filter(pctParent_wide, !str_detect(cellSubset, "RBD\\+"))
+
+RBDplus_pctParent$cellSubset = sapply(RBDplus_pctParent$cellSubset, function(x) str_remove(x, "RBD\\+/"))
+
+# add _agspeficic to all column names that are not cellSubset
+colnames(RBDplus_pctParent)[!colnames(RBDplus_pctParent) %in% "cellSubset"] = paste0(colnames(RBDplus_pctParent)[!colnames(RBDplus_pctParent) %in% "cellSubset"], "_agspecific")
+
+pctParent_wide = merge(pctParent_wide, RBDplus_pctParent, by = "cellSubset", all.x = T, all.y = T)
+pctParent_wide = dplyr::filter(pctParent_wide, cellSubset %in% significantSubsets)
+
+
+design_ag = design
+design_ag$sample_name = paste0(design_ag$sample_name, "_agspecific")
+
+design_model = rbind(design, design_ag)
+
+cellSubsets = data.frame(cellSubset = pctParent_wide$cellSubset)
+
+cellSubsets$path = paste0("/", cellSubsets$cellSubset)
+
+cellSubsets = processGatingPaths(cellSubsets, max_depth = 3)
+cellSubsets = dplyr::select(cellSubsets, -path, -root_node)
