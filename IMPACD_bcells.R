@@ -776,6 +776,9 @@ for (group_ in unique(combinedModifierResults$group)){
   write.csv(data_, file = paste0("results/byTimePoint/modifierAnalysis_", group_, ".csv"), row.names = F, quote = F)
 }
 
+# ---------------------------------------------------------------------------
+# upset plots
+# ---------------------------------------------------------------------------
 
 uniqueSubsets = unique(dplyr::filter(combinedStats, fdr < 0.05)$cellSubset)
 
@@ -794,14 +797,15 @@ unique(combinedStats$group)
 
 ggUpset = upset(upsetPlotData,
                 nsets = length(unique(combinedStats$group)),
-                nintersects = 40,
+                nintersects = 80,
                 # main.bar.color = colors$cellType[cellType_], sets.bar.color = colors$cellType[cellType_],
                 order.by = "freq",
 )
 
 ggUpset
 
-pdf(paste0("figures/upsetPlot_Bcell_subsets_byTimePoint.pdf"), height = 3, width = 5)
+pdf(paste0("figures/upsetPlot_Bcell_subsets_byTimePoint.pdf"), 
+    height = 8, width = 12)
 
 print(ggUpset)
 dev.off()
@@ -827,11 +831,49 @@ ggUpset = upset(upsetPlotData,
 ggUpset
 
 pdf(paste0("figures/upsetPlot_Bcell_subsets_modifier_results_byTimePoint.pdf"), 
-    height = 3, width = 5)
+    height = 7, width = 12)
 
 print(ggUpset)
 dev.off()
+# -----------------------------------------------------------------------------
+# better upset plots
+# -----------------------------------------------------------------------------
+combinedStats$timePoint = sapply(combinedStats$group, function(x) str_extract(x, "T[0-9]+"))
+combinedStats$enrichment = ifelse(str_detect(combinedStats$group, "enriched"), "enriched", "pre")
+combinedStats$specifity = ifelse(str_detect(combinedStats$group, "all Bcells"), "non", "antigen")
 
+groups = unique(dplyr::filter(combinedStats, 
+                              (enrichment == "enriched" & specifity == "antigen") | (enrichment == "pre" & specifity == "non"))$group)
+
+uniqueSubsets = unique(dplyr::filter(combinedStats, fdr < 0.05, group %in% groups)$cellSubset)
+
+upsetPlotData = data.frame(cellSubset = uniqueSubsets)
+
+
+for (group_ in groups){
+  upsetPlotData[group_] = ifelse(upsetPlotData$cellSubset %in% 
+                                   dplyr::filter(combinedStats, 
+                                                 group == group_,
+                                                 fdr < 0.05)$cellSubset,
+                                 1, 0)
+}
+
+unique(combinedStats$group)
+
+ggUpset = upset(upsetPlotData,
+                nsets = length(unique(combinedStats$group)),
+                nintersects = 80,
+                # main.bar.color = colors$cellType[cellType_], sets.bar.color = colors$cellType[cellType_],
+                order.by = "freq",
+)
+
+ggUpset
+
+pdf(paste0("figures/upsetPlot_Bcell_subsets_byTimePoint.pdf"), 
+    height = 8, width = 12)
+
+print(ggUpset)
+dev.off()
 
 # ---------------------------------------------------------------------------
 # Convert to a counts like object
@@ -910,6 +952,124 @@ cellSubsets = processGatingPaths(cellSubsets, max_depth = 3)
 cellSubsets = dplyr::select(cellSubsets, -path, -root_node)
 
 pctParent_wide = dplyr::select(pctParent_wide, -cellSubset)
+
+
+# -----------------------------------------------------------------------------
+# better scatter/box plots
+# -----------------------------------------------------------------------------
+design_model$timePoint = sapply(design_model$group, function(x) str_extract(x, "T[0-9]+"))
+design_model$enrichment = design_model$group
+design_model$specifity = ifelse(str_detect(design_model$compartment, "all Bcells"), "none", "antigen")
+
+# collect counts for level 1
+pctParentDataToPlot = c()
+
+design_ = dplyr::filter(design_model, 
+                        (enrichment == "enriched" & specifity == "antigen") | (enrichment == "pre" & specifity == "none"))
+
+  
+subsets_ = dplyr::filter(cellSubsets, depth == 1)
+
+counts_ = pctParent_wide[subsets_$cellSubset, design_$sample_name]
+counts_$cellSubset = rownames(counts_)
+# convert to long format using pivot_longer
+counts_ = pivot_longer(counts_, cols = -cellSubset, names_to = "sample", values_to = "PercentParent")
+  
+counts_ = merge(counts_, design_, by.x = "sample", by.y = "sample_name")
+
+counts_$compartment[counts_$compartment == "ag specific"] = "antigen specific"
+counts_$compartment = factor(counts_$compartment, levels = c("all Bcells", "antigen specific") )
+
+counts_ %>% 
+  # dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
+  ggplot(aes(x = timePoint, y = PercentParent)) +
+  geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) +
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  geom_jitter(aes(fill = patientType), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  theme_bw() +
+  labs(x = "Time point", y = "Percent parent", fill = element_blank(), title = "Level 1 populations by time point and antigen specificity") +
+  # log scale
+  facet_grid(cellSubset~compartment, scales = "free_y") +
+  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+  scale_color_manual(values = c("#56B4E9", "#E69F00")) +
+  theme(legend.position = "right")
+  
+fname = paste0("figures/level1_boxplot.pdf")
+ggsave(fname, height = 30, width = 6)
+
+# collect counts for IgG+
+pctParentDataToPlot = c()
+
+design_ = dplyr::filter(design_model, 
+                        (enrichment == "enriched" & specifity == "antigen") | (enrichment == "pre" & specifity == "none"))
+
+
+subsets_ = dplyr::filter(cellSubsets, depth == 2, modifier_1 == "IgG+")
+
+counts_ = pctParent_wide[subsets_$cellSubset, design_$sample_name]
+counts_$cellSubset = rownames(counts_)
+# convert to long format using pivot_longer
+counts_ = pivot_longer(counts_, cols = -cellSubset, names_to = "sample", values_to = "PercentParent")
+
+counts_ = merge(counts_, design_, by.x = "sample", by.y = "sample_name")
+
+counts_$compartment[counts_$compartment == "ag specific"] = "antigen specific"
+counts_$compartment = factor(counts_$compartment, levels = c("all Bcells", "antigen specific") )
+
+counts_ %>% 
+  # dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
+  ggplot(aes(x = timePoint, y = PercentParent)) +
+  geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) +
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  geom_jitter(aes(fill = patientType), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  theme_bw() +
+  labs(x = "Time point", y = "Percent parent", fill = element_blank(), title = "All IgG+ leafs by time point and antigen specificity") +
+  # log scale
+  facet_grid(cellSubset~compartment, scales = "free_y") +
+  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+  scale_color_manual(values = c("#56B4E9", "#E69F00")) +
+  theme(legend.position = "right")
+
+fname = paste0("figures/IgG+_all_subsets_boxplot.pdf")
+ggsave(fname, height = 29, width = 6)
+
+
+# collect counts for IgD+
+pctParentDataToPlot = c()
+
+design_ = dplyr::filter(design_model, 
+                        (enrichment == "enriched" & specifity == "antigen") | (enrichment == "pre" & specifity == "none"))
+
+
+subsets_ = dplyr::filter(cellSubsets, depth == 2, modifier_1 == "IgD+")
+
+counts_ = pctParent_wide[subsets_$cellSubset, design_$sample_name]
+counts_$cellSubset = rownames(counts_)
+# convert to long format using pivot_longer
+counts_ = pivot_longer(counts_, cols = -cellSubset, names_to = "sample", values_to = "PercentParent")
+
+counts_ = merge(counts_, design_, by.x = "sample", by.y = "sample_name")
+
+counts_$compartment[counts_$compartment == "ag specific"] = "antigen specific"
+counts_$compartment = factor(counts_$compartment, levels = c("all Bcells", "antigen specific") )
+
+counts_ %>% 
+  # dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
+  ggplot(aes(x = timePoint, y = PercentParent)) +
+  geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) +
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  geom_jitter(aes(fill = patientType), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  theme_bw() +
+  labs(x = "Time point", y = "Percent parent", fill = element_blank(), title = "All IgD+ leafs by time point and antigen specificity") +
+  # log scale
+  facet_grid(cellSubset~compartment, scales = "free_y") +
+  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+  scale_color_manual(values = c("#56B4E9", "#E69F00")) +
+  theme(legend.position = "right")
+
+fname = paste0("figures/IgD+_all_subsets_boxplot.pdf")
+ggsave(fname, height = 29, width = 6)
+
 # -----------------------------------------------------------------------------
 # limma analysis
 # -----------------------------------------------------------------------------
