@@ -980,9 +980,32 @@ counts_ = merge(counts_, design_, by.x = "sample", by.y = "sample_name")
 counts_$compartment[counts_$compartment == "ag specific"] = "antigen specific"
 counts_$compartment = factor(counts_$compartment, levels = c("all Bcells", "antigen specific") )
 
+stats_ = dplyr::filter(combinedStats,
+                       cellSubset %in% subsets_$cellSubset,
+                       (enrichment == "enriched" & specifity == "antigen") | (enrichment == "pre" & specifity == "non")
+                       ) %>%
+         dplyr::select(cellSubset, timePoint, enrichment, specifity,
+                       pvalue, fdr, group_1_median_pct_parent, group_2_median_pct_parent)
+
+stats_$compartment = if_else(stats_$specifity == "antigen", "antigen specific", "all Bcells")
+
+stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 10
+stats_$signif_position = if_else(stats_$signif_position > 100, 110, stats_$signif_position)
+# stats_ = stats_[stats_$cellSubset %in% c("CCR6+", "IgG+"),]
+
+stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
+
+stats_ = dplyr::filter(stats_, label != "")
+
+bar_width <- 0.2
+
+# convert timePoint to numeric
+counts_$timePoint = as.numeric(gsub("T", "", counts_$timePoint))
+stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
+
 counts_ %>% 
   # dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
-  ggplot(aes(x = timePoint, y = PercentParent)) +
+  ggplot(aes(x = as.factor(timePoint), y = PercentParent)) +
   geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) +
   # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   geom_jitter(aes(fill = patientType), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
@@ -992,8 +1015,12 @@ counts_ %>%
   facet_grid(cellSubset~compartment, scales = "free_y") +
   scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
   scale_color_manual(values = c("#56B4E9", "#E69F00")) +
-  theme(legend.position = "right")
+  theme(legend.position = "right") +
+  geom_text(data = stats_, aes(x = timePoint, y = signif_position, label = label), size = 7, vjust = 0.5) +
+  geom_segment(data = stats_, aes(x = timePoint - bar_width,
+                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 1)
   
+
 fname = paste0("figures/level1_boxplot.pdf")
 ggsave(fname, height = 30, width = 6)
 
@@ -1054,7 +1081,7 @@ counts_$compartment[counts_$compartment == "ag specific"] = "antigen specific"
 counts_$compartment = factor(counts_$compartment, levels = c("all Bcells", "antigen specific") )
 
 counts_ %>% 
-  # dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
+  dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
   ggplot(aes(x = timePoint, y = PercentParent)) +
   geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) +
   # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
@@ -1066,6 +1093,7 @@ counts_ %>%
   scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
   scale_color_manual(values = c("#56B4E9", "#E69F00")) +
   theme(legend.position = "right")
+  geom_signif(comparisons = list(c("group1", "group2"), c("group2", "group3")), textsize = 4, vjust = 0.5)
 
 fname = paste0("figures/IgD+_all_subsets_boxplot.pdf")
 ggsave(fname, height = 29, width = 6)
@@ -1082,6 +1110,8 @@ x = x[!(x %in%  design_model$sample_name)]
 # y = dplyr::filter(design, sample_name %in% x)
 
 pctParent_wide = pctParent_wide[ , design_model$sample_name]
+counts_wide = counts_wide[ , design_model$sample_name]
+
 
 y = pctParent_wide
 rownames(pctParent_wide) = cellSubsets$cellSubset
@@ -1148,8 +1178,35 @@ contrasts[[modelName]] = makeContrasts(
     levels = designMat[[modelName]])
 
 
-x  = complete.cases(pctParent_wide)
-# Now run the differential expression analysis
+# Normally we would run voom weigths, but this does not seem like the appropriate first step. I am instead going 
+# to do my own normalization. For this, I will use the counts data and normalize by all Bcells or the antigen specific compartments.
+
+Bcell_counts = dplyr::filter(allCounts, 
+                            name %in% design_model$sample, 
+                            Population == "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/PB") %>%
+              dplyr::select(name, totalBcells = Count)
+
+Bcell_counts = dplyr::filter(allCounts, 
+                             name %in% design_model$sample, 
+                             Population == "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/PB/RBD+") %>%
+                             dplyr::select(name, antigenSpecificCells = Count) %>%
+                merge(Bcell_counts, by = "name")
+
+design_model = merge(design_model, Bcell_counts, by.x = "sample", by.y = "name")
+
+
+
+counts_wide_CPM = counts_wide[, dplyr::filter(design_model, compartment == "all Bcells")$sample_name]
+# counts_wide_CPM_ = counts_wide_CPM / dplyr::filter(design_model, compartment == "all Bcells")$totalBcells * 1e6
+
+counts_wide_CPM = counts_wide[, dplyr::filter(design_model, compartment == "all Bcells")$sample_name]
+counts_wide_CPM_ = t(t(counts_wide_CPM*10^6) / dplyr::filter(design_model, compartment == "all Bcells")$totalBcells)
+
+counts_wide_CPM_2 = counts_wide[, dplyr::filter(design_model, compartment == "ag specific")$sample_name]
+counts_wide_CPM_2 = t(t(counts_wide_CPM_2*10^6) / dplyr::filter(design_model, compartment == "ag specific")$antigenSpecificCells)
+
+
+
 # 1. calculate the voom weights
 vwts[[modelName]]  = voomWithQualityWeights(pctParent_wide, design = designMat[[modelName]], plot = T, span = 0.1)
 
