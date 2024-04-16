@@ -989,8 +989,8 @@ stats_ = dplyr::filter(combinedStats,
 
 stats_$compartment = if_else(stats_$specifity == "antigen", "antigen specific", "all Bcells")
 
-stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 10
-stats_$signif_position = if_else(stats_$signif_position > 100, 110, stats_$signif_position)
+stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
+stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
 # stats_ = stats_[stats_$cellSubset %in% c("CCR6+", "IgG+"),]
 
 stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
@@ -1018,7 +1018,8 @@ counts_ %>%
   theme(legend.position = "right") +
   geom_text(data = stats_, aes(x = timePoint, y = signif_position, label = label), size = 7, vjust = 0.5) +
   geom_segment(data = stats_, aes(x = timePoint - bar_width,
-                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 1)
+                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 1) +
+  scale_y_continuous(expand = c(0.05, 0.2))
   
 
 fname = paste0("figures/level1_boxplot.pdf")
@@ -1043,19 +1044,46 @@ counts_ = merge(counts_, design_, by.x = "sample", by.y = "sample_name")
 counts_$compartment[counts_$compartment == "ag specific"] = "antigen specific"
 counts_$compartment = factor(counts_$compartment, levels = c("all Bcells", "antigen specific") )
 
+stats_ = dplyr::filter(combinedStats,
+                       cellSubset %in% subsets_$cellSubset,
+                       (enrichment == "enriched" & specifity == "antigen") | (enrichment == "pre" & specifity == "non")
+) %>%
+  dplyr::select(cellSubset, timePoint, enrichment, specifity,
+                pvalue, fdr, group_1_median_pct_parent, group_2_median_pct_parent)
+
+stats_$compartment = if_else(stats_$specifity == "antigen", "antigen specific", "all Bcells")
+
+stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
+stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
+# stats_ = stats_[stats_$cellSubset %in% c("CCR6+", "IgG+"),]
+
+stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
+
+stats_ = dplyr::filter(stats_, label != "")
+
+bar_width <- 0.2
+
+# convert timePoint to numeric
+counts_$timePoint = as.numeric(gsub("T", "", counts_$timePoint))
+stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
+
 counts_ %>% 
   # dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
-  ggplot(aes(x = timePoint, y = PercentParent)) +
+  ggplot(aes(x = as.factor(timePoint), y = PercentParent)) +
   geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) +
   # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   geom_jitter(aes(fill = patientType), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
   theme_bw() +
-  labs(x = "Time point", y = "Percent parent", fill = element_blank(), title = "All IgG+ leafs by time point and antigen specificity") +
+  labs(x = "Time point", y = "Percent parent", fill = element_blank(), title = "Level 1 populations by time point and antigen specificity") +
   # log scale
   facet_grid(cellSubset~compartment, scales = "free_y") +
   scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
   scale_color_manual(values = c("#56B4E9", "#E69F00")) +
-  theme(legend.position = "right")
+  theme(legend.position = "right") +
+  geom_text(data = stats_, aes(x = timePoint, y = signif_position, label = label), size = 7, vjust = 0.5) +
+  geom_segment(data = stats_, aes(x = timePoint - bar_width,
+                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 1) +
+  scale_y_continuous(expand = c(0.05, 0.2))
 
 fname = paste0("figures/IgG+_all_subsets_boxplot.pdf")
 ggsave(fname, height = 29, width = 6)
@@ -1080,20 +1108,46 @@ counts_ = merge(counts_, design_, by.x = "sample", by.y = "sample_name")
 counts_$compartment[counts_$compartment == "ag specific"] = "antigen specific"
 counts_$compartment = factor(counts_$compartment, levels = c("all Bcells", "antigen specific") )
 
+stats_ = dplyr::filter(combinedStats,
+                       cellSubset %in% subsets_$cellSubset,
+                       (enrichment == "enriched" & specifity == "antigen") | (enrichment == "pre" & specifity == "non")
+) %>%
+  dplyr::select(cellSubset, timePoint, enrichment, specifity,
+                pvalue, fdr, group_1_median_pct_parent, group_2_median_pct_parent)
+
+stats_$compartment = if_else(stats_$specifity == "antigen", "antigen specific", "all Bcells")
+
+stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
+stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
+# stats_ = stats_[stats_$cellSubset %in% c("CCR6+", "IgG+"),]
+
+stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
+
+stats_ = dplyr::filter(stats_, label != "")
+
+bar_width <- 0.2
+
+# convert timePoint to numeric
+counts_$timePoint = as.numeric(gsub("T", "", counts_$timePoint))
+stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
+
 counts_ %>% 
-  dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
-  ggplot(aes(x = timePoint, y = PercentParent)) +
+  # dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
+  ggplot(aes(x = as.factor(timePoint), y = PercentParent)) +
   geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) +
   # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   geom_jitter(aes(fill = patientType), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
   theme_bw() +
-  labs(x = "Time point", y = "Percent parent", fill = element_blank(), title = "All IgD+ leafs by time point and antigen specificity") +
+  labs(x = "Time point", y = "Percent parent", fill = element_blank(), title = "Level 1 populations by time point and antigen specificity") +
   # log scale
   facet_grid(cellSubset~compartment, scales = "free_y") +
   scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
   scale_color_manual(values = c("#56B4E9", "#E69F00")) +
-  theme(legend.position = "right")
-  geom_signif(comparisons = list(c("group1", "group2"), c("group2", "group3")), textsize = 4, vjust = 0.5)
+  theme(legend.position = "right") +
+  geom_text(data = stats_, aes(x = timePoint, y = signif_position, label = label), size = 7, vjust = 0.5) +
+  geom_segment(data = stats_, aes(x = timePoint - bar_width,
+                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 1) +
+  scale_y_continuous(expand = c(0.05, 0.2))
 
 fname = paste0("figures/IgD+_all_subsets_boxplot.pdf")
 ggsave(fname, height = 29, width = 6)
