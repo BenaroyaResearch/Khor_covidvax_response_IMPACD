@@ -1194,43 +1194,6 @@ dir.create(file.path(resultsDir, folderName, "subset_lists"), showWarnings = FAL
 dir.create(file.path(resultsDir, folderName, "plots"), showWarnings = FALSE)
 dir.create(file.path(resultsDir, folderName, "enrichment"), showWarnings = FALSE)
 
-designModel[[modelName]] = design_model
-
-table(designModel[[modelName]]$patientType)
-table(designModel[[modelName]]$timePoint)
-table(designModel[[modelName]]$group)
-table(designModel[[modelName]]$compartment)
-
-
-designModel[[modelName]]$levels = paste0(designModel[[modelName]]$patientType, "-",
-                                         designModel[[modelName]]$group, "-",
-                                         designModel[[modelName]]$compartment
-                                         )
-unique(designModel[[modelName]]$levels)
-
-designMat[[modelName]] = model.matrix(~ 0 + levels, 
-                                      data = designModel[[modelName]])
-
-print(colnames(designMat[[modelName]]))
-
-colnames(designMat[[modelName]]) = colnames(designMat[[modelName]]) %>%
-  str_remove_all("levels") %>%
-  str_remove_all("\\$|\\(|\\)") %>%
-  str_remove_all("___") %>%
-  str_remove_all("__") %>%
-  str_replace_all("\\:", "_") %>%
-  str_replace_all("-", "_") %>%
-  str_replace_all(" ", "_")
-
-print(colnames(designMat[[modelName]]))
-
-contrasts[[modelName]] = makeContrasts(
-    pre_all_bcells = Down_Syndrome_pre_all_Bcells - Control_pre_all_Bcells,
-    # pre_ag_specific = ,
-    # enriched_all_bcells = ,
-    # enriched_ag_specific = ,
-    levels = designMat[[modelName]])
-
 
 # Normally we would run voom weigths, but this does not seem like the appropriate first step. I am instead going 
 # to do my own normalization. For this, I will use the counts data and normalize by all Bcells or the antigen specific compartments.
@@ -1259,13 +1222,58 @@ counts_wide_CPM_ = t(t(counts_wide_CPM*10^6) / dplyr::filter(design_model, compa
 counts_wide_CPM_2 = counts_wide[, dplyr::filter(design_model, compartment == "ag specific")$sample_name]
 counts_wide_CPM_2 = t(t(counts_wide_CPM_2*10^6) / dplyr::filter(design_model, compartment == "ag specific")$antigenSpecificCells)
 
+# remove all columns that have NA
+counts_wide_CPM_2 = counts_wide_CPM_2[, colSums(is.na(counts_wide_CPM_2)) == 0]
 
 
-# 1. calculate the voom weights
-vwts[[modelName]]  = voomWithQualityWeights(pctParent_wide, design = designMat[[modelName]], plot = T, span = 0.1)
+# combine both matrices
+counts_wide_CPM = cbind(counts_wide_CPM_, counts_wide_CPM_2)
+
+
+designModel[[modelName]] = dplyr::filter(design_model, sample_name %in% colnames(counts_wide_CPM))
+
+# ensure correct order 
+counts_wide_CPM = counts_wide_CPM[, designModel[[modelName]]$sample_name]
+
+table(designModel[[modelName]]$patientType)
+table(designModel[[modelName]]$timePoint)
+table(designModel[[modelName]]$group)
+table(designModel[[modelName]]$compartment)
+
+
+designModel[[modelName]]$levels = paste0(designModel[[modelName]]$patientType, "-",
+                                         designModel[[modelName]]$group, "-",
+                                         designModel[[modelName]]$compartment
+)
+unique(designModel[[modelName]]$levels)
+
+designMat[[modelName]] = model.matrix(~ 0 + levels, 
+                                      data = designModel[[modelName]])
+
+print(colnames(designMat[[modelName]]))
+
+colnames(designMat[[modelName]]) = colnames(designMat[[modelName]]) %>%
+  str_remove_all("levels") %>%
+  str_remove_all("\\$|\\(|\\)") %>%
+  str_remove_all("___") %>%
+  str_remove_all("__") %>%
+  str_replace_all("\\:", "_") %>%
+  str_replace_all("-", "_") %>%
+  str_replace_all(" ", "_")
+
+print(colnames(designMat[[modelName]]))
+
+contrasts[[modelName]] = makeContrasts(
+  pre_all_bcells = Down_Syndrome_pre_all_Bcells - Control_pre_all_Bcells,
+  # pre_ag_specific = ,
+  # enriched_all_bcells = ,
+  # enriched_ag_specific = ,
+  levels = designMat[[modelName]])
+
+rownames(counts_wide_CPM) = cellSubsets$cellSubset
 
 # 2. linear fit
-vfit[[modelName]] = lmFit(vwts[[modelName]], design = designMat[[modelName]])
+vfit[[modelName]] = lmFit(log2(counts_wide_CPM+1), design = designMat[[modelName]], normalize = F)
 
 # 3. Calculate contrast coefficients
 contrastCoefs[[modelName]] = contrasts.fit(vfit[[modelName]], contrasts[[modelName]])
