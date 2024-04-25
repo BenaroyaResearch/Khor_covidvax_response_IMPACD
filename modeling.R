@@ -1,6 +1,8 @@
 library(tidyverse)
 library(betareg)
 library(limma)
+library(contrast)
+library(emmeans)
 
 # Load and prep data ----------------------------------------------------------
 
@@ -13,8 +15,8 @@ design$specificity = design$specifity
 pctParent = pctParent_wide
 rownames(pctParent) = pctParent$cellSubset
 pctParent = dplyr::select(pctParent, -cellSubset)
-pctParent = pctParent[match(cellSubsets$cellSubset, rownames(parentCount)), 
-                      match(design$sample_name,     colnames(parentCount))]
+pctParent = pctParent[match(cellSubsets$cellSubset, rownames(pctParent)), 
+                      match(design$sample_name,     colnames(pctParent))]
 
 # Prep parentCount
 parentCount = parentCount_wide
@@ -22,6 +24,20 @@ rownames(parentCount) = parentCount$cellSubset
 parentCount = dplyr::select(parentCount, -cellSubset)
 parentCount = parentCount[match(cellSubsets$cellSubset, rownames(parentCount)), 
                             match(design$sample_name,     colnames(parentCount))]
+
+# we also need to normalize the counts to CPM of compartment
+parentCount_CPM = parentCount[, dplyr::filter(design, compartment == "all Bcells")$sample_name]
+parentCount_CPM = t(t(parentCount_CPM*10^6) / dplyr::filter(design, compartment == "all Bcells")$totalBcells)
+
+parentCount_CPM_ag = parentCount[, dplyr::filter(design, compartment == "ag specific")$sample_name]
+parentCount_CPM_ag = t(t(parentCount_CPM_ag*10^6) / dplyr::filter(design, compartment == "ag specific")$antigenSpecificCells)
+
+parentCount_CPM = cbind(parentCount_CPM, parentCount_CPM_ag)
+parentCount_CPM = data.frame(parentCount_CPM)
+
+parentCount_CPM = parentCount_CPM[match(cellSubsets$cellSubset, rownames(parentCount_CPM)), 
+                              match(design$sample_name,     colnames(parentCount_CPM))]
+parentCount_CPM[is.na(parentCount_CPM)] = 0
 
 # Prep counts
 counts = counts_wide
@@ -33,7 +49,7 @@ counts = counts[match(cellSubsets$cellSubset, rownames(parentCount)),
 # check if there are any NAs in pctParent (there should)
 sum(is.na(pctParent))
 
-weights = log10(parentCount + 0.01)
+weights = log10(parentCount_CPM + 0.01)
 # everything that is negative had a parent count of zero, so let's set it zero
 weights[weights<0] = 0
 
@@ -123,7 +139,7 @@ boxplot(resid(fit2) ~ data_$studyGroup)  ## variances should be homogeneous for 
 
 emmeans(fit2, ~studyGroup | timePoint)
 
-fitted(fit2)
+# fitted(fit2)
 
 data_$predicted <- predict(fit2, newdata = data_, type = "response")
 
