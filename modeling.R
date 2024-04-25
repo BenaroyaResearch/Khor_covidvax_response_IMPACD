@@ -331,5 +331,31 @@ ggplot(dplyr::filter(data_, weights > 0)
   labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "Two group comparison") +
   theme(legend.position = "right")
 
+contrast.matrix <- matrix(c(0, 1, 0, 0, 0, 0, 0), nrow = 1)  # Contrasting level "A" with
+coefficients <- coef(fit2)
 
+contrast_estimate <- contrast.matrix %*% coefficients
+1 / (1 + exp(-contrast_estimate))
+
+
+contrast.matrix_hc <- matrix(c(1, 0, 0, 0, 0, 0, 0), nrow = 1) 
+contrast_estimate_hc <- contrast.matrix_hc %*% coefficients
+
+hc = 1 / (1 + exp(-contrast_estimate_hc))
+ds = 1 / (1 + exp(-contrast_estimate_hc - contrast_estimate))
+
+foldChange = ds / hc
+foldChange
+
+# Compute standard errors using delta method
+# First, compute the variance-covariance matrix of coefficients
 vcov_matrix <- vcov(fit2)
+
+contrast.matrix <- matrix(c(-1, 1, 0, 0, 0, 0, 0), nrow = 1)  # Contrasting level "A" with
+contrast_estimate <- contrast.matrix %*% coefficients
+# Compute standard errors for the contrasts
+contrast_se <- sqrt(contrast.matrix %*% vcov_matrix %*% t(contrast.matrix))
+
+z_values <- contrast_estimate / contrast_se
+p_values <- 2 * pnorm(abs(z_values), lower.tail = FALSE)
+p_values
