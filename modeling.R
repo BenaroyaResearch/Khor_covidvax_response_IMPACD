@@ -1,0 +1,202 @@
+library(tidyverse)
+library(betareg)
+library(limma)
+
+# Load and prep data ----------------------------------------------------------
+
+load("transfer/for_analysis.RData")
+
+design = design_model
+design$specificity = design$specifity
+
+# Prep percent parent
+pctParent = pctParent_wide
+rownames(pctParent) = pctParent$cellSubset
+pctParent = dplyr::select(pctParent, -cellSubset)
+pctParent = pctParent[match(cellSubsets$cellSubset, rownames(parentCount)), 
+                      match(design$sample_name,     colnames(parentCount))]
+
+# Prep parentCount
+parentCount = parentCount_wide
+rownames(parentCount) = parentCount$cellSubset
+parentCount = dplyr::select(parentCount, -cellSubset)
+parentCount = parentCount[match(cellSubsets$cellSubset, rownames(parentCount)), 
+                            match(design$sample_name,     colnames(parentCount))]
+
+# Prep counts
+counts = counts_wide
+rownames(counts) = counts$cellSubset
+counts = dplyr::select(counts, -cellSubset)
+counts = counts[match(cellSubsets$cellSubset, rownames(parentCount)), 
+                match(design$sample_name,     colnames(parentCount))]
+
+# check if there are any NAs in pctParent (there should)
+sum(is.na(pctParent))
+
+weights = log10(parentCount + 0.01)
+# everything that is negative had a parent count of zero, so let's set it zero
+weights[weights<0] = 0
+
+# now we can set the NAs in pctParent to zero
+pctParent[is.na(pctParent)] = 0
+
+# Simple two group comparison across all time points ---------------------------
+# I have previously run analysis, and FCRL5+/IgD+/CD11c+ has shown some big changes 
+subset_ = "FCRL5+/IgD+/CD11c+"
+
+data = data.frame(sample_name = colnames(pctParent),
+                  # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+                  pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                  weights = as.numeric(weights[subset_,])
+                  )
+
+data = merge(data, design, by = "sample_name")
+
+data_ = data %>% dplyr::filter(enrichment =="pre", 
+                                specificity == "none")
+
+data_$studyGroup = "TC"
+data_$studyGroup[data_$patientType == "Down Syndrome"] = "DS"
+data_$studyGroup = factor(data_$studyGroup, levels = c("TC", "DS"))
+
+hist(data_$pctParent, breaks = 20)
+min(data_$pctParent)
+max(data_$pctParent)
+
+fit = glm(pctParent ~ studyGroup, data = data_, weights = data_$weights)
+summary(fit)
+
+# plot histogram of residuals
+hist(residuals(fit), breaks = 20)
+AIC(fit)
+
+coef(fit)
+
+boxplot(resid(fit)~fitted(fit)) 
+plot(resid(fit)~fitted(fit)) 
+boxplot(resid(fit) ~ data_$studyGroup)  ## variances should be homogeneous for each group
+
+emmeans(fit, ~studyGroup)
+# fitted(fit)
+
+data_$predicted <- predict(fit, newdata = data_, type = "response")
+
+
+ggplot(data_, aes(x = studyGroup, y = pctParent)) + 
+  theme_bw() +
+  geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) +
+  geom_jitter(aes(fill = studyGroup), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  geom_point(aes(y = predicted), fill = "darkred", size = 3, shape = 21) +
+  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+  scale_color_manual(values = c("#56B4E9", "#E69F00")) +
+  labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "Two group comparison") +
+  theme(legend.position = "none")
+
+coef(fit)[2]
+foldChange = (coef(fit)[2] + coef(fit)[1]) / coef(fit)[1]
+foldChange
+# studyGroupDS 
+# 2.752638 
+
+ds_vs_hc <- contrast::contrast(fit, 
+                               list(studyGroup = "DS"),
+                               list(studyGroup = "TC")
+)
+
+print(ds_vs_hc)
+ds_vs_hc$foldChange
+# [,1]
+# 1 2.752638
+
+# more comprehensive model by time point -----------------------------------
+fit2 = glm(pctParent ~ studyGroup*timePoint, data = data_, weights = data_$weights)
+summary(fit2)
+
+# plot histogram of residuals
+hist(residuals(fit2), breaks = 20)
+AIC(fit2)
+coef(fit2)
+
+boxplot(resid(fit2)~fitted(fit2)) 
+plot(resid(fit2)~fitted(fit2)) 
+boxplot(resid(fit2) ~ data_$studyGroup)  ## variances should be homogeneous for each group
+
+emmeans(fit2, ~studyGroup | timePoint)
+
+fitted(fit2)
+
+data_$predicted <- predict(fit2, newdata = data_, type = "response")
+
+
+ggplot(data_, aes(x = studyGroup, y = pctParent)) + 
+  theme_bw() +
+  geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) +
+  # geom_jitter(aes(fill = studyGroup, size = ageAtDraw), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  geom_jitter(aes(fill = studyGroup, size = ageAtDraw), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) + 
+  geom_point(aes(y = predicted), fill = "darkred", size = 3, shape = 21) +
+  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+  scale_color_manual(values = c("#56B4E9", "#E69F00")) + 
+  facet_wrap(~timePoint) +
+  labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "Two group comparison") +
+  theme(legend.position = "none")
+
+## First contrast: DS vs TC ----------------------------------------------------
+ds_vs_hc_2 <- contrast::contrast(fit2, 
+                     list(studyGroup = "DS", timePoint = c("T1", "T2", "T3")),
+                     list(studyGroup = "TC", timePoint = c("T1", "T2", "T3")),
+                     type = "average"
+)
+
+print(ds_vs_hc_2, X = TRUE)
+ds_vs_hc_2$foldChange
+mean(ds_vs_hc_2$foldChange)
+
+# Get t-value
+t_value = ds_vs_hc_2$testStat
+
+# Compute degrees of freedom
+df = df.residual(ds_vs_hc_2)
+
+# Compute two-tailed p-value
+p_value <- 2 * pt(abs(t_value), df = df, lower.tail = FALSE)
+p_value
+
+## Second contrast: DS vs TC by time point -------------------------------------
+ds_vs_hc_by_tp <- contrast::contrast(fit2, 
+                                 list(studyGroup = "DS", timePoint = c("T1", "T2", "T3")),
+                                 list(studyGroup = "TC", timePoint = c("T1", "T2", "T3"))
+)
+
+print(ds_vs_hc_by_tp, X = F)
+ds_vs_hc_by_tp$foldChange
+
+
+# Get t-value
+t_value = ds_vs_hc_by_tp$testStat
+
+# Compute degrees of freedom
+df = df.residual(ds_vs_hc_by_tp)
+
+# Compute two-tailed p-value
+p_value <- 2 * pt(abs(t_value), df = df, lower.tail = FALSE)
+p_value
+
+## Third contrast: DS vs TC by time point -------------------------------------
+ds_vs_hc_by_tp <- contrast::contrast(fit2, 
+                                     list(studyGroup = "DS", timePoint = c("T1", "T2", "T3")),
+                                     list(studyGroup = "TC", timePoint = c("T1", "T2", "T3"))
+)
+
+print(ds_vs_hc_by_tp, X = F)
+ds_vs_hc_by_tp$foldChange
+
+
+# Get t-value
+t_value = ds_vs_hc_by_tp$testStat
+
+# Compute degrees of freedom
+df = df.residual(ds_vs_hc_by_tp)
+
+# Compute two-tailed p-value
+p_value <- 2 * pt(abs(t_value), df = df, lower.tail = FALSE)
+p_value
