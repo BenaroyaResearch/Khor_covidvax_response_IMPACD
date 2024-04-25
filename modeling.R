@@ -216,3 +216,120 @@ df = df.residual(differences_T1_T2)
 # Compute two-tailed p-value
 p_value <- 2 * pt(abs(t_value), df = df, lower.tail = FALSE)
 p_value
+
+# Beta regression -----------------------------------------------------------
+ubset_ = "FCRL5+/IgD+/CD11c+"
+
+data = data.frame(sample_name = colnames(pctParent),
+                  pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+                  # pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                  weights = as.numeric(weights[subset_,])
+)
+
+data = merge(data, design, by = "sample_name")
+
+data_ = data %>% dplyr::filter(enrichment =="pre", 
+                               specificity == "none")
+
+data_$studyGroup = "TC"
+data_$studyGroup[data_$patientType == "Down Syndrome"] = "DS"
+data_$studyGroup = factor(data_$studyGroup, levels = c("TC", "DS"))
+
+hist(data_$pctParent, breaks = 20)
+min(data_$pctParent)
+max(data_$pctParent)
+
+data_$pctParent[data_$pctParent == 0] = 0.0001
+
+fit = betareg(pctParent ~ studyGroup, data = data_, weights = data_$weights)
+summary(fit)
+
+# plot histogram of residuals
+hist(residuals(fit), breaks = 20)
+AIC(fit)
+
+coef(fit)
+
+boxplot(resid(fit)~fitted(fit)) 
+plot(resid(fit)~fitted(fit)) 
+boxplot(resid(fit) ~ data_$studyGroup)  ## variances should be homogeneous for each group
+
+emmeans(fit, ~studyGroup)
+# fitted(fit)
+
+data_$predicted <- predict(fit, newdata = data_, type = "response")
+
+
+ggplot(data_, aes(x = studyGroup, y = pctParent)) + 
+  theme_bw() +
+  geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) +
+  geom_jitter(aes(fill = studyGroup), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  geom_point(aes(y = predicted), fill = "darkred", size = 3, shape = 21) +
+  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+  scale_color_manual(values = c("#56B4E9", "#E69F00")) +
+  labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "Two group comparison") +
+  theme(legend.position = "none")
+
+# tab_model(fit)
+
+# from previous modeling:
+# coef(fit)[2]
+# foldChange = (coef(fit)[2] + coef(fit)[1]) / coef(fit)[1]
+# foldChange
+# studyGroupDS 
+# 2.752638 
+
+# transforming after beta regression
+hc = 1 / (1 + exp(-coef(fit)[1]))
+ds = 1 / (1 + exp(-coef(fit)[1] - coef(fit)[2]))
+
+foldChange = ds / hc
+foldChange
+# (Intercept) 
+# 2.534455 
+
+ds_vs_hc <- contrast::contrast(fit, 
+                               list(studyGroup = "DS"),
+                               list(studyGroup = "TC")
+)
+
+print(ds_vs_hc)
+ds_vs_hc$foldChange
+# [,1]
+# 1 2.752638
+
+## Include time point in the model -------------------------------------------
+fit2 = betareg(pctParent ~ studyGroup*timePoint, data = data_, weights = data_$weights)
+summary(fit2)
+
+# plot histogram of residuals
+hist(residuals(fit2), breaks = 20)
+AIC(fit2)
+coef(fit2)
+
+boxplot(resid(fit2)~fitted(fit2)) 
+plot(resid(fit2)~fitted(fit2)) 
+boxplot(resid(fit2) ~ data_$studyGroup)  ## variances should be homogeneous for each group
+
+emmeans(fit2, ~studyGroup | timePoint)
+
+# fitted(fit2)
+
+data_$predicted <- predict(fit2, newdata = data_, type = "response")
+
+
+ggplot(dplyr::filter(data_, weights > 0)
+       , aes(x = studyGroup, y = pctParent)) + 
+  theme_bw() +
+  geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) +
+  # geom_jitter(aes(fill = studyGroup, size = ageAtDraw), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  geom_jitter(aes(fill = studyGroup, size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) + 
+  geom_point(aes(y = predicted), fill = "darkred", size = 3, shape = 21) +
+  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+  scale_color_manual(values = c("#56B4E9", "#E69F00")) + 
+  facet_wrap(~timePoint) +
+  labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "Two group comparison") +
+  theme(legend.position = "right")
+
+
+vcov_matrix <- vcov(fit2)
