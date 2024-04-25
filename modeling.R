@@ -181,21 +181,21 @@ df = df.residual(ds_vs_hc_by_tp)
 p_value <- 2 * pt(abs(t_value), df = df, lower.tail = FALSE)
 p_value
 
-## Third contrast: DS vs TC by time point -------------------------------------
-ds_vs_hc_by_tp <- contrast::contrast(fit2, 
-                                     list(studyGroup = "DS", timePoint = c("T1", "T2", "T3")),
-                                     list(studyGroup = "TC", timePoint = c("T1", "T2", "T3"))
+## Third contrast: T1 vs T2 in healty -------------------------------------
+differences_T1_T2 <- contrast::contrast(fit2, 
+                                     list(studyGroup = c("TC"), timePoint = c("T2")),
+                                     list(studyGroup = c("TC"), timePoint = c("T1"))
 )
 
-print(ds_vs_hc_by_tp, X = F)
-ds_vs_hc_by_tp$foldChange
+print(differences_T1_T2, X = F)
+differences_T1_T2$foldChange
 
 
 # Get t-value
-t_value = ds_vs_hc_by_tp$testStat
+t_value = differences_T1_T2$testStat
 
 # Compute degrees of freedom
-df = df.residual(ds_vs_hc_by_tp)
+df = df.residual(differences_T1_T2)
 
 # Compute two-tailed p-value
 p_value <- 2 * pt(abs(t_value), df = df, lower.tail = FALSE)
