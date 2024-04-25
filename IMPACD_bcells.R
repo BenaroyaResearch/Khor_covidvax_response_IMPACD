@@ -936,6 +936,29 @@ pctParent_wide = merge(pctParent_wide, RBDplus_pctParent, by = "cellSubset", all
 pctParent_wide = dplyr::filter(pctParent_wide, cellSubset %in% significantSubsets)
 
 
+parentCount_wide <- spread(dplyr::select(allCounts_, name, ParentCount, path), key = name, value = ParentCount)
+
+parentCount_wide$cellSubset = sapply(parentCount_wide$path, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
+
+# drop path and move cellSubset to first column
+parentCount_wide = dplyr::select(parentCount_wide, -path)
+parentCount_wide = dplyr::select(parentCount_wide, cellSubset, everything())
+# remove ".fcs" from columnames
+colnames(parentCount_wide) = gsub("\\.fcs", "", colnames(parentCount_wide))
+
+
+RBDplus_Parent = dplyr::filter(parentCount_wide, str_detect(cellSubset, "RBD\\+"))
+parentCount_wide = dplyr::filter(parentCount_wide, !str_detect(cellSubset, "RBD\\+"))
+
+RBDplus_Parent$cellSubset = sapply(RBDplus_Parent$cellSubset, function(x) str_remove(x, "RBD\\+/"))
+
+# add _agspeficic to all column names that are not cellSubset
+colnames(RBDplus_Parent)[!colnames(RBDplus_Parent) %in% "cellSubset"] = paste0(colnames(RBDplus_Parent)[!colnames(RBDplus_Parent) %in% "cellSubset"], "_agspecific")
+
+parentCount_wide = merge(parentCount_wide, RBDplus_Parent, by = "cellSubset", all.x = T, all.y = T)
+parentCount_wide = dplyr::filter(parentCount_wide, cellSubset %in% significantSubsets)
+
+
 design_ag = design
 design_ag$sample_name = paste0(design_ag$sample_name, "_agspecific")
 design_ag$compartment = "ag specific"
@@ -952,6 +975,23 @@ cellSubsets = processGatingPaths(cellSubsets, max_depth = 3)
 cellSubsets = dplyr::select(cellSubsets, -path, -root_node)
 
 pctParent_wide = dplyr::select(pctParent_wide, -cellSubset)
+
+
+gg_density <- merged_survival_data_long %>%
+  dplyr::filter(type != "aabStatus", !is.na(measurement)) %>%
+  ggplot(aes(x=as.numeric(measurement), color = type)) + 
+  geom_density(adjust = c(1.4)) +
+  facet_wrap(~type, scales = "free", ncol= 5) +
+  theme_bw() +
+  labs(x = "Measured values in their respective units", y = "Frequency", title = "Distributions of each of the parameters in the training data") +
+  theme(legend.position = "none")
+
+# make a histogram plot of design$RBDperMil
+ggplot(design_model, aes(x = antigenSpecificCells, color = enrichment)) +
+  geom_density(adjust = c(1.4)) +
+  theme_minimal() +
+  facet_wrap(~enrichment, scales = "free") +
+  labs(title = "RBD+ cells per 1 million B cells", x = "RBD+ cells per 1 million B cells", y = "Count")
 
 
 # -----------------------------------------------------------------------------
@@ -991,7 +1031,7 @@ stats_$compartment = if_else(stats_$specifity == "antigen", "antigen specific", 
 
 stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
 stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
-# stats_ = stats_[stats_$cellSubset %in% c("CCR6+", "IgG+"),]
+stats_ = stats_[stats_$cellSubset %in% c("CCR6+", "IgG+", "CD11c+", "FCRL5", "PD1" ),]
 
 stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
 
@@ -1004,15 +1044,16 @@ counts_$timePoint = as.numeric(gsub("T", "", counts_$timePoint))
 stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
 
 counts_ %>% 
-  # dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
+  dplyr::filter(cellSubset %in% c("CCR6+", "IgG+", "CD11c+", "FCRL5+", "PD1+" )) %>%
   ggplot(aes(x = as.factor(timePoint), y = PercentParent)) +
   geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) +
   # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
-  geom_jitter(aes(fill = patientType), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  geom_jitter(aes(fill = patientType), shape = 21, color = "black", size = 1.5, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
   theme_bw() +
   labs(x = "Time point", y = "Percent parent", fill = element_blank(), title = "Level 1 populations by time point and antigen specificity") +
   # log scale
-  facet_grid(cellSubset~compartment, scales = "free_y") +
+  # facet_grid(cellSubset~compartment, scales = "free_y") +
+  facet_grid(compartment~cellSubset, scales = "free_y") +
   scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
   scale_color_manual(values = c("#56B4E9", "#E69F00")) +
   theme(legend.position = "right") +
@@ -1022,8 +1063,8 @@ counts_ %>%
   scale_y_continuous(expand = c(0.05, 0.2))
   
 
-fname = paste0("figures/level1_boxplot.pdf")
-ggsave(fname, height = 30, width = 6)
+fname = paste0("figures/level1_boxplot_wide.pdf")
+ggsave(fname, height = 6, width = 10)
 
 # collect counts for IgG+
 pctParentDataToPlot = c()
@@ -1055,7 +1096,7 @@ stats_$compartment = if_else(stats_$specifity == "antigen", "antigen specific", 
 
 stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
 stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
-# stats_ = stats_[stats_$cellSubset %in% c("CCR6+", "IgG+"),]
+stats_ = stats_[stats_$cellSubset %in% c("IgG+/CCR6+", "IgG+/CD11c+", "IgG+/FCRL5+", "IgG+/PD1+"),]
 
 stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
 
@@ -1068,7 +1109,7 @@ counts_$timePoint = as.numeric(gsub("T", "", counts_$timePoint))
 stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
 
 counts_ %>% 
-  # dplyr::filter(cellSubset %in% c("CCR6+", "IgG+")) %>%
+  dplyr::filter(cellSubset %in% c("IgG+/CCR6+", "IgG+/CD11c+", "IgG+/FCRL5+", "IgG+/PD1+")) %>%
   ggplot(aes(x = as.factor(timePoint), y = PercentParent)) +
   geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) +
   # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
@@ -1076,7 +1117,8 @@ counts_ %>%
   theme_bw() +
   labs(x = "Time point", y = "Percent parent", fill = element_blank(), title = "Level 1 populations by time point and antigen specificity") +
   # log scale
-  facet_grid(cellSubset~compartment, scales = "free_y") +
+  # facet_grid(cellSubset~compartment, scales = "free_y") +
+  facet_grid(compartment~cellSubset, scales = "free_y") +
   scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
   scale_color_manual(values = c("#56B4E9", "#E69F00")) +
   theme(legend.position = "right") +
@@ -1085,9 +1127,9 @@ counts_ %>%
                                   xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 1) +
   scale_y_continuous(expand = c(0.05, 0.2))
 
-fname = paste0("figures/IgG+_all_subsets_boxplot.pdf")
-ggsave(fname, height = 29, width = 6)
-
+fname = paste0("figures/IgG+_all_subsets_boxplot_wide.pdf")
+# ggsave(fname, height = 29, width = 6)
+ggsave(fname, height = 6, width = 9)
 
 # collect counts for IgD+
 pctParentDataToPlot = c()
@@ -1165,7 +1207,14 @@ x = x[!(x %in%  design_model$sample_name)]
 
 pctParent_wide = pctParent_wide[ , design_model$sample_name]
 counts_wide = counts_wide[ , design_model$sample_name]
+parentCount_wide = parentCount_wide[ , design_model$sample_name]
 
+# pctParent_wide, counts_wide, parentCount_wide, 
+
+saveRDS(design_model, file = "transfer/design_for_analysis.rds")
+write.csv(pctParent_wide, file = "transfer/pctParent_wide.csv")
+write.csv(counts_wide, file = "transfer/counts_wide.csv")
+write.csv(parentCount_wide, file = "transfer/parentCount_wide.csv")
 
 y = pctParent_wide
 rownames(pctParent_wide) = cellSubsets$cellSubset
@@ -1234,6 +1283,12 @@ designModel[[modelName]] = dplyr::filter(design_model, sample_name %in% colnames
 
 # ensure correct order 
 counts_wide_CPM = counts_wide_CPM[, designModel[[modelName]]$sample_name]
+
+
+# save counts_wide_CPM, allCounts and design_model to Rds file
+saveRDS(pctParent_wide, allCounts, design_model, file = "for_analysis.rds")
+
+
 
 table(designModel[[modelName]]$patientType)
 table(designModel[[modelName]]$timePoint)
