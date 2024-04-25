@@ -1211,10 +1211,17 @@ parentCount_wide = parentCount_wide[ , design_model$sample_name]
 
 # pctParent_wide, counts_wide, parentCount_wide, 
 
+pctParent_wide_ = pctParent_wide
+pctParent_wide_$cellSubset = rownames(pctParent_wide)
+pctParent_wide_ = dplyr::select(pctParent_wide_, cellSubset, everything())
+rownames(pctParent_wide_) = NULL
+
+
 saveRDS(design_model, file = "transfer/design_for_analysis.rds")
-write.csv(pctParent_wide, file = "transfer/pctParent_wide.csv")
-write.csv(counts_wide, file = "transfer/counts_wide.csv")
-write.csv(parentCount_wide, file = "transfer/parentCount_wide.csv")
+write.csv(pctParent_wide_, file = "transfer/pctParent_wide.csv", row.names = F)
+write.csv(counts_wide, file = "transfer/counts_wide.csv", row.names = F)
+write.csv(parentCount_wide, file = "transfer/parentCount_wide.csv", row.names = F)
+write.csv(cellSubsets, file = "transfer/cellSubsets.csv", row.names = F)
 
 y = pctParent_wide
 rownames(pctParent_wide) = cellSubsets$cellSubset
