@@ -331,11 +331,11 @@ ggplot(dplyr::filter(data_, weights > 0)
   labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "Two group comparison") +
   theme(legend.position = "right")
 
-contrast.matrix <- matrix(c(0, 1, 0, 0, 0, 0, 0), nrow = 1)  # Contrasting level "A" with
 coefficients <- coef(fit2)
 
-contrast_estimate <- contrast.matrix %*% coefficients
-1 / (1 + exp(-contrast_estimate))
+contrast.matrix_ds <- matrix(c(0, 1, 0, 0, 0, 0, 0), nrow = 1)  # Contrasting level "A" with
+contrast_estimate_ds <- contrast.matrix_ds %*% coefficients
+1 / (1 + exp(-contrast_estimate_ds))
 
 
 contrast.matrix_hc <- matrix(c(1, 0, 0, 0, 0, 0, 0), nrow = 1) 
@@ -359,3 +359,16 @@ contrast_se <- sqrt(contrast.matrix %*% vcov_matrix %*% t(contrast.matrix))
 z_values <- contrast_estimate / contrast_se
 p_values <- 2 * pnorm(abs(z_values), lower.tail = FALSE)
 p_values
+
+
+# compare the contrast estimates
+# 
+contrast_estimate
+contrast_estimate_ds-contrast_estimate_hc
+# so making the constrast matrix apropriatly works as well
+# might have to go that route where I calculate the coefficient estimates for both levels for a logFoldChange
+# calculation
+
+# add age -----------------------------------
+fit2 = glm(pctParent ~ studyGroup*timePoint, data = data_, weights = data_$weights)
+summary(fit2)
