@@ -357,6 +357,7 @@ contrast_estimate <- contrast.matrix %*% coefficients
 contrast_se <- sqrt(contrast.matrix %*% vcov_matrix %*% t(contrast.matrix))
 
 z_values <- contrast_estimate / contrast_se
+
 p_values <- 2 * pnorm(abs(z_values), lower.tail = FALSE)
 p_values
 
@@ -370,5 +371,5 @@ contrast_estimate_ds-contrast_estimate_hc
 # calculation
 
 # add age -----------------------------------
-fit2 = glm(pctParent ~ studyGroup*timePoint, data = data_, weights = data_$weights)
-summary(fit2)
+fit3 = glm(pctParent ~ studyGroup*timePoint + ageAtDraw, data = data_, weights = data_$weights)
+summary(fit3)
