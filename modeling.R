@@ -50,6 +50,7 @@ counts = counts[match(cellSubsets$cellSubset, rownames(parentCount)),
 sum(is.na(pctParent))
 
 weights = log10(parentCount_CPM + 0.01)
+weights = log10(parentCount + 0.01)
 # everything that is negative had a parent count of zero, so let's set it zero
 weights[weights<0] = 0
 
@@ -153,7 +154,7 @@ ggplot(data_, aes(x = studyGroup, y = pctParent)) +
   scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
   scale_color_manual(values = c("#56B4E9", "#E69F00")) + 
   facet_wrap(~timePoint) +
-  labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "CCR6+ in entire B cell compartment") +
+  labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "FCRL5+/IgD+/CD11c+ in entire B cell compartment") +
   theme(legend.position = "right")
 
 ## First contrast: DS vs TC ----------------------------------------------------
@@ -396,11 +397,11 @@ data_$studyGroup = factor(data_$studyGroup, levels = c("TC", "DS"))
 data_$compartment = ifelse(data_$specificity == "antigen", "antigen", "allBcells")
 data_$compartment = factor(data_$compartment, levels = c("allBcells", "antigen"))
 
-hist(data_$pctParent, breaks = 20)
-min(data_$pctParent)
-max(data_$pctParent)
+# hist(data_$pctParent, breaks = 20)
+# min(data_$pctParent)
+# max(data_$pctParent)
 
-fit = glm(pctParent ~ studyGroup*timePoint*specificity, data = data_, weights = data_$weights)
+fit = glm(pctParent ~ studyGroup*timePoint*compartment, data = data_, weights = data_$weights)
 summary(fit)
 
 # plot histogram of residuals
@@ -419,12 +420,20 @@ emmeans(fit, ~studyGroup)
 data_$predicted <- predict(fit, newdata = data_, type = "response")
 
 
-ggplot(data_, aes(x = studyGroup, y = pctParent)) + 
+ggplot(dplyr::filter(data_, weights>0), aes(x = studyGroup, y = pctParent)) + 
   theme_bw() +
   geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) +
-  geom_jitter(aes(fill = studyGroup), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  # geom_jitter(aes(fill = studyGroup, size = ageAtDraw), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  geom_jitter(aes(fill = studyGroup, size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) + 
   geom_point(aes(y = predicted), fill = "darkred", size = 3, shape = 21) +
   scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
-  scale_color_manual(values = c("#56B4E9", "#E69F00")) +
-  labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "Two group comparison") +
-  theme(legend.position = "none")
+  scale_color_manual(values = c("#56B4E9", "#E69F00")) + 
+  facet_grid(compartment~timePoint) +
+  labs(x = "Study group", y = "Percent parent", title = "FCRL5+/IgD+/CD11c+ across both compartments", size = "log10(weights)") +
+  theme(legend.position = "right")
+
+x = dplyr::filter(data_, compartment == "antigen")
+parentCount_CPM["FCRL5+/IgD+/CD11c+", "Export_Enrich_B01_AL004_agspecific"]
+parentCount["FCRL5+/IgD+/CD11c+", "Export_Enrich_B01_AL004_agspecific"]
+counts["FCRL5+/IgD+/CD11c+", "Export_Enrich_B01_AL004_agspecific"]
+pctParent["FCRL5+/IgD+/CD11c+", "Export_Enrich_B01_AL004_agspecific"]
