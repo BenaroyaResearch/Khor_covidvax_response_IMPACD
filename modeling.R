@@ -153,8 +153,8 @@ ggplot(data_, aes(x = studyGroup, y = pctParent)) +
   scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
   scale_color_manual(values = c("#56B4E9", "#E69F00")) + 
   facet_wrap(~timePoint) +
-  labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "Two group comparison") +
-  theme(legend.position = "none")
+  labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "CCR6+ in entire B cell compartment") +
+  theme(legend.position = "right")
 
 ## First contrast: DS vs TC ----------------------------------------------------
 ds_vs_hc_2 <- contrast::contrast(fit2, 
@@ -373,3 +373,58 @@ contrast_estimate_ds-contrast_estimate_hc
 # add age -----------------------------------
 fit3 = glm(pctParent ~ studyGroup*timePoint + ageAtDraw, data = data_, weights = data_$weights)
 summary(fit3)
+
+# Include compartment -----------------------------------
+subset_ = "FCRL5+/IgD+/CD11c+"
+
+data = data.frame(sample_name = colnames(pctParent),
+                  # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+                  pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                  weights = as.numeric(weights[subset_,])
+)
+
+data = merge(data, design, by = "sample_name")
+
+data_ = data %>% dplyr::filter((enrichment =="pre" & specificity == "none") |
+                               (enrichment =="enriched" & specificity == "antigen"), 
+                               )
+
+data_$studyGroup = "TC"
+data_$studyGroup[data_$patientType == "Down Syndrome"] = "DS"
+data_$studyGroup = factor(data_$studyGroup, levels = c("TC", "DS"))
+
+data_$compartment = ifelse(data_$specificity == "antigen", "antigen", "allBcells")
+data_$compartment = factor(data_$compartment, levels = c("allBcells", "antigen"))
+
+hist(data_$pctParent, breaks = 20)
+min(data_$pctParent)
+max(data_$pctParent)
+
+fit = glm(pctParent ~ studyGroup*timePoint*specificity, data = data_, weights = data_$weights)
+summary(fit)
+
+# plot histogram of residuals
+hist(residuals(fit), breaks = 20)
+AIC(fit)
+
+coef(fit)
+
+boxplot(resid(fit)~fitted(fit)) 
+plot(resid(fit)~fitted(fit)) 
+boxplot(resid(fit) ~ data_$studyGroup)  ## variances should be homogeneous for each group
+
+emmeans(fit, ~studyGroup)
+# fitted(fit)
+
+data_$predicted <- predict(fit, newdata = data_, type = "response")
+
+
+ggplot(data_, aes(x = studyGroup, y = pctParent)) + 
+  theme_bw() +
+  geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) +
+  geom_jitter(aes(fill = studyGroup), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  geom_point(aes(y = predicted), fill = "darkred", size = 3, shape = 21) +
+  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+  scale_color_manual(values = c("#56B4E9", "#E69F00")) +
+  labs(x = "Study group", y = "Percent parent", fill = element_blank(), title = "Two group comparison") +
+  theme(legend.position = "none")
