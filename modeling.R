@@ -791,3 +791,22 @@ for (contrast_ in unique(stats_level1$contrast)) {
 }
 saveWorkbook(wb, file = paste0("results/","level1_stats.xlsx"), overwrite = TRUE)
 
+wb <- createWorkbook()
+for (contrast_ in unique(stats$contrast)) {
+  
+  top.table = dplyr::filter(stats, contrast == contrast_, fdr <= 0.05) %>%
+    dplyr::arrange(fdr)
+  
+  # if (nrow(top.table) == 0) {
+  #   next
+  # }
+  
+  top.table$logFC = log2(top.table$FC)
+  
+  
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = top.table[, c("subset", "logFC", "pValue", "fdr")])
+  
+}
+saveWorkbook(wb, file = paste0("results/","full_stats.xlsx"), overwrite = TRUE)
