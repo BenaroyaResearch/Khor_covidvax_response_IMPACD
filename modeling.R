@@ -3,6 +3,8 @@ library(betareg)
 library(limma)
 library(contrast)
 library(emmeans)
+library(circlize)
+library(ComplexHeatmap)
 
 # Load and prep data ----------------------------------------------------------
 
@@ -477,30 +479,6 @@ for (subset_ in row.names(pctParent)) {
 # close the progress bar
 close(pb)
 
-ds_vs_hc_by_tp <- contrast::contrast(fit, 
-                                     list(studyGroup = "DS", timePoint = c("T1", "T2", "T3"), compartment = c("antigen", "allBcells")),
-                                     list(studyGroup = "TC", timePoint = c("T1", "T2", "T3"), compartment = c("antigen", "allBcells"))
-)
-
-print(ds_vs_hc_by_tp, X = T)
-ds_vs_hc_by_tp$foldChange
-
-
-# Get t-value
-t_value = ds_vs_hc_by_tp$testStat
-
-# Compute degrees of freedom
-df = df.residual(ds_vs_hc_by_tp)
-
-# Compute two-tailed p-value
-p_value <- 2 * pt(abs(t_value), df = df, lower.tail = FALSE)
-p_value
-
-data_$predicted <- predict(fit, newdata = data_, type = "response")
-
-FC = ds_vs_hc_by_tp$foldChange
-pval = ds_vs_hc_by_tp$Pvalue
-
 stats = c()
 pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
 i = 0
@@ -537,16 +515,169 @@ for (contrast_ in unique(stats$contrast)) {
   stats$fdr[stats$contrast == contrast_] = pvals_corrected
 }
 
+design2 = design %>% dplyr::filter((enrichment =="pre" & specificity == "none") |
+                                 (enrichment =="enriched" & specificity == "antigen"), 
+)
+design2$compartment2 = "antigen"
+design2$compartment2[design2$compartment == "all Bcells"] = "allBcells"
+
+design2$studyGroup = design2$patientType
+design2$studyGroupShort[design2$patientType == "Down Syndrome"] = "DS"
+design2$studyGroupShort[design2$patientType == "Control"] = "TC"
+
+col_fun = colorRamp2(c(-4, 0, 4), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
+
+colors = c()
+
+colors$studyGroup = c("#56B4E9", "#E69F00")
+names(colors$studyGroup) = c("Control", "Down Syndrome")
+
+colors$compartment = c("#EBCD09", "#EB5C09")
+names(colors$compartment) = c("allBcells", "antigen")
+
+colors$timePoint = c("#CEEB44", "#EB5344", "#448EEB")
+names(colors$timePoint) = c("T1", "T2", "T3")
+
+colors$sex = c("#09EBB7", "#098DEB")
+names(colors$sex) = c("female", "male")
+
+# make a color map ageAtDraw
+colors$ageAtDraw = colorRamp2(c(min(design2$ageAtDraw), max(design2$ageAtDraw)), c("#9EC8FF", "#5D7696")) # colors for the heatmap
 
 
-ggplot(dplyr::filter(data_, weights>0), aes(x = studyGroup, y = pctParent)) + 
-  theme_bw() +
-  geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) +
-  # geom_jitter(aes(fill = studyGroup, size = ageAtDraw), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
-  geom_jitter(aes(fill = studyGroup, size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) + 
-  geom_point(aes(y = predicted), fill = "darkred", size = 3, shape = 21) +
-  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
-  scale_color_manual(values = c("#56B4E9", "#E69F00")) + 
-  facet_grid(compartment~timePoint) +
-  labs(x = "Study group", y = "Percent parent", title = "FCRL5+/IgD+/CD11c+ across both compartments", size = "log10(weights)") +
-  theme(legend.position = "right")
+for (contrast_ in unique(stats$contrast)) {
+  contrast_
+  study_group = strsplit(contrast_, "_")[[1]][3]
+  ref_group = strsplit(contrast_, "_")[[1]][5]
+  
+  
+  time_point = strsplit(contrast_, "_")[[1]][2]
+  compartment_ = strsplit(contrast_, "_")[[1]][1]
+  
+  
+  
+  top.table = dplyr::filter(stats, contrast == contrast_, fdr <= 0.05) %>%
+    dplyr::arrange(desc(abs(FC)))
+  
+  top.table$logFC = log2(top.table$FC)
+  
+  design_ = dplyr::filter(design2, studyGroupShort %in% c(study_group, ref_group), 
+                          timePoint == time_point,
+                          compartment2 == compartment_)
+  
+  reorder = order(design_$studyGroup, design_$ageAtDraw, design_$sex)
+  design_ = design_[reorder, ]
+  
+  pctParent_ = pctParent_wide
+  rownames(pctParent_) = pctParent_$cellSubset
+  pctParent_ = dplyr::select(pctParent_, -cellSubset)
+  
+  pctParent_ = pctParent_[match(top.table$subset, rownames(pctParent_)), 
+                          match(design_$sample_name, colnames(pctParent_))]
+  
+    
+  labels = row.names(pctParent_)
+    
+  tp = t(scale(t(pctParent_)))
+    
+  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
+                                    timePoint = design_$timePoint,
+                                    compartment = design_$compartment2,
+                                    sex = design_$sex,
+                                    age = design_$ageAtDraw), 
+                          col = list(patientType = colors$studyGroup,
+                                     timePoint = colors$timePoint,
+                                     compartment = colors$compartment,
+                                     sex = colors$sex,
+                                     age = colors$ageAtDraw)
+                          )
+  
+  showRowNames = length(labels) < 20
+  
+  hm = Heatmap(tp, 
+               show_column_names = FALSE, 
+               show_row_names = FALSE, 
+               cluster_columns = FALSE, 
+               name = "z scaled pct parent", # legend 
+               top_annotation = ha, 
+               col = col_fun, 
+               cluster_rows = TRUE, 
+               column_title = paste0("significant subsets from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_), # title
+               show_row_dend = FALSE,
+               na_col = "grey")
+    
+  plot(hm)
+    
+  pdf(file.path("plots", paste0("hm_", contrast_, ".pdf")), height= 6, width = 9)
+  print(hm)
+  invisible(dev.off())
+  
+}
+
+for (contrast_ in unique(stats$contrast)) {
+  contrast_
+  study_group = strsplit(contrast_, "_")[[1]][3]
+  ref_group = strsplit(contrast_, "_")[[1]][5]
+  
+  
+  time_point = strsplit(contrast_, "_")[[1]][2]
+  compartment_ = strsplit(contrast_, "_")[[1]][1]
+  
+  
+  
+  top.table = dplyr::filter(stats, contrast == contrast_, fdr <= 0.05) %>%
+    dplyr::arrange(desc(abs(FC)))
+  
+  top.table$logFC = log2(top.table$FC)
+  
+  design_ = dplyr::filter(design2, studyGroupShort %in% c(study_group, ref_group), 
+                          compartment2 == compartment_)
+  
+  reorder = order(design_$timePoint, design_$studyGroup, design_$ageAtDraw, design_$sex)
+  design_ = design_[reorder, ]
+  
+  pctParent_ = pctParent_wide
+  rownames(pctParent_) = pctParent_$cellSubset
+  pctParent_ = dplyr::select(pctParent_, -cellSubset)
+  
+  pctParent_ = pctParent_[match(top.table$subset, rownames(pctParent_)), 
+                          match(design_$sample_name, colnames(pctParent_))]
+  
+  
+  labels = row.names(pctParent_)
+  
+  tp = t(scale(t(pctParent_)))
+  
+  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
+                                    timePoint = design_$timePoint,
+                                    compartment = design_$compartment2,
+                                    sex = design_$sex,
+                                    age = design_$ageAtDraw), 
+                          col = list(patientType = colors$studyGroup,
+                                     timePoint = colors$timePoint,
+                                     compartment = colors$compartment,
+                                     sex = colors$sex,
+                                     age = colors$ageAtDraw)
+  )
+  
+  showRowNames = length(labels) < 20
+  
+  hm = Heatmap(tp, 
+               show_column_names = FALSE, 
+               show_row_names = FALSE, 
+               cluster_columns = FALSE, 
+               name = "z scaled pct parent", # legend 
+               top_annotation = ha, 
+               col = col_fun, 
+               cluster_rows = TRUE, 
+               column_title = paste0("significant subsets from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_), # title
+               show_row_dend = FALSE,
+               na_col = "grey")
+  
+  # plot(hm)
+  
+  pdf(file.path("plots", paste0("hm_", contrast_, "_all_time_points.pdf")), height= 6, width = 14)
+  print(hm)
+  invisible(dev.off())
+  
+}
