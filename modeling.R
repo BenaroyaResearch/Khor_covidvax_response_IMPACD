@@ -515,6 +515,7 @@ for (contrast_ in unique(stats$contrast)) {
   stats$fdr[stats$contrast == contrast_] = pvals_corrected
 }
 
+## setup design and colors ------------------------------------------------------
 design2 = design %>% dplyr::filter((enrichment =="pre" & specificity == "none") |
                                  (enrichment =="enriched" & specificity == "antigen"), 
 )
@@ -542,9 +543,9 @@ colors$sex = c("#09EBB7", "#098DEB")
 names(colors$sex) = c("female", "male")
 
 # make a color map ageAtDraw
-colors$ageAtDraw = colorRamp2(c(min(design2$ageAtDraw), max(design2$ageAtDraw)), c("#9EC8FF", "#5D7696")) # colors for the heatmap
+colors$ageAtDraw = colorRamp2(c(min(design2$ageAtDraw), max(design2$ageAtDraw)), c("#E7E7E7", "#818181")) # colors for the heatmap
 
-
+## heat maps for each contrast --------------------------------
 for (contrast_ in unique(stats$contrast)) {
   contrast_
   study_group = strsplit(contrast_, "_")[[1]][3]
@@ -602,11 +603,11 @@ for (contrast_ in unique(stats$contrast)) {
                top_annotation = ha, 
                col = col_fun, 
                cluster_rows = TRUE, 
-               column_title = paste0("significant subsets from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_), # title
+               column_title = paste0("significant subsets from ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_), # title
                show_row_dend = FALSE,
                na_col = "grey")
     
-  plot(hm)
+  # plot(hm)
     
   pdf(file.path("plots", paste0("hm_", contrast_, ".pdf")), height= 6, width = 9)
   print(hm)
@@ -614,6 +615,7 @@ for (contrast_ in unique(stats$contrast)) {
   
 }
 
+## heat maps with ALL samples from compartment --------------------------------
 for (contrast_ in unique(stats$contrast)) {
   contrast_
   study_group = strsplit(contrast_, "_")[[1]][3]
@@ -670,7 +672,7 @@ for (contrast_ in unique(stats$contrast)) {
                top_annotation = ha, 
                col = col_fun, 
                cluster_rows = TRUE, 
-               column_title = paste0("significant subsets from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_), # title
+               column_title = paste0("significant subsets from ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_), # title
                show_row_dend = FALSE,
                na_col = "grey")
   
@@ -681,3 +683,111 @@ for (contrast_ in unique(stats$contrast)) {
   invisible(dev.off())
   
 }
+
+## level1 heatmaps --------------------------------
+stats$gatingdepth = str_count(stats$subset, "/")+1
+stats_level1 = dplyr::filter(stats, gatingdepth == 1)
+
+for (contrast_ in unique(stats_level1$contrast)) {
+  stats_ = dplyr::filter(stats_level1, contrast == contrast_)
+  pvals = stats_$pValue
+  pvals_corrected = p.adjust(pvals, method = "BH")
+  stats_level1$fdr[stats_level1$contrast == contrast_] = pvals_corrected
+}
+
+for (contrast_ in unique(stats_level1$contrast)) {
+  contrast_
+  study_group = strsplit(contrast_, "_")[[1]][3]
+  ref_group = strsplit(contrast_, "_")[[1]][5]
+  
+  
+  time_point = strsplit(contrast_, "_")[[1]][2]
+  compartment_ = strsplit(contrast_, "_")[[1]][1]
+  
+  
+  
+  top.table = dplyr::filter(stats_level1, contrast == contrast_, fdr <= 0.05) %>%
+    dplyr::arrange(desc(abs(FC)))
+  
+  if (nrow(top.table) == 0) {
+    next
+  }
+  
+  top.table$logFC = log2(top.table$FC)
+  
+  design_ = dplyr::filter(design2, studyGroupShort %in% c(study_group, ref_group), 
+                          timePoint == time_point,
+                          compartment2 == compartment_)
+  
+  reorder = order(design_$studyGroup, design_$ageAtDraw, design_$sex)
+  design_ = design_[reorder, ]
+  
+  pctParent_ = pctParent_wide
+  rownames(pctParent_) = pctParent_$cellSubset
+  pctParent_ = dplyr::select(pctParent_, -cellSubset)
+  
+  pctParent_ = pctParent_[match(top.table$subset, rownames(pctParent_)), 
+                          match(design_$sample_name, colnames(pctParent_))]
+  
+  
+  labels = row.names(pctParent_)
+  
+  tp = t(scale(t(pctParent_)))
+  
+  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
+                                    timePoint = design_$timePoint,
+                                    compartment = design_$compartment2,
+                                    sex = design_$sex,
+                                    age = design_$ageAtDraw), 
+                          col = list(patientType = colors$studyGroup,
+                                     timePoint = colors$timePoint,
+                                     compartment = colors$compartment,
+                                     sex = colors$sex,
+                                     age = colors$ageAtDraw)
+  )
+  
+  showRowNames = length(labels) < 20
+  
+  hm = Heatmap(tp, 
+               show_column_names = FALSE, 
+               show_row_names = TRUE, 
+               cluster_columns = FALSE, 
+               name = "z scaled pct parent", # legend 
+               top_annotation = ha, 
+               col = col_fun, 
+               cluster_rows = TRUE, 
+               column_title = paste0("significant level 1 populations from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_), # title
+               show_row_dend = FALSE,
+               na_col = "grey")
+  
+  # plot(hm)
+  
+  png(file.path("plots", paste0("hm_level1", contrast_, ".png")), height= 6, width = 9, units = "in", res = 300)
+  print(hm)
+  invisible(dev.off())
+  
+}
+
+# write results to files ------------------------------------------------------
+library(openxlsx)
+
+wb <- createWorkbook()
+for (contrast_ in unique(stats_level1$contrast)) {
+  
+  top.table = dplyr::filter(stats_level1, contrast == contrast_) %>%
+    dplyr::arrange(fdr)
+  
+  # if (nrow(top.table) == 0) {
+  #   next
+  # }
+  
+  top.table$logFC = log2(top.table$FC)
+
+  
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = top.table[, c("subset", "logFC", "pValue", "fdr")])
+  
+}
+saveWorkbook(wb, file = paste0("results/","level1_stats.xlsx"), overwrite = TRUE)
+
