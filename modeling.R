@@ -437,3 +437,116 @@ parentCount_CPM["FCRL5+/IgD+/CD11c+", "Export_Enrich_B01_AL004_agspecific"]
 parentCount["FCRL5+/IgD+/CD11c+", "Export_Enrich_B01_AL004_agspecific"]
 counts["FCRL5+/IgD+/CD11c+", "Export_Enrich_B01_AL004_agspecific"]
 pctParent["FCRL5+/IgD+/CD11c+", "Export_Enrich_B01_AL004_agspecific"]
+
+
+# loop over all populations and calulate stats -------------------------------
+
+models = list()
+#initialize a progress bar
+pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+i = 0
+
+for (subset_ in row.names(pctParent)) {
+  # update the progress bar
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  data = data.frame(sample_name = colnames(pctParent),
+                    # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+                    pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                    weights = as.numeric(weights[subset_,])
+  )
+  
+  data = merge(data, design, by = "sample_name")
+  
+  data_ = data %>% dplyr::filter((enrichment =="pre" & specificity == "none") |
+                                   (enrichment =="enriched" & specificity == "antigen"), 
+  )
+  
+  data_$studyGroup = "TC"
+  data_$studyGroup[data_$patientType == "Down Syndrome"] = "DS"
+  data_$studyGroup = factor(data_$studyGroup, levels = c("TC", "DS"))
+  
+  data_$compartment = ifelse(data_$specificity == "antigen", "antigen", "allBcells")
+  data_$compartment = factor(data_$compartment, levels = c("allBcells", "antigen"))
+  
+  fit = glm(pctParent ~ studyGroup*timePoint*compartment, data = data_, weights = data_$weights)
+  
+  models[[subset_]] = fit
+}
+# close the progress bar
+close(pb)
+
+ds_vs_hc_by_tp <- contrast::contrast(fit, 
+                                     list(studyGroup = "DS", timePoint = c("T1", "T2", "T3"), compartment = c("antigen", "allBcells")),
+                                     list(studyGroup = "TC", timePoint = c("T1", "T2", "T3"), compartment = c("antigen", "allBcells"))
+)
+
+print(ds_vs_hc_by_tp, X = T)
+ds_vs_hc_by_tp$foldChange
+
+
+# Get t-value
+t_value = ds_vs_hc_by_tp$testStat
+
+# Compute degrees of freedom
+df = df.residual(ds_vs_hc_by_tp)
+
+# Compute two-tailed p-value
+p_value <- 2 * pt(abs(t_value), df = df, lower.tail = FALSE)
+p_value
+
+data_$predicted <- predict(fit, newdata = data_, type = "response")
+
+FC = ds_vs_hc_by_tp$foldChange
+pval = ds_vs_hc_by_tp$Pvalue
+
+stats = c()
+pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+i = 0
+for (subset_ in row.names(pctParent)) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  contrasts = contrast::contrast(models[[subset_]], 
+                                 list(studyGroup = "DS", timePoint = c("T1", "T2", "T3"), compartment = c("antigen", "allBcells")),
+                                 list(studyGroup = "TC", timePoint = c("T1", "T2", "T3"), compartment = c("antigen", "allBcells"))
+  )
+  FC = as.numeric(contrasts$foldChange)
+  pval = contrasts$Pvalue
+  
+  contrasts_names = paste0(contrasts$compartment, "_", contrasts$timePoint, "_DS_vs_TC")
+  
+  stats_ = data.frame(subset = subset_,
+                      contrast = contrasts_names,
+                      FC = FC,
+                      pValue = pval
+                     )
+  
+  stats = rbind(stats, stats_)
+}
+# close the progress bar
+close(pb)
+
+
+# for each unique contrast run multiple test correction on the p-values
+for (contrast_ in unique(stats$contrast)) {
+  stats_ = dplyr::filter(stats, contrast == contrast_)
+  pvals = stats_$pValue
+  pvals_corrected = p.adjust(pvals, method = "BH")
+  stats$fdr[stats$contrast == contrast_] = pvals_corrected
+}
+
+
+
+ggplot(dplyr::filter(data_, weights>0), aes(x = studyGroup, y = pctParent)) + 
+  theme_bw() +
+  geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) +
+  # geom_jitter(aes(fill = studyGroup, size = ageAtDraw), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
+  geom_jitter(aes(fill = studyGroup, size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) + 
+  geom_point(aes(y = predicted), fill = "darkred", size = 3, shape = 21) +
+  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+  scale_color_manual(values = c("#56B4E9", "#E69F00")) + 
+  facet_grid(compartment~timePoint) +
+  labs(x = "Study group", y = "Percent parent", title = "FCRL5+/IgD+/CD11c+ across both compartments", size = "log10(weights)") +
+  theme(legend.position = "right")
