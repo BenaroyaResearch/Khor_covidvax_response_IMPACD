@@ -688,6 +688,8 @@ for (contrast_ in unique(stats$contrast)) {
 stats$gatingdepth = str_count(stats$subset, "/")+1
 stats_level1 = dplyr::filter(stats, gatingdepth == 1)
 
+col_fun_0_100 = colorRamp2(c(0, 50,100), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
+
 for (contrast_ in unique(stats_level1$contrast)) {
   stats_ = dplyr::filter(stats_level1, contrast == contrast_)
   pvals = stats_$pValue
