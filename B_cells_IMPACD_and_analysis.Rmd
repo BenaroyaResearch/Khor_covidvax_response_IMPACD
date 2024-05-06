@@ -1,0 +1,104 @@
+---
+title: "Covid vax response - B cells IMPACD and analysis"
+author: "Stephan Pribitzer"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+editor_options: 
+  chunk_output_type: console
+---   
+
+```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
+baseDir = getwd()
+dataDir = file.path(baseDir,'data')
+plotsDir = file.path(baseDir,'plots')
+resultsDir = file.path(baseDir, 'results')
+tablesDir = file.path(baseDir, 'tables')
+fcsDir = file.path(baseDir, "fcs_files")
+
+dir.create(dataDir, recursive = T, showWarnings = F)
+dir.create(plotsDir, recursive = T, showWarnings = F)
+dir.create(resultsDir, recursive = T, showWarnings = F)
+dir.create(tablesDir, recursive = T, showWarnings = F)
+dir.create(fcsDir, recursive = T, showWarnings = F)
+```
+
+```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
+library(tidyverse)
+library(data.table)
+library(knitr)
+library(dplyr)
+library(ggplot2)
+
+library(readxl)
+
+
+library(flowWorkspace)
+library(CytoML)
+library(tidyverse)
+library(IMPACD)
+library(UpSetR)
+```
+
+```{r knitr defaults}
+# opts_chunk$set(fig.width=6, fig.height=4.0, cache = TRUE, echo=FALSE, warning=FALSE, message=FALSE, results='hide')
+opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=FALSE, fig.align = 'center')
+
+```
+
+# Validate gate names, coordinates and populations
+
+```{r load flowJo workspace}
+wsfile = file.path(fcsDir, "B cell panel/B cell_gating/2024-04-18 D4/2024-04-18_B cell_hierarchical_ALLparameter_Gates_D4.wsp")
+ws = open_flowjo_xml(wsfile)
+
+summary(ws)
+
+gs_flowJo = flowjo_to_gatingset(ws, 
+                                  skip_faulty_gate = TRUE, 
+                                  name = 1,
+                                  path = file.path(fcsDir, "all_bcell_fcs"))
+
+plot(gs_flowJo)
+
+
+nodelist = gs_get_pop_paths(gs_flowJo, path = 1)
+print(nodelist)
+
+```
+
+```{r load the annotations}
+annotations_ = read_excel("tables/annotation_cleaned.xlsx", sheet = 1)
+
+# add a column ALid that is "AL" + the number, make sure the number is three digits, with leading zeros if needed
+annotations_$ALId = paste0("AL", formatC(as.numeric(annotations_$Alnumber), width = 3, format = "d", flag = "0"))
+annotations_ = dplyr::select(annotations_, -Alnumber)
+
+annotations_2 = read_excel("tables/annotation_cleaned.xlsx", sheet = 2)
+
+annotations = merge(annotations_, annotations_2, by = "testId") 
+
+```
+
+```{r create the design matrix}
+fcsFiles = list.files(file.path(fcsDir, "all_bcell_fcs"), pattern = ".fcs$", full.names = TRUE)
+design = data.frame(fcsFiles = fcsFiles)
+
+design$fcsName = basename(design$fcsFiles)
+design$sampleName = gsub(".fcs", "", design$fcsName)
+
+design$control = str_detect(design$sample_name, "IC")
+
+# add batch ID to design matrix:
+batch_ids1 = as.numeric(gsub(".*Batch([0-9]+).*", "\\1", design$sample))
+batch_ids2 = as.numeric(gsub(".*B([0-9]+).*", "\\1", design$sample))
+design$batch = batch_ids1
+design$batch[!is.na(batch_ids2)] = batch_ids2[!is.na(batch_ids2)]
+
+# identify study groups
+design$group = ifelse(grepl("PRE|Pre", design$sample), "pre", "enriched")
+```
