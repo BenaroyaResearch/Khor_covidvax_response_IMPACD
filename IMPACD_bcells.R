@@ -1223,6 +1223,12 @@ write.csv(counts_wide, file = "transfer/counts_wide.csv", row.names = F)
 write.csv(parentCount_wide, file = "transfer/parentCount_wide.csv", row.names = F)
 write.csv(cellSubsets, file = "transfer/cellSubsets.csv", row.names = F)
 
+pctParent_wide = pctParent_wide_
+# save rdata
+save(design_model, pctParent_wide, counts_wide, parentCount_wide, cellSubsets, file = "transfer/for_analysis.RData")
+
+pctParent_wide = pctParent_wide_bkup
+
 y = pctParent_wide
 rownames(pctParent_wide) = cellSubsets$cellSubset
 
