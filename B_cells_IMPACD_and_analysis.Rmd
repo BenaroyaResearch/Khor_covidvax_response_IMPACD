@@ -607,18 +607,72 @@ counts = c()
 for (group_ in unique(design$group)) {
   counts_ = bind_rows(population_counts[[group_]])
   counts_$group = group_
-  counts2 = rbind(counts2, counts_)
+  counts = rbind(counts, counts_)
 }
 counts$PercentParent = counts$Count/counts$ParentCount*100
 counts$PercentParent[is.na(counts$PercentParent)] = NA
 
 counts$compartment = "all_Bcells"
-counts$rootPath[str_detect(counts$Population, "RBD\\+")] = "antigen_specific"
+counts$compartment[str_detect(counts$Population, "RBD\\+")] = "antigen_specific"
 
-unique(counts$rootPath)
+# unique(counts$rootPath)
 
 dir.create("data", showWarnings = F, recursive = T)
 # write coutns to an Rdata file
 save(counts, file = "data/counts_Bcells.Rdata")
+
+```
+
+```{r summarize counts more and generate data structures for analysis}
+counts = list("antigen_specific" = dplyr::filter(counts, compartment == "antigen_specific"),
+              "all_Bcells" = dplyr::filter(counts, compartment == "all_Bcells"))
+topLevelCounts = c()
+
+for (compartment_ in names(counts)) {
+  counts[[compartment_]] = processGatingPaths(counts[[compartment_]], max_depth = 3)
+  counts[[compartment_]]$name = str_remove(counts[[compartment_]]$name, ".fcs")
+  # 
+  topLevelCounts = rbind(topLevelCounts, dplyr::filter(counts[[compartment_]], depth < 1))
+  counts[[compartment_]] = dplyr::filter(counts[[compartment_]], depth > 0, !str_detect(name, "IC"))
+  counts[[compartment_]]$name = paste0(counts[[compartment_]]$name, "_", compartment_)
+}
+
+
+# construct count like matrix for percent parents
+x = spread(dplyr::select(counts[["all_Bcells"]], name, PercentParent, subset = path), key = name, value = PercentParent)
+x$subset = sapply(x$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
+
+y = spread(dplyr::select(counts[["antigen_specific"]], name, Count, subset = path), key = name, value = Count)
+y$subset = sapply(y$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/RBD\\+/")) 
+
+pctParent = merge(x, y, by = "subset", all = T)
+
+# repeat for parent counts (this is going to be the weights in the modeling)
+x = spread(dplyr::select(counts[["all_Bcells"]], name, ParentCount, subset = path), key = name, value = ParentCount)
+x$subset = sapply(x$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
+
+y = spread(dplyr::select(counts[["antigen_specific"]], name, ParentCount, subset = path), key = name, value = ParentCount)
+y$subset = sapply(y$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/RBD\\+/"))
+
+parentCounts = merge(x, y, by = "subset", all = T)
+
+# and now also for the counts (just to have them at hand if needed)
+x = spread(dplyr::select(counts[["all_Bcells"]], name, Count, subset = path), key = name, value = Count)
+x$subset = sapply(x$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
+
+y = spread(dplyr::select(counts[["antigen_specific"]], name, Count, subset = path), key = name, value = Count)
+y$subset = sapply(y$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/RBD\\+/"))
+
+counts = merge(x, y, by = "subset", all = T)
+
+# write all three to an Rdata file
+
+save(counts, parentCounts, pctParent, file = "data/countObjects.Rdata")
+
+```
+
+```{r visualize results}
+
+
 
 ```
