@@ -34,8 +34,8 @@ library(knitr)
 library(dplyr)
 library(ggplot2)
 
-library(readxl)
-
+library(readxl) # open excels
+library(circlize) # color gradients
 
 library(flowWorkspace)
 library(CytoML)
@@ -703,30 +703,6 @@ nrow(design)/2
 ```
 
 # Analysis
-```{r setup colors}
-col_fun = colorRamp2(c(-4, 0, 4), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
-
-colors = c()
-
-colors$studyGroup = c("#56B4E9", "#E69F00")
-names(colors$studyGroup) = c("Control", "Down Syndrome")
-
-colors$compartment = c("#EBCD09", "#EB5C09")
-names(colors$compartment) = c("allBcells", "antigen")
-
-colors$timePoint = c("#CEEB44", "#EB5344", "#448EEB")
-names(colors$timePoint) = c("T1", "T2", "T3")
-
-colors$sex = c("#09EBB7", "#098DEB")
-names(colors$sex) = c("female", "male")
-
-# make a color map ageAtDraw
-colors$ageAtDraw = colorRamp2(c(min(design2$ageAtDraw), max(design2$ageAtDraw)), c("#E7E7E7", "#818181")) # colors for the heatmap
-
-
-```
-
-
 ```{r add time point information to design}
 # read csv for time points
 timePoints = read.csv("tables/timePoints.csv", stringsAsFactors = F)
@@ -744,9 +720,37 @@ ggplot(timePoints, aes(x = timePoint)) +
 design = merge(design, timePoints, by = "testId")
 
 
+design = dplyr::filter(design, timePoint != "")
+design = dplyr::filter(design, timePoint != "T4") # I don't remember where this time point came from, but I don't think we want to include it
+
 ```
 
-## Antigen specific cells
+
+
+```{r setup colors}
+colors = c()
+
+colors$heatmap = colorRamp2(c(-4, 0, 4), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
+
+colors$studyGroup = c("#40A184", "#E0795C")
+names(colors$studyGroup) = c("Control", "Down Syndrome")
+
+colors$compartment = c("#A8C2F0", "#F0E3D3")
+names(colors$compartment) = unique(design$compartment)
+
+colors$timePoint = c("#CCEDE7", "#8AA19D", "#6D7F7B")
+names(colors$timePoint) = sort(unique(design$timePoint))
+
+colors$sex = c("#F0A8A8", "#D5EFD3")
+names(colors$sex) = sort(unique(design$sex))
+
+# make a color map ageAtDraw
+colors$ageAtDraw = colorRamp2(c(min(design$ageAtDraw), max(design$ageAtDraw)), c("#E7E7E7", "#818181")) # colors for the heatmap
+
+
+```
+
+## Count antigen specific cells per 1 million B cells
 
 ```{r count the RBD cells}
 
@@ -787,12 +791,37 @@ design %>%
   ggplot(aes(x = timePoint, y = RBDperMil)) +
   geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) + 
   # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
-  geom_jitter(aes(fill = patientType), shape = 21, color = "#777777", size = 2, position=position_jitterdodge(dodge.width = 0.9)) + 
+  geom_jitter(aes(fill = patientType), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.9)) + 
   theme_bw() +
   labs(x = "Time point", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
   # log scale
   scale_y_log10(limits = c(1,10000))+
-  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
-  scale_color_manual(values = c("#56B4E9", "#E69F00"))
+  scale_fill_manual(values = colors$studyGroup) +
+  scale_color_manual(values = colors$studyGroup)
 
 ```
+
+```{r compare to the rbd values that amber got}
+amber_rbd = read.table("tables/rbd_per_mil_amber.csv", sep = ",", header = T)
+amber_rbd = dplyr::filter(amber_rbd, !str_detect(sample, "IC"))
+
+#match ALId from sample string
+amber_rbd$ALId = sapply(amber_rbd$sample, function(x) str_extract(x, "AL\\d+"))
+colnames(amber_rbd)[2] = "RBDperMilAmber"
+
+# merge with design
+design = merge(design, dplyr::select(amber_rbd, ALId, RBDperMilAmber), by = "ALId")
+
+# plot the comparison
+ggplot(design, aes(x = RBDperMil, y = RBDperMilAmber)) +
+  geom_point(aes(color = patientType, shape = timePoint)) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+  # facet_wrap(~timePoint) +
+  theme_bw() +
+  labs(x = "RBD+ cells per 1 million B cells (Stephan)", y = "RBD+ cells per 1 million B cells (Amber)", color = "Patient type") +
+  scale_color_manual(values = colors$studyGroup)
+
+# Close enough for me for now
+
+```
+
