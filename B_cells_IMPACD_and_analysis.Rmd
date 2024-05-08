@@ -671,8 +671,128 @@ save(counts, parentCounts, pctParent, file = "data/countObjects.Rdata")
 
 ```
 
+```{r set up a subset "reference" and a new design matrix}
+
+designOriginal = design
+
+x = design
+x$compartment = "all_Bcells"
+x$sampleNameOriginal = x$sampleName
+x$sampleName = paste0(x$sampleName, "_", x$compartment)
+
+y = design
+y$compartment = "antigen_specific"
+y$sampleNameOriginal = y$sampleName
+y$sampleName = paste0(y$sampleName, "_", y$compartment)
+
+design = rbind(x, y)
+
+
+
+```
+
+```{r reduce the design matrix}
+design = dplyr::filter(design, !is.na(ALId))
+
+# keep only the samples that are all Bcell compartment in the pre enriched cells, or enriched in the antigen specific cells
+design = dplyr::filter(design, (group == "pre" & compartment == "all_Bcells") | 
+                               (group == "enriched" & compartment == "antigen_specific"))
+# this should still be all the ALid samples (186)
+nrow(design)/2
+
+```
+
+# Analysis
+```{r setup colors}
+col_fun = colorRamp2(c(-4, 0, 4), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
+
+colors = c()
+
+colors$studyGroup = c("#56B4E9", "#E69F00")
+names(colors$studyGroup) = c("Control", "Down Syndrome")
+
+colors$compartment = c("#EBCD09", "#EB5C09")
+names(colors$compartment) = c("allBcells", "antigen")
+
+colors$timePoint = c("#CEEB44", "#EB5344", "#448EEB")
+names(colors$timePoint) = c("T1", "T2", "T3")
+
+colors$sex = c("#09EBB7", "#098DEB")
+names(colors$sex) = c("female", "male")
+
+# make a color map ageAtDraw
+colors$ageAtDraw = colorRamp2(c(min(design2$ageAtDraw), max(design2$ageAtDraw)), c("#E7E7E7", "#818181")) # colors for the heatmap
+
+
+```
+
+
+```{r add time point information to design}
+# read csv for time points
+timePoints = read.csv("tables/timePoints.csv", stringsAsFactors = F)
+
+
+# plot a histogram of the time points
+ggplot(timePoints, aes(x = timePoint)) +
+  geom_bar() +
+  theme_minimal() +
+  labs(title = "Time points", x = "Time point", y = "Count")
+
+# ggsave("figures/timePoints_histogram.pdf")
+
+# merge time points with design
+design = merge(design, timePoints, by = "testId")
+
+
+```
+
+## Antigen specific cells
+
+```{r count the RBD cells}
+
+RBD = data.frame(ALId = unique(design$ALId))
+
+for (ALId_ in RBD$ALId) {
+  
+  pre_name = design$sampleNameOriginal[design$ALId == ALId_ & design$compartment == "all_Bcells"]
+  enriched_name = design$sampleNameOriginal[design$ALId == ALId_ & design$compartment == "antigen_specific"]
+  
+  RBD_count = dplyr::filter(topLevelCounts, 
+                            name == enriched_name, 
+                            Population == "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/PB/RBD+")$Count
+  PreBcells = dplyr::filter(topLevelCounts, 
+                            name == pre_name, 
+                            Population == "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells")$Count
+  
+  RBD$RBD_count[RBD$ALId == ALId_] = RBD_count
+  RBD$PreBcells[RBD$ALId == ALId_] = PreBcells
+  
+  RBD$RBDperMil = (RBD$RBD_count * 1e6) / (RBD$PreBcells * 50) 
+}
+
+hist(RBD$RBDperMil)
+
+```
+
+```{r merge the results with the design matrix}
+
+design = merge(design, RBD, by = "ALId")
+```
+
+
 ```{r visualize results}
-
-
+design %>% 
+  dplyr::select(patientType, RBDperMil, timePoint) %>%
+  distinct() %>%
+  ggplot(aes(x = timePoint, y = RBDperMil)) +
+  geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) + 
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  geom_jitter(aes(fill = patientType), shape = 21, color = "#777777", size = 2, position=position_jitterdodge(dodge.width = 0.9)) + 
+  theme_bw() +
+  labs(x = "Time point", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+  # log scale
+  scale_y_log10(limits = c(1,10000))+
+  scale_fill_manual(values = c("#56B4E9", "#E69F00")) +
+  scale_color_manual(values = c("#56B4E9", "#E69F00"))
 
 ```
