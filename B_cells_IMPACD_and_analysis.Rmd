@@ -821,7 +821,7 @@ ggplot(design, aes(x = RBDperMil, y = RBDperMilAmber)) +
   labs(x = "RBD+ cells per 1 million B cells (Stephan)", y = "RBD+ cells per 1 million B cells (Amber)", color = "Patient type") +
   scale_color_manual(values = colors$studyGroup)
 
-# Close enough for me for now
+# Close enough for me for now - I am guessing I have a calculation mistake somewhere. Because earlier we showed that I am getting the exact same number of cells in the RBD+ cells as does Amber.
 
 ```
 
