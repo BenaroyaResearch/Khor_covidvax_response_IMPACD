@@ -1194,6 +1194,7 @@ for (contrast_ in unique(level1Results$contrast)) {
 
 ```
 
+### Heatmaps for each contrast
 ```{r heat maps for each contrast }
 for (contrast_ in unique(stats$contrast)) {
   contrast_
@@ -1256,6 +1257,75 @@ for (contrast_ in unique(stats$contrast)) {
   # plot(hm)
     
 png(file.path("plots/Bcells/", paste0("hm_", contrast_, ".png")), height= 6, width = 9, units = "in", res = 300)
+  print(hm)
+  invisible(dev.off())
+  
+}
+```
+
+# Contrast heatmaps across all samples
+
+```{r heat maps for each contrast }
+for (contrast_ in unique(stats$contrast)) {
+  contrast_
+  study_group = strsplit(contrast_, "_")[[1]][4]
+  ref_group = strsplit(contrast_, "_")[[1]][6]
+  
+  
+  time_point = strsplit(contrast_, "_")[[1]][3]
+  compartment_ = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = "_")
+  compartment_name = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = " ")
+  
+  
+  
+  top.table = dplyr::filter(stats, contrast == contrast_, fdr <= 0.05) %>%
+    dplyr::arrange(desc(abs(FC)))
+  
+  top.table$logFC = log2(top.table$FC)
+  
+  design_ = dplyr::filter(design, studyGroup %in% c(study_group, ref_group), 
+                          compartment == compartment_)
+  
+  reorder = order(design_$timePoint, design_$studyGroup, design_$ageAtDraw, design_$sex)
+  design_ = design_[reorder, ]
+  
+  pctParent_ = pctParent[match(top.table$subset, rownames(pctParent)), 
+                         match(design_$sampleName, colnames(pctParent))]
+  
+    
+  labels = row.names(pctParent_)
+    
+  tp = t(scale(t(pctParent_)))
+    
+  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
+                                    timePoint = design_$timePoint,
+                                    compartment = design_$compartment,
+                                    sex = design_$sex,
+                                    age = design_$ageAtDraw), 
+                          col = list(patientType = colors$studyGroup,
+                                     timePoint = colors$timePoint,
+                                     compartment = colors$compartment,
+                                     sex = colors$sex,
+                                     age = colors$ageAtDraw)
+  )
+  
+  showRowNames = length(labels) < 20
+  
+  hm = Heatmap(tp, 
+               show_column_names = FALSE, 
+               show_row_names = showRowNames, 
+               cluster_columns = FALSE, 
+               name = "z scaled pct parent", # legend 
+               top_annotation = ha, 
+               col = colors$heatmap, 
+               cluster_rows = TRUE, 
+               column_title = paste0("significant populations from  ", study_group, " vs ", ref_group, " in " , compartment_name), # title
+               show_row_dend = FALSE,
+               na_col = "grey")
+    
+  # plot(hm)
+    
+png(file.path("plots/Bcells/", paste0("hm_", contrast_, "_all_timepoints.png")), height= 6, width = 15, units = "in", res = 300)
   print(hm)
   invisible(dev.off())
   
