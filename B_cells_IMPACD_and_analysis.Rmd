@@ -1194,6 +1194,98 @@ for (contrast_ in unique(level1Results$contrast)) {
 
 ```
 
+### level1 boxplots
+
+```{r boxplots for IgG+ and IgD+}
+
+data = pctParent[match(unique(level1Results$subset), rownames(pctParent)), ]
+
+# convert data to long format, use column names as sample names, and row names as subset names
+data = data.frame(data)
+data$subset = rownames(data)
+data = tidyr::gather(data, key = "sampleName", value = "pctParent", -subset)
+
+
+data = merge(data, design, by = "sampleName")
+
+# predict the values using the correct model by using subset column to pull from the models list
+data$predicted = NA
+for (subset_ in unique(data$subset)) {
+  data$predicted[data$subset == subset_] = predict(models[[subset_]], newdata = data[data$subset == subset_, ], type = "response")
+}
+
+data$weights = NA
+
+# get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
+for (subset_ in unique(data$subset)) {
+  data$weights[data$subset == subset_] = unlist(weights[subset_, match(data$sampleName[data$subset == subset_], colnames(weights))])
+}
+
+hist(data$weights)
+
+
+# add the stats for adding signficance symbols
+stats_ = level1Results
+# grep the time point from the contrast column
+stats_$timePoint = gsub(".*_(T[0-9])_.*", "\\1", stats_$contrast)
+# add the compartment
+stats_$compartment = if_else(str_detect(stats_$contrast, "all"), "all_Bcells", "antigen_specific")
+stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
+stats_ = dplyr::filter(stats_, label != "")
+
+# summarize data, calculate the median for each subset, timepoint compartment and study group
+data_summary = data %>%
+  dplyr::filter(weights > 0) %>%
+  dplyr::group_by(subset, timePoint, compartment, studyGroup) %>%
+  dplyr::summarize(group_median_pct_parent = median(pctParent))
+
+stats_$group_1_median_pct_parent = stats_$group_2_median_pct_parent = NA
+for (i in 1:nrow(stats_)) {
+  stats_$group_1_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
+                                                                          data_summary$timePoint == stats_$timePoint[i] & 
+                                                                          data_summary$compartment == stats_$compartment[i] & 
+                                                                          data_summary$studyGroup == "DS"]
+  stats_$group_2_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
+                                                                          data_summary$timePoint == stats_$timePoint[i] & 
+                                                                          data_summary$compartment == stats_$compartment[i] & 
+                                                                          data_summary$studyGroup == "TC"]
+}
+
+
+stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
+# stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
+stats_$signif_position = 105
+stats_$signif_symbol = 110
+stats_$studyGroup = NA
+
+bar_width <- 0.2
+
+# this is needed to convert the time points to numeric for ggplot for plotting it all in the same plot
+data$timePoint = as.numeric(gsub("T", "", data$timePoint))
+stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
+
+ggplot(dplyr::filter(data, weights>0), 
+       aes(x = as.factor(timePoint), y = pctParent, fill = studyGroup)) + 
+  theme_bw() +
+  geom_boxplot(color = "black", outlier.shape = NA) +
+  geom_jitter(shape = 21, size = 1, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
+  # geom_jitter(aes(size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) +
+  geom_point(aes(y = predicted), size = 1, shape = 15, color = "darkred", position=position_dodge(width=0.75)) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) +
+  facet_grid(subset~compartment) +
+  labs(x = "Time point", y = "Percent parent", title = "All level 1 subsets with predictors", size = "log10(weights)") +
+  theme(legend.position = "right")  +
+  geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 3, vjust = 0.5) +
+  geom_segment(data = stats_, aes(x = timePoint - bar_width,
+                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
+  scale_y_continuous(expand = c(0.05, 0.2))
+
+ggsave(file = "plots/Bcells/boxplot_level1.png", width = 8, height = 30, units = "in", dpi = 300)
+
+```
+
+
 ### Heatmaps for each contrast
 ```{r heat maps for each contrast }
 for (contrast_ in unique(stats$contrast)) {
