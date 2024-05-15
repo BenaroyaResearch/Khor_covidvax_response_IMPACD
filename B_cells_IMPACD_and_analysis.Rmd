@@ -94,7 +94,7 @@ annotations = dplyr::filter(annotations, !is.na(ALId))
 
 ```{r create the design matrix}
 fcsFiles = list.files(file.path(fcsDir, "all_bcell_fcs"), pattern = ".fcs$", full.names = TRUE)
-design = data.frame(fcsFiles = fcsFiles)
+design = data.frame(fcsFiles = fcsFiles)s
 
 design$fcsName = basename(design$fcsFiles)
 design$sampleName = gsub(".fcs", "", design$fcsName)
@@ -1800,5 +1800,247 @@ ggplot(dplyr::filter(data, weights>0),
   scale_y_continuous(expand = c(0.05, 0.2))
 
 ggsave(file = "plots/Bcells/boxplot_IgD.png", width = 8, height = 30, units = "in", dpi = 300)
+
+```
+
+# Modifier analysis
+```{r extend stats structure}
+# since the contrasts are all about time points and compartments, I am going to add that information here to make my life easier later
+stats$compartment = if_else(str_detect(stats$contrast, "all"), "all_Bcells", "antigen_specific")
+# extract time point by maching TX where x is a digit
+stats$timePoint = gsub(".*_(T[0-9])_.*", "\\1", stats$contrast)
+stats$control_group = "TC"
+stats$study_group = "DS"
+stats$depth = str_count(stats$subset, "/") + 1
+
+# I also noticed that we have a bunch of cell subsets that are not in the stats - this happens when across ALL samples, the counts are 0
+symdiff(cellSubsets$subset, stats$subset)
+# this is probably a good opportunity to clean up the cellSubsets structure
+# we should also add additional information (like median counts and sd of counts) to the stats structure
+```
+
+
+```{r expand on the stats}
+contrasts = distinct(dplyr::select(stats, contrast, compartment, timePoint, control_group, study_group))
+
+
+# save(stats, file = "results/Bcells_stats.RData")
+
+# loop over the contrasts and print out the contrast
+summary_stats = c()
+for (i in 1:nrow(contrasts)) {
+  contrast_ = contrasts$contrast[i]
+  compartment_ = contrasts$compartment[i]
+  timePoint_ = contrasts$timePoint[i]
+  control_group_ = contrasts$control_group[i]
+  study_group_ = contrasts$study_group[i]
+  
+  stats_ = stats %>% 
+    dplyr::filter(contrast == contrast_) %>%
+    dplyr::select(contrast, subset)
+  
+  control_samples = dplyr::filter(design, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleName
+  study_samples = dplyr::filter(design, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)$sampleName
+  
+  
+  counts_control = counts[stats_$subset, control_samples]
+  counts_study = counts[stats_$subset , study_samples]
+  pctParent_control = pctParent[stats_$subset, control_samples]
+  pctParent_study = pctParent[stats_$subset, study_samples]
+
+  # calculate the median and sd of the counts
+  stats_$medianCountsControl = apply(counts_control, 1, median)
+  stats_$meanCountsControl = apply(counts_control, 1, mean)
+  stats_$sdCountsControl = apply(counts_control, 1, sd)
+  stats_$medianCountsStudy = apply(counts_study, 1, median)
+  stats_$meanCountsStudy = apply(counts_control, 1, mean)
+  stats_$sdCountsStudy = apply(counts_study, 1, sd)
+  
+  stats_$medianPctParentControl = apply(pctParent_control, 1, median)
+  stats_$meanPctParentControl = apply(pctParent_control, 1, mean)
+  stats_$sdPctParentControl = apply(pctParent_control, 1, sd)
+  stats_$medianPctParentStudy = apply(pctParent_study, 1, median)
+  stats_$meanPctParentControl = apply(pctParent_control, 1, mean)
+  stats_$sdPctParentStudy = apply(pctParent_study, 1, sd)
+  
+  
+  #merge into stats
+  summary_stats = rbind(summary_stats, stats_)
+}
+
+stats = merge(stats, summary_stats, by = c("contrast", "subset"))
+
+```
+
+
+```{r modifier analysis}
+# modifierAnalysis = function(fullstats, counts, p_cutoff = 0.05, ref_group = verbose = T) {
+
+
+
+
+
+full_report = c()
+removed_from_report = c()
+
+  for (iContrast in 1:nrow(contrasts)) {
+    
+    contrast_ = contrasts$contrast[iContrast]
+    timePoint_ = contrasts$timePoint[iContrast]
+    compartment_ = contrasts$compartment[iContrast]
+    control_group_ = contrasts$control_group[iContrast]
+    study_group_ = contrasts$study_group[iContrast]
+    
+    if (verbose) message(paste0("Starting modifier analysis of ", control_group, " vs ", study_group, "for compartment ", compartment, " at time point ", timePoint, "."))
+
+    stats_ = dplyr::filter(stats, 
+                           contrast == contrast_, 
+                           (medianCountsControl > 10 |  medianCountsStudy > 10))
+    report = c()
+
+    max_depth = max(stats_$depth)
+
+    # Find all the nodes that we have
+    # First remove + and -, find uniques, and then readd +/- in regexp compatible form
+    nodes = cellSubsets$subset
+    nodes = paste(nodes, collapse = "")
+    nodes = str_remove_all(nodes, "\\+|\\-")
+    nodes = str_split(nodes, "/", simplify = T)
+    nodes = nodes[nodes != ""]
+    nodes = unique(nodes)
+    nodes = c(paste0(nodes, "\\+"), paste0(nodes, "\\-"))
+
+    # Add a column modifier_path by removing the root node and also removing the terminal node
+    stats$modifier_path = sub(root_node, "", stats$path)
+    stats$modifier_path = sub("/[^/]*$", "", stats$modifier_path)
+
+    # Build a binary mask for all modifier paths
+    modifier_masks = lapply(stats$modifier_path, function(x) { ifelse(str_detect(x, nodes), "1", "0") })
+    for (i in 1:length(modifier_masks)) {
+      stats$modifier_mask[i] = unlist(paste0(modifier_masks[[i]], collapse = ""))
+    }
+
+    subpopulations = list()
+    for (depth_ in max_depth:1) {
+      subpopulations[[depth_]] = dplyr::filter(stats, depth == depth_, pvalue < p_cutoff)
+    }
+
+    for (depth_ in max_depth:1) {
+      nPops = nrow(subpopulations[[depth_]])
+
+      if (verbose) message(paste0("Modifier analysis of ", nPops, " subpopulations with p-value < ", p_cutoff, " at gating depth ", depth_, "."))
+      iPop = 0
+
+      if (nPops == 0) {next}
+
+      if (verbose) pb = txtProgressBar(min = iPop, max = nPops, style = 3)
+
+      for (iPop in 1:nPops) {
+        if (verbose) setTxtProgressBar(pb, iPop)
+
+        population_ = subpopulations[[depth_]][iPop, ]
+
+        # Turn all the modifiers into a vector
+        modifier_vec = unlist(strsplit(str_remove(population_$modifier_path, '^/'), "/"))
+
+        if (depth_ == 1) {
+          report = rbind(report, population_)
+          next
+        }
+
+        nmodifier_ = depth_-1
+
+        # Calculate the combinations of the modifiers
+        if (nmodifier_ == 1) {
+          combinations = matrix("", ncol = 1)
+        } else {
+          combinations = combn(modifier_vec, m = nmodifier_-1)
+        }
+
+        background_corrected_x = dplyr::filter(counts, condition == study_group, Population == population_$path, !is.na(PercentParent))$PercentParent -
+          median(dplyr::filter(counts, condition == control_group, Population == population_$path, !is.na(PercentParent) )$PercentParent)
+
+        case_counter = matrix(0,
+                              nrow = 2, ncol = 2,
+                              dimnames = list(c("non_significant_FDR_in_parent", "significant_FDR_in_parent"),
+                                              c("no_significance_between_node_and_parent", "significance_between_node_and_parent")
+                              ))
+        parents = c()
+        for (iCombination in 1:ncol(combinations)) {
+          combination_mask = paste0(ifelse(str_detect(paste0(combinations[ , iCombination], collapse = "."), nodes), "1", "0"), collapse = "")
+          parent_ = dplyr::filter(stats, modifier_mask == combination_mask, terminal_node == population_$terminal_node, condition == study_group)
+
+          if (nrow(parent_) == 0) {next}
+
+          parents = rbind(parents, parent_)
+
+          background_corrected_y = dplyr::filter(counts, condition == study_group, Population == parent_$path, !is.na(PercentParent))$PercentParent -
+            median(dplyr::filter(counts, condition == control_group, Population == parent_$path, !is.na(PercentParent) )$PercentParent)
+
+          p_value_node_vs_parent = wilcox.test(background_corrected_x, background_corrected_y, exact = FALSE)$p.value
+
+          # if R/A/B/C is investigated
+          # if there is a significant difference between R/A/C and R/A/B/C
+          if (p_value_node_vs_parent < p_cutoff) {
+            # R/A/C vs R/A/B/C IS significant
+            col = "significance_between_node_and_parent"
+          } else {
+            col = "no_significance_between_node_and_parent"
+          }
+
+          if (parent_$pvalue < p_cutoff) {
+            # If R/A/C by itself is significant
+            row = "significant_FDR_in_parent"
+          } else {
+            row = "non_significant_FDR_in_parent"
+          }
+
+          case_counter[row, col] =+ 1
+
+        }
+
+        if (sum(case_counter["significant_FDR_in_parent", ]) == 1 &
+            case_counter["significant_FDR_in_parent", "no_significance_between_node_and_parent"] == 1 ) {
+          # This is the case where one parent has a significant FDR, and the select subpopulation compared to that parent has no significant difference
+          # In this case, we can assume that the observed difference in the node is driven by the parent.
+          # We need to make sure that a) there is ONLY ONE parent that is significant and b) that this parent shows no difference in the distribution of values between itself and the subpopulation
+          # We only want to report the parent, and remove the node from the report (in case it has been added previously by a higher gating depth)
+
+          if (!is.null(report)) {
+            report = dplyr::filter(report, path != population_$path)
+          }
+          # The parent is getting reported outside the if condition
+
+          # For debugging reasons, I am also keeping track of subpopulations that get removed
+          removed_from_report = rbind(removed_from_report, population_)
+        } else {
+          report = rbind(report, population_)
+        }
+
+        # report all parents that have a significant FDR (if there are parents at all)
+        if (!is.null(parents)) {
+          report = rbind(report, dplyr::filter(parents, pvalue < p_cutoff) )
+        }
+
+      }
+      if (verbose) close(pb)
+    }
+
+    if (is.null(report)) {
+      return(NULL)
+    }
+
+    report = dplyr::select(report, -modifier_mask, -modifier_path)
+    report = distinct(report)
+
+    full_report = rbind(full_report, report)
+
+    if (!is.null(removed_from_report)) {
+      removed_from_report = distinct(removed_from_report)
+    }
+
+  }
+  return(full_report)
+}
 
 ```
