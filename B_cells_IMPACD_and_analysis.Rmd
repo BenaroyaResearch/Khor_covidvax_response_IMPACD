@@ -1073,7 +1073,7 @@ for (contrast_ in unique(stats$contrast)) {
   
 }
 ```
-
+### Export to spreadsheets
 ```{r write results to excel files}
 library(openxlsx)
 
@@ -2123,4 +2123,70 @@ modifierComparisons = c()
   }
   # return(full_report)
 
+modifierResults = full_report
+
+```
+
+## save results
+```{r write updated stats to excel files}
+library(openxlsx)
+
+# add sheets to an already existing workbook
+wb <- loadWorkbook("results/Bcells_full_stats.xlsx")
+for (contrast_ in contrasts$contrast) {
+  print(contrast_)
+  
+  top.table = stats %>% 
+    dplyr::filter(contrast == contrast_, fdr <= 0.05) %>%
+    dplyr::mutate(log2FC = log2(FC) ) %>%
+    dplyr::select(subset, 
+                  leafNode, modifier1, modifier2, log2FC, pValue, fdr, 
+                  control_group, study_group, 
+                  medianCountsControl, medianCountsStudy, sdCountsControl, sdCountsStudy, 
+                  medianPctParentControl, medianPctParentStudy, sdPctParentControl, sdPctParentStudy) %>%
+    dplyr::arrange(fdr)
+    
+  if (nrow(top.table) == 0) {
+    next
+  }
+
+  # Write results to Excel file
+  sheetName = paste0(contrast_, "_details")
+  # keep sheetName at max 31 characters
+  if (nchar(sheetName) > 31) {
+    sheetName = substr(sheetName, 1, 31)
+  }
+  addWorksheet(wb, sheetName = sheetName)
+  writeData(wb, sheet = sheetName, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/","Bcells_full_stats.xlsx"), overwrite = TRUE)
+
+```
+
+
+```{r write out the modifier analysis results}
+wb <- createWorkbook()
+
+for (contrast_ in unique(modifierResults$contrast) ) {
+  print(contrast_)
+  
+  top.table = modifierResults %>% 
+    dplyr::filter(contrast == contrast_, fdr <= 0.05) %>%
+    dplyr::mutate(log2FC = log2(FC) ) %>%
+    dplyr::select(subset, 
+                  leafNode, modifier1, modifier2,
+                  log2FC, pValue, fdr, 
+                  modifierAnalysisAgainst,modifierAnalysisPvalue) %>%
+    dplyr::arrange(fdr)
+    
+  if (nrow(top.table) == 0) {
+    next
+  }
+
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/","Bcells_modifier_analysis_results.xlsx"), overwrite = TRUE)
 ```
