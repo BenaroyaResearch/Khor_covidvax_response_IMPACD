@@ -2010,7 +2010,7 @@ modifierComparisons = c()
 
           background_corrected_y = as.numeric(pctParent_study_corrected[parent_$subset, weights_study[parent_$subset, ] > 0] )
           
-          if (T) {
+          if (F) {
           # diagnostics plots
           data = data.frame(pctParent = background_corrected_x, node = "leaf", subset = population_$subset, type = "corrected", studyGroup = "exp") %>%
             rbind(data.frame(pctParent = background_corrected_y, node = "parent", subset = parent_$subset, type = "corrected", studyGroup = "exp")) %>%
@@ -2025,7 +2025,7 @@ modifierComparisons = c()
             geom_jitter(position=position_jitterdodge(dodge.width = 0.75)) +
             labs(title = paste0("Node: ", population_$subset, " vs Parent: ", parent_$subset, "\nEach distribution is centered correct by median of ref group (0)"))
           
-          ggsave(diagnosticplot, file = paste0("plots/Bcells/modifierAnalysis/diagnostics_", contrast_, "_", str_replace_all(population_$subset, "/", "-"), "_vs_", str_replace_all(parent_$subset, "/", "-"), ".png"), width = 8, height = 6, units = "in", dpi = 300)
+          ggsave(diagnosticplot, file = paste0("plots/Bcells/modifierAnalysis/", contrast_,  "/", str_replace_all(population_$subset, "/", "-"), "_vs_", str_replace_all(parent_$subset, "/", "-"), ".png"), width = 8, height = 6, units = "in", dpi = 300)
           }
           
           p_value_node_vs_parent = wilcox.test(background_corrected_x, background_corrected_y, exact = FALSE)$p.value
@@ -2062,7 +2062,7 @@ modifierComparisons = c()
           population_$modifierAnalysisPvalue = paste0(signif(parents$modifierAnalysisPvalue, 3), collapse = ",")
           
           modifierComparisons_ = parents %>% 
-            dplyr::select(parent = subset, child = modifierAnalysisAgainst, pValueModifierAnalysis = modifierAnalysisPvalue, logFCParent = FC, fdrParent = fdr) %>% 
+            dplyr::select(parent = subset, contrast = contrast, child = modifierAnalysisAgainst, pValueModifierAnalysis = modifierAnalysisPvalue, logFCParent = FC, fdrParent = fdr) %>% 
             dplyr::mutate(
               logFCParent = log2(logFCParent),
               logFCChild = log2(population_$FC),
@@ -2172,7 +2172,7 @@ for (contrast_ in unique(modifierResults$contrast) ) {
   print(contrast_)
   
   top.table = modifierResults %>% 
-    dplyr::filter(contrast == contrast_, fdr <= 0.05) %>%
+    dplyr::filter(contrast == contrast_) %>%
     dplyr::mutate(log2FC = log2(FC) ) %>%
     dplyr::select(subset, 
                   leafNode, modifier1, modifier2,
@@ -2189,4 +2189,25 @@ for (contrast_ in unique(modifierResults$contrast) ) {
   
 }
 saveWorkbook(wb, file = paste0("results/","Bcells_modifier_analysis_results.xlsx"), overwrite = TRUE)
+```
+
+```{r write out the modifier comparisons}
+wb <- createWorkbook()
+
+for (contrast_ in unique(modifierComparisons$contrast) ) {
+  print(contrast_)
+  
+  top.table = modifierComparisons %>% 
+    dplyr::filter(contrast == contrast_) %>%
+    dplyr::select(-contrast)
+    
+  if (nrow(top.table) == 0) {
+    next
+  }
+
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/","Bcells_modifier_comparisons.xlsx"), overwrite = TRUE)
 ```
