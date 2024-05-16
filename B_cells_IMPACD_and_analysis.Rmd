@@ -2211,3 +2211,79 @@ for (contrast_ in unique(modifierComparisons$contrast) ) {
 }
 saveWorkbook(wb, file = paste0("results/","Bcells_modifier_comparisons.xlsx"), overwrite = TRUE)
 ```
+
+
+### Heatmaps
+```{r modifier results heatmaps}
+for (contrast_ in unique(modifierResults$contrast)) {
+  contrast_
+  top.table = dplyr::filter(modifierResults, contrast == contrast_, fdr <= 0.05)
+  
+  if (nrow(top.table) == 0) {
+    next
+    }
+  
+  study_group = top.table$study_group[1]
+  ref_group =  top.table$control_group[1]
+  
+  
+  time_point = top.table$timePoint[1]
+  compartment_ = top.table$compartment[1]
+  compartment_name = str_replace(compartment_, "_", " ")
+  
+  top.table = dplyr::select(top.table, subset, FC, pValue, fdr) %>%
+    distinct()
+  
+  top.table$logFC = log2(top.table$FC)
+  
+  design_ = dplyr::filter(design, studyGroup %in% c(study_group, ref_group), 
+                          timePoint == time_point,
+                          compartment == compartment_)
+  
+  reorder = order(design_$studyGroup, design_$ageAtDraw, design_$sex)
+  design_ = design_[reorder, ]
+
+  
+  pctParent_ = pctParent[match(top.table$subset, rownames(pctParent)), 
+                         match(design_$sampleName, colnames(pctParent))]
+  
+  
+  labels = row.names(pctParent_)
+  
+  tp = t(scale(t(pctParent_)))
+  
+  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
+                                    timePoint = design_$timePoint,
+                                    compartment = design_$compartment,
+                                    sex = design_$sex,
+                                    age = design_$ageAtDraw), 
+                          col = list(patientType = colors$studyGroup,
+                                     timePoint = colors$timePoint,
+                                     compartment = colors$compartment,
+                                     sex = colors$sex,
+                                     age = colors$ageAtDraw)
+  )
+  
+  showRowNames = length(labels) < 30
+  
+  hm = Heatmap(tp, 
+               show_column_names = FALSE, 
+               show_row_names = showRowNames, 
+               cluster_columns = FALSE, 
+               name = "z scaled pct parent", # legend 
+               top_annotation = ha, 
+               col = colors$heatmap, 
+               cluster_rows = TRUE, 
+               column_title = paste0("modifier results from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_name), # title
+               show_row_dend = FALSE,
+               na_col = "grey")
+  
+  # plot(hm)
+  
+  png(file.path("plots/Bcells/", paste0("hm_modifier_results_", contrast_, ".png")), height= 6, width = 9, units = "in", res = 300)
+  print(hm)
+  invisible(dev.off())
+  
+}
+
+```
