@@ -2338,21 +2338,26 @@ prediction_data <- expand.grid(
   sex = unique(data$sex)
 )
 
-prediction_data$predictedLog <- predict(fit, newdata = prediction_data, type = "response")
+predictions <- predict(fit, newdata = prediction_data, type = "response", se.fit = TRUE)
+prediction_data$predictedLog <- predictions$fit
+prediction_data$lowerLog <- predictions$fit - 1.96 * predictions$se.fit
+prediction_data$upperLog <- predictions$fit + 1.96 * predictions$se.fit
 prediction_data$predicted = 10^prediction_data$predictedLog
+prediction_data$lower = 10^prediction_data$lowerLog
+prediction_data$upper = 10^prediction_data$upperLog
 
-ggplot(data, aes(x = ageAtDraw, y = RBDperMil) ) +
-  geom_point(aes(color = studyGroup, shape = sex), size = 2) + 
+ggplot(data) +
+  geom_point(aes(color = studyGroup, shape = sex, x = ageAtDraw, y = RBDperMil), size = 2) + 
   # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   theme_bw() +
   labs(x = "Age at Draw", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
   # log scale
   facet_grid(sex~timePoint)+
-  scale_y_log10(limits = c(1,10000))+
+  scale_y_log10(limits = c(5,10000))+
   scale_fill_manual(values = colors$studyGroupShort) +
   scale_color_manual(values = colors$studyGroupShort) +
-  geom_line(data = prediction_data, aes(x = ageAtDraw, y = predicted, color = studyGroup), linewidth = 1, linetype = 2)
-# add model fit to the plot
+geom_ribbon(data = prediction_data, aes(x = ageAtDraw, ymin = lower, ymax = upper, fill = interaction(studyGroup, timePoint)), alpha = 0.2) +
+  geom_line(data = prediction_data, aes(x = ageAtDraw, y = predicted, color = interaction(studyGroup, timePoint)), size = 1)
 
 
 
