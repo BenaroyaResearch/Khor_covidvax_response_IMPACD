@@ -2287,3 +2287,98 @@ for (contrast_ in unique(modifierResults$contrast)) {
 }
 
 ```
+
+# How does number of Ag-specific B cell differ TC vs DS @ T2? T3?
+
+```{r plot the RBD cell data}
+data = dplyr::select(design, studyGroup, timePoint, ageAtDraw, sex, RBDperMil) %>% 
+  distinct()
+
+data$logRBDperMil = log10(data$RBDperMil)
+
+data %>% 
+  ggplot(aes(x = timePoint, y = RBDperMil)) +
+  geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) + 
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  geom_jitter(aes(fill = studyGroup), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.9)) + 
+  theme_bw() +
+  labs(x = "Time point", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+  # log scale
+  scale_y_log10(limits = c(1,10000))+
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
+
+ggplot(data, aes(x = ageAtDraw, y = log10(RBDperMil)) ) +
+  geom_point(aes(color = studyGroup, shape = sex), size = 2) + 
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Age at Draw", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+  # log scale
+  facet_grid(sex~timePoint)+
+  # scale_y_log10(limits = c(1,10000))+
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
+
+# add model fit to the above data
+
+
+```
+
+
+```{r run model}
+fit = glm(logRBDperMil ~ studyGroup*timePoint*ageAtDraw*sex, data = data, )
+
+summary_fit <- summary(fit)
+summary(fit)
+
+prediction_data <- expand.grid(
+  studyGroup = unique(data$studyGroup),
+  timePoint = unique(data$timePoint),
+  ageAtDraw = seq(min(data$ageAtDraw), max(data$ageAtDraw), length.out = 100),
+  sex = unique(data$sex)
+)
+
+prediction_data$predictedLog <- predict(fit, newdata = prediction_data, type = "response")
+prediction_data$predicted = 10^prediction_data$predictedLog
+
+ggplot(data, aes(x = ageAtDraw, y = RBDperMil) ) +
+  geom_point(aes(color = studyGroup, shape = sex), size = 2) + 
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Age at Draw", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+  # log scale
+  facet_grid(sex~timePoint)+
+  scale_y_log10(limits = c(1,10000))+
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) +
+  geom_line(data = prediction_data, aes(x = ageAtDraw, y = predicted, color = studyGroup), linewidth = 1, linetype = 2)
+# add model fit to the plot
+
+
+
+
+
+# Extract the coefficients and their standard errors
+coefficients <- summary_fit$coefficients
+
+# Coefficient for ageAtDraw (TC at T1)
+age_t1_coef <- coefficients["ageAtDraw", "Estimate"]
+age_t1_se <- coefficients["ageAtDraw", "Std. Error"]
+age_t1_p_value <- coefficients["ageAtDraw", "Pr(>|t|)"]
+
+# Coefficient for ageAtDraw at T2 (TC group)
+age_t2_coef <- coefficients["ageAtDraw", "Estimate"] + coefficients["timePointT2:ageAtDraw", "Estimate"]
+age_t2_se <- sqrt(coefficients["ageAtDraw", "Std. Error"]^2 + coefficients["timePointT2:ageAtDraw", "Std. Error"]^2)
+age_t2_p_value <- summary_fit$coefficients["timePointT2:ageAtDraw", "Pr(>|t|)"]
+
+# Coefficient for ageAtDraw at T3 (TC group)
+age_t3_coef <- coefficients["ageAtDraw", "Estimate"] + coefficients["timePointT3:ageAtDraw", "Estimate"]
+age_t3_se <- sqrt(coefficients["ageAtDraw", "Std. Error"]^2 + coefficients["timePointT3:ageAtDraw", "Std. Error"]^2)
+age_t3_p_value <- summary_fit$coefficients["timePointT3:ageAtDraw", "Pr(>|t|)"]
+
+# Print results
+cat("TC at T1: Coefficient for ageAtDraw:", age_t1_coef, "Standard Error:", age_t1_se, "p-value:", age_t1_p_value, "\n")
+cat("TC at T2: Coefficient for ageAtDraw:", age_t2_coef, "Standard Error:", age_t2_se, "p-value:", age_t2_p_value, "\n")
+cat("TC at T3: Coefficient for ageAtDraw:", age_t3_coef, "Standard Error:", age_t3_se, "p-value:", age_t3_p_value, "\n")
+
+```
