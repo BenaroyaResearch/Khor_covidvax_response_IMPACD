@@ -2422,6 +2422,62 @@ saveWorkbook(wb, file = paste0(analysisFile), overwrite = TRUE)
 
 ```
 
+
+```{r visualize the rbd modeling result}
+prediction_data <- expand.grid(
+  studyGroup = unique(data$studyGroup),
+  timePoint = unique(data$timePoint)
+)
+
+prediction_data <- merge(prediction_data, emm, by = c("timePoint", "studyGroup"))
+
+stats_ = testResults
+stats_$signif_position = max(data$RBDperMil)
+# stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
+stats_$signif_symbol = stats_$signif_position + 500
+stats_$studyGroup = NA
+stats_$label = if_else(stats_$p.value < 0.005, "**", if_else(stats_$p.value < 0.05, "*", ""))
+stats_ = dplyr::filter(stats_, label != "")
+
+
+bar_width <- 0.2
+
+# this is needed to convert the time points to numeric for ggplot for plotting it all in the same plot
+dataPlot = data
+dataPlot$timePoint = as.numeric(gsub("T", "", dataPlot$timePoint))
+stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
+prediction_data$timePoint = as.numeric(gsub("T", "", prediction_data$timePoint)) 
+
+timepoint_labels = c("T1", "T2", "T3")
+
+ggplot(dataPlot, aes(fill = studyGroup, x = as.factor(timePoint))) + 
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = RBDperMil), color = "black", outlier.shape = NA) + 
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  geom_jitter(aes(x = timePoint, y = RBDperMil, fill = studyGroup), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  geom_point(data = prediction_data, 
+             aes(x = timePoint, y = 10^(emmean)), 
+             shape = 19, color = "darkred", size = 3, position = position_dodge(width = 0.75)) +
+  geom_errorbar(data = prediction_data, 
+                aes(x = timePoint, ymin = 10^(lower.CL), ymax = 10^(upper.CL)), color = "darkred",
+                width = 0.2, linewidth = 1, position=position_dodge(width=0.75)) +
+  theme_bw() +
+  labs(x = "Time point", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+  # log scale
+  scale_y_log10(limits = c(1,10000))+
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) + 
+  geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+  geom_segment(data = stats_, aes(x = timePoint - bar_width,
+                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
+  scale_x_discrete(labels = timepoint_labels)
+
+ggsave(file = "plots/Bcells/RBD_analysis/model_boxplot_RBD_DS_vs_TC.png", width = 8, height = 6, units = "in", dpi = 300)
+
+```
+
+```{r explore the difference between TC and DS}
+```
+
 ### Explore age dependency
 
 ```{r explore the ageAtDraw dependency with emmeans}
