@@ -2449,6 +2449,65 @@ contrast(emm_no_age, interaction = "pairwise", by = c("timePoint", "studyGroup")
 # enough exploratory work, let's answer some of bernards questions!
 ```                 
                  
+```{r answer a first question}
+# How does number of Ag-specific B cell differ TC vs DS @ T2? T3? - box plots and line plots that we have made above
+# Does this change with age in TC? If so, what how does age-corrected change differ TC vs DS? age dependency was observed, so let's set up the right contrasts with emmeans
+# Does this change with “B-immune age” in TC/DS?  can't answer this yet
+
+emm <- emmeans(fit, ~ studyGroup * timePoint *sex *ageAtDraw, reverse = TRUE)
+summary(emm)
+
+# find the pvalues and fold changes between studygroups for a given timepoint and sex
+pairwise_contrasts <- contrast(emm, interaction = "pairwise", by = c("timePoint", "ageAtDraw", "sex"))
+pairwise_contrasts
+
+# there does not seem to be any difference in the RBD+ cells between TC and DS at any timepoints by sex
+testResults = data.frame(pairwise_contrasts)
+
+# so let's also average over sex and see if we pick something up
+emm <- emmeans(fit, ~ studyGroup * timePoint *ageAtDraw, reverse = TRUE, cov.reduce = mean)
+summary(emm)
+
+pairwise_contrasts <- contrast(emm, interaction = "pairwise", by = c("timePoint", "ageAtDraw"))
+pairwise_contrasts
+
+pairwise_contrasts = data.frame(pairwise_contrasts)
+pairwise_contrasts$sex = "female+male"
+
+testResults = rbind(testResults, pairwise_contrasts)
+
+testResults$foldChange = 10^testResults$estimate
+testResults$SE = 10^testResults$SE
+
+testResults$log2FC = log2(testResults$foldChange)
+
+# none of the results seem significant, but let's write them out to the excel file
+if (file.exists(analysisFile)) {
+  wb <- loadWorkbook(analysisFile)
+} else {
+  wb <- createWorkbook()
+}
+
+sheetName  = "RBD_age_dep_of_DS_vs_TC"
+addWorksheet(wb, sheetName = sheetName)
+data_ = testResults %>% 
+  dplyr::select("comparison" = "studyGroup_pairwise", timePoint, sex, ageAtDraw,
+                foldChange, log2FC, pValue = p.value,
+                SE, "degrees of freedom" = df) %>%
+  dplyr::mutate(pValue = signif(pValue, 3),
+                log2FC = signif(log2FC, 3),
+                foldChange = signif(foldChange, 3),
+                ageAtDraw = signif(ageAtDraw, 3),
+                SE = signif(SE, 3)) %>%
+  dplyr::arrange(pValue) 
+                
+                
+writeData(wb, sheet = sheetName, x = data_)
+saveWorkbook(wb, file = paste0(analysisFile), overwrite = TRUE)
+
+```
+
+
 ```
 pairwise_contrasts <- contrast(emm, interaction = "pairwise", by = "timePoint", reverse = TRUE)
 
