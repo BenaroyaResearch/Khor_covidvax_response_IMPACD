@@ -42,6 +42,16 @@ library(CytoML)
 library(tidyverse)
 library(IMPACD)
 library(UpSetR)
+
+library(emmeans)
+library(tidyverse)
+library(betareg)
+library(limma)
+library(contrast)
+library(emmeans)
+library(circlize)
+library(ComplexHeatmap)
+library(openxlsx)
 ```
 
 ```{r knitr defaults}
@@ -831,18 +841,6 @@ ggplot(design, aes(x = RBDperMil, y = RBDperMilAmber)) +
 ```
 
 ## GLM analysis
-```{r setup the libraries}
-library(tidyverse)
-library(betareg)
-library(limma)
-library(contrast)
-library(emmeans)
-library(circlize)
-library(ComplexHeatmap)
-
-```
-
-
 ```{r prep the matrices}
 # Prep percent parent
 cellSubsets = data.frame(subset = parentCounts$subset )
@@ -1075,7 +1073,7 @@ for (contrast_ in unique(stats$contrast)) {
 ```
 ### Export to spreadsheets
 ```{r write results to excel files}
-library(openxlsx)
+
 
 wb <- createWorkbook()
 for (contrast_ in unique(level1Results$contrast)) {
@@ -2129,8 +2127,6 @@ modifierResults = full_report
 
 ## save results
 ```{r write updated stats to excel files}
-library(openxlsx)
-
 # add sheets to an already existing workbook
 wb <- loadWorkbook("results/Bcells_full_stats.xlsx")
 for (contrast_ in contrasts$contrast) {
@@ -2289,6 +2285,11 @@ for (contrast_ in unique(modifierResults$contrast)) {
 ```
 
 # How does number of Ag-specific B cell differ TC vs DS @ T2? T3?
+```{r setup for rbd analsyis}
+# set the results file
+analysisFile = "results/Bcells_RBD_analysis.xlsx"
+```
+
 
 ```{r plot the RBD cell data}
 data = dplyr::select(design, studyGroup, timePoint, ageAtDraw, sex, RBDperMil) %>% 
@@ -2296,6 +2297,7 @@ data = dplyr::select(design, studyGroup, timePoint, ageAtDraw, sex, RBDperMil) %
 
 data$logRBDperMil = log10(data$RBDperMil)
 
+# make a box plot, ignoring sex and age, but on a logarithmic scale
 data %>% 
   ggplot(aes(x = timePoint, y = RBDperMil)) +
   geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) + 
@@ -2308,6 +2310,9 @@ data %>%
   scale_fill_manual(values = colors$studyGroupShort) +
   scale_color_manual(values = colors$studyGroupShort)
 
+ggsave(file = "plots/Bcells/RBD_analysis/boxplot_RBD.png", width = 8, height = 6, units = "in", dpi = 300)
+
+# scatter plot that splits data by sex and age, that seems to show some correlation on the log10 scale
 ggplot(data, aes(x = ageAtDraw, y = log10(RBDperMil)) ) +
   geom_point(aes(color = studyGroup, shape = sex), size = 2) + 
   # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
@@ -2319,18 +2324,21 @@ ggplot(data, aes(x = ageAtDraw, y = log10(RBDperMil)) ) +
   scale_fill_manual(values = colors$studyGroupShort) +
   scale_color_manual(values = colors$studyGroupShort)
 
-# add model fit to the above data
-
+ggsave(file = "plots/Bcells/RBD_analysis/scatter_RBD_with_age.png", width = 8, height = 6, units = "in", dpi = 300)
 
 ```
 
 
-```{r run model}
-fit = glm(logRBDperMil ~ studyGroup*timePoint*ageAtDraw*sex, data = data, )
+```{r run model that includes age and sex as well}
+fit = glm(logRBDperMil ~ studyGroup*timePoint*ageAtDraw*sex, data = data)
 
 summary_fit <- summary(fit)
 summary(fit)
 
+# looking at the summary, there don't seem to be any significant sex dependent effects
+# however, age does seem to play a role
+
+# next step, let's plot the data and the model with confidence intervals
 prediction_data <- expand.grid(
   studyGroup = unique(data$studyGroup),
   timePoint = unique(data$timePoint),
@@ -2356,15 +2364,116 @@ ggplot(data) +
   scale_y_log10(limits = c(5,10000))+
   scale_fill_manual(values = colors$studyGroupShort) +
   scale_color_manual(values = colors$studyGroupShort) +
-geom_ribbon(data = prediction_data, aes(x = ageAtDraw, ymin = lower, ymax = upper, fill = interaction(studyGroup, timePoint)), alpha = 0.2) +
-  geom_line(data = prediction_data, aes(x = ageAtDraw, y = predicted, color = interaction(studyGroup, timePoint)), size = 1)
+geom_ribbon(data = prediction_data, aes(x = ageAtDraw, ymin = lower, ymax = upper, fill = studyGroup), alpha = 0.2) +
+  geom_line(data = prediction_data, aes(x = ageAtDraw, y = predicted, color = studyGroup), linewidth = 1, linetype = 4)
+
+ggsave(file = "plots/Bcells/RBD_analysis/model_scatter_RBD_with_age.png", width = 8, height = 6, units = "in", dpi = 300)
+
+
+# it almost appears as if the age dependency only exists in male - but that could be due to the fact that we have few samples in there
+```
+
+```{r explore the ageAtDraw dependency with emmeans}
+# Where does age play a role?
+age_tests <- joint_tests(fit, by = c("timePoint", "sex", "studyGroup"))
+
+# Print the results
+print(age_tests)
+
+# there appears to be some interaction, but the p values are rather weak, gonna combine it with the estimates
+emm <- emmeans(fit, ~ ageAtDraw | timePoint * sex * studyGroup, cov.reduce = mean)
+
+# Summary of the estimated marginal means
+emm_summary <- summary(emm)
+
+# Print the results
+print(emm_summary)
+
+testResults = merge(age_tests, as.data.frame(emm_summary), by = c("studyGroup", "sex", "timePoint"))
+
+print(testResults)
+# if analysisFile exists, load workbook, else make a new one
+if (file.exists(analysisFile)) {
+  wb <- loadWorkbook(analysisFile)
+} else {
+  wb <- createWorkbook()
+}
+
+sheetName  = "RBD_and_age_dependency"
+addWorksheet(wb, sheetName = sheetName)
+data_ = testResults %>% 
+  dplyr::select(timePoint, studyGroup, sex,
+                "model term" = "model term", coef = emmean, 
+                pValue = p.value, SE, "degrees of freedom" = df) %>%
+  dplyr::mutate(pValue = signif(pValue, 3),
+                coef = 10^coef,
+                SE = 10^SE) %>%
+  dplyr::arrange(pValue) 
+                
+                
+writeData(wb, sheet = sheetName, x = data_)
+saveWorkbook(wb, file = paste0(analysisFile), overwrite = TRUE)
+
+```
 
 
 
+```{r keep digging}
+# Since there is such a weak age dependence, let's see if there is a sex dependent effect while averaging over age
+emm <- emmeans(fit, ~ studyGroup * timePoint *sex, cov.reduce = mean, reverse = TRUE)
+summary(emm)
+
+# lets compare this to an actual model that does not contain age
+fit_no_age = glm(log10(RBDperMil) ~ studyGroup*timePoint*sex, data = data)
+summary(fit_no_age)
+emm_no_age <- emmeans(fit_no_age, ~ studyGroup * timePoint *sex, cov.reduce = mean, reverse = TRUE)
+summary(emm_no_age, infer = TRUE)            
+emm_tests <- test(emm_no_age)              
+summary(emm_tests)
+# this gives suspiciously small pvalues - let's go dig into this
+
+plot(fit_no_age)
+   
+# but if I run joint_tests, I get somewhat okay looking pvalues:
+joint_tests(fit_no_age, by = c("timePoint", "studyGroup"))
+
+contrast(emm, interaction = "pairwise", by = c("timePoint", "studyGroup"), reverse = TRUE)
+# so, to some up, joint_tests and contrasts is going to give me the same "information", but contrasts also gives the estimate of the difference - which I guess must be the log10 fold change
+contrast(emm_no_age, interaction = "pairwise", by = c("timePoint", "studyGroup"), reverse = TRUE)
+ 
+ # so it seems that this estimate is the log10 fold change
+  # If I was modeling in logscale, I get back the logfold change. If I was modeling on the original scale, I get the fold change.
+
+# and the contrasts for emm_no_age are pretty much identical to joint_tests, but I also get the fold change and don't need to calculate it.
+
+# enough exploratory work, let's answer some of bernards questions!
+```                 
+                 
+```
+pairwise_contrasts <- contrast(emm, interaction = "pairwise", by = "timePoint", reverse = TRUE)
+
+
+prediction_data_mean <- expand.grid(
+  studyGroup = unique(data$studyGroup),
+  timePoint = unique(data$timePoint)
+)
+
+predictions_mean <- as.data.frame(emm)
+predictions_mean <- cbind(predictions_mean, confint(emm, level = 0.95))
+
+predictions_mean$predicted <- 10^(predictions_mean$emmean)
+predictions_mean$lower <- 10^(predictions_mean$lower.CL)
+predictions_mean$upper <- 10^(predictions_mean$upper.CL)
 
 
 # Extract the coefficients and their standard errors
 coefficients <- summary_fit$coefficients
+
+contrast_summary <- summary(pairwise_contrasts)
+
+# Extract the log fold changes and p-values
+log_fold_changes <- contrast_summary$estimate
+p_values <- contrast_summary$p.value
 
 # Coefficient for ageAtDraw (TC at T1)
 age_t1_coef <- coefficients["ageAtDraw", "Estimate"]
