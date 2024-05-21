@@ -2778,3 +2778,133 @@ summary(fit)
 
 # log10 model has the best AIC
 ```
+
+# Model gene counts with our big model
+```{r run the full analysis using the big model}
+models = list()
+#initialize a progress bar
+pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+i = 0
+
+zeroCounts = c()
+# instead of checking this here, we should probably count the pct parents and parent and actual counts, add them as columns to the cellSubsets data frame and then loop over that
+
+for (subset_ in row.names(pctParent)) {
+  # update the progress bar
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  data = data.frame(sampleName = colnames(pctParent),
+                    # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+                    pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                    weights = as.numeric(weights[subset_,])
+  )
+  
+  if (sum(data$pctParent) == 0) {
+    zeroCounts = c(zeroCounts, subset_)
+    next
+  }
+  
+  data = merge(data, design, by = "sampleName")
+  
+  fit = glm(pctParent ~ studyGroup*timePoint*compartment*sex*ageAtDraw, data = data, weights = data$weights)
+  
+  models[[subset_]] = fit
+}
+# close the progress bar
+close(pb)
+```
+
+
+
+```{r generate contrasts for the models}
+statsAge = c()
+pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+i = 0
+
+
+# ignoring sex
+for (subset_ in names(models)) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  
+  # emm <- emmeans(models[[subset_]], ~ ageAtDraw | compartment * timePoint * studyGroup, cov.reduce = mean)
+  # age_tests <- joint_tests(fit, by = c("compartment", "timePoint", "studyGroup"))
+  # 
+  # emm <- emmeans(models[[subset_]], ~ studyGroup * timePoint * compartment * ageAtDraw, 
+  #              by = c("studyGroup", "timePoint", "compartment"), 
+  #              cov.reduce = mean)
+  
+  age_trends <- emtrends(models[[subset_]], ~ studyGroup * timePoint * compartment, var = "ageAtDraw")
+  age_trends = test(age_trends)
+  # can compare to join_tests and you will notice that the pvalues between the above test and in join_tests are the same for "ageAtDraw
+  # joint_tests(models[[subset_]], by = c("timePoint", "studyGroup", "compartment"))
+
+  age_trends$contrasts_names = paste0(age_trends$compartment, "_", age_trends$timePoint, "_", age_trends$studyGroup)
+  # 
+  
+  # Diagnostic plots to make sure what we get makes sense ------------------------------------------------------
+  # Get the experimental data
+  data = data.frame(sampleName = colnames(pctParent),
+                    pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                    weights = as.numeric(weights[subset_,])
+  ) %>% dplyr::filter(weights > 0)
+  
+  data = merge(data, design, by = "sampleName")
+  
+  # Get the predictions using emmeans and averaging over sex
+  emm <- emmeans(models[[subset_]], ~ studyGroup * timePoint * compartment * ageAtDraw,
+               by = c("studyGroup", "timePoint", "compartment"),
+               at = list(ageAtDraw = seq(min(data$ageAtDraw), max(data$ageAtDraw), length.out = 100) ),
+               cov.reduce = mean)
+  
+  predictions <- as.data.frame(emm)
+  
+  predictions <- predictions %>%
+    rename(fit = emmean) %>%
+    mutate(lower.CL = fit - 1.96 * SE,
+           upper.CL = fit + 1.96 * SE)
+  
+  
+  # Prep the pvalues to be plotted
+  age_trends$ageAtDraw = mean(data$ageAtDraw)
+  age_trends$position[age_trends$studyGroup == "TC"] = 80
+  age_trends$position[age_trends$studyGroup == "DS"] = 60
+  age_trends$label = paste0("p(", age_trends$studyGroup, ") = ", signif(age_trends$p.value, 3))
+  
+  # Plot the data and the predictions
+  ggplot() +
+    geom_point(data = data, aes(color = studyGroup, shape = sex, x = ageAtDraw, y = pctParent), size = 2) + 
+    # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+    theme_bw() +
+    labs(x = "Age at Draw", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+    # log scale
+    facet_grid(compartment~timePoint)+
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) + 
+    geom_ribbon(data = predictions, aes(x = ageAtDraw, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = ageAtDraw, y = fit, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_text(data = dplyr::filter(age_trends, p.value < 0.05), aes(x = ageAtDraw, y = position, label = label), size = 2, vjust = 0.5) +
+    ylim(-5, 100)
+  
+  ggsave(file = paste0("plots/Bcells/ageEffects/model_scatter_with_age_", str_remove_all(subset_, "/"), ".png"), width = 10, height = 6, units = "in", dpi = 300)
+  
+  stats_ = data.frame(subset = subset_,
+                      contrast = age_trends$contrasts_names,
+                      trend = age_trends$ageAtDraw.trend,
+                      SE = age_trends$SE,
+                      pValue = age_trends$p.value,
+                      timePoint = age_trends$timePoint,
+                      compartment = age_trends$compartment,
+                      studyGroup = age_trends$studyGroup
+                     )
+
+  statsAge = rbind(statsAge, stats_)
+  break
+}
+# close the progress bar
+close(pb)
+
+
+```
