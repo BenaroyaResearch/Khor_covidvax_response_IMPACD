@@ -2475,7 +2475,71 @@ ggsave(file = "plots/Bcells/RBD_analysis/model_boxplot_RBD_DS_vs_TC.png", width 
 
 ```
 
-```{r explore the difference between TC and DS}
+### Explore differences between time points
+```{r plot with sex}
+customColors = c(colors$studyGroupShort[1], colors$studyGroupShort[1], colors$studyGroupShort[2], colors$studyGroupShort[2])
+names(customColors) =  unique(interaction(dataPlot$sex, dataPlot$studyGroup))
+
+ggplot(dataPlot, aes(fill = interaction(sex, studyGroup), x = as.factor(timePoint))) + 
+  geom_boxplot(aes(fill = interaction(sex, studyGroup), x = as.factor(timePoint), y = RBDperMil), color = "black", outlier.shape = NA) + 
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  geom_jitter(aes(x = timePoint, y = RBDperMil, fill = interaction(sex, studyGroup), shape = sex), color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  # geom_point(data = prediction_data, 
+  #            aes(x = timePoint, y = 10^(emmean)), 
+  #            shape = 19, color = "darkred", size = 3, position = position_dodge(width = 0.75)) +
+  # geom_errorbar(data = prediction_data, 
+  #               aes(x = timePoint, ymin = 10^(lower.CL), ymax = 10^(upper.CL)), color = "darkred",
+  #               width = 0.2, linewidth = 1, position=position_dodge(width=0.75)) +
+  theme_bw() +
+  labs(x = "Time point", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+  # log scale
+  scale_y_log10(limits = c(1,10000))+
+  scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupShort)) +
+  # scale_color_manual(values = colors$studyGroupShort) + 
+  # geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+  # geom_segment(data = stats_, aes(x = timePoint - bar_width,
+  #                                 xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
+  scale_shape_manual(values = c(21, 22)) +
+  scale_x_discrete(labels = timepoint_labels)
+
+
+```
+
+
+```{r extract contrasts by time points}
+testResults = contrast(emm, interaction = "pairwise", by = "timePoint", reverse = TRUE)
+testResults
+
+testResults = as.data.frame(testResults)
+testResults$foldChange = 10^testResults$estimate
+testResults$SE = 10^testResults$SE
+
+testResults$log2FC = log2(testResults$foldChange)
+
+# none of the results seem significant, but let's write them out to the excel file
+if (file.exists(analysisFile)) {
+  wb <- loadWorkbook(analysisFile)
+} else {
+  wb <- createWorkbook()
+}
+
+sheetName  = "DS_vs_TC_at_timePoints"
+addWorksheet(wb, sheetName = sheetName)
+data_ = testResults %>% 
+  dplyr::select("comparison" = "studyGroup_pairwise", timePoint,
+                foldChange, log2FC, pValue = p.value,
+                SE, "degrees of freedom" = df) %>%
+  dplyr::mutate(pValue = signif(pValue, 3),
+                log2FC = signif(log2FC, 3),
+                foldChange = signif(foldChange, 3),
+                SE = signif(SE, 3)) %>%
+  dplyr::arrange(pValue) 
+                
+                
+writeData(wb, sheet = sheetName, x = data_)
+saveWorkbook(wb, file = paste0(analysisFile), overwrite = TRUE)
+
+
 ```
 
 ### Explore age dependency
