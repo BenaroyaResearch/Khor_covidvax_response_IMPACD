@@ -2477,7 +2477,7 @@ ggsave(file = "plots/Bcells/RBD_analysis/model_boxplot_RBD_DS_vs_TC.png", width 
 
 ### Explore differences between time points
 ```{r plot with sex}
-customColors = c(colors$studyGroupShort[1], colors$studyGroupShort[1], colors$studyGroupShort[2], colors$studyGroupShort[2])
+customColors = c(colors$studyGroupShort[2], colors$studyGroupShort[1], colors$studyGroupShort[1], colors$studyGroupShort[2])
 names(customColors) =  unique(interaction(dataPlot$sex, dataPlot$studyGroup))
 
 ggplot(dataPlot, aes(fill = interaction(sex, studyGroup), x = as.factor(timePoint))) + 
@@ -2494,20 +2494,21 @@ ggplot(dataPlot, aes(fill = interaction(sex, studyGroup), x = as.factor(timePoin
   labs(x = "Time point", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
   # log scale
   scale_y_log10(limits = c(1,10000))+
-  scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupShort)) +
+  scale_fill_manual(values = customColors) +
   # scale_color_manual(values = colors$studyGroupShort) + 
   # geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
   # geom_segment(data = stats_, aes(x = timePoint - bar_width,
   #                                 xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
-  scale_shape_manual(values = c(21, 22)) +
+  scale_shape_manual(values = c(21, 23)) +
   scale_x_discrete(labels = timepoint_labels)
 
+ggsave(file = "plots/Bcells/RBD_analysis/boxplot_RBD_split_by_sex.png", width = 8, height = 6, units = "in", dpi = 300)
 
 ```
 
 
 ```{r extract contrasts by time points}
-testResults = contrast(emm, interaction = "pairwise", by = "timePoint", reverse = TRUE)
+testResults = contrast(emm, interaction = "pairwise", by = "studyGroup", reverse = FALSE)
 testResults
 
 testResults = as.data.frame(testResults)
@@ -2523,10 +2524,10 @@ if (file.exists(analysisFile)) {
   wb <- createWorkbook()
 }
 
-sheetName  = "DS_vs_TC_at_timePoints"
+sheetName  = "changes_by_timePoints"
 addWorksheet(wb, sheetName = sheetName)
 data_ = testResults %>% 
-  dplyr::select("comparison" = "studyGroup_pairwise", timePoint,
+  dplyr::select("comparison" = "timePoint_pairwise", studyGroup,
                 foldChange, log2FC, pValue = p.value,
                 SE, "degrees of freedom" = df) %>%
   dplyr::mutate(pValue = signif(pValue, 3),
@@ -2539,6 +2540,85 @@ data_ = testResults %>%
 writeData(wb, sheet = sheetName, x = data_)
 saveWorkbook(wb, file = paste0(analysisFile), overwrite = TRUE)
 
+
+```
+
+```{r add to the boxplot}
+
+
+stats_2 = testResults
+
+# come up with a custom order
+stats_2$order = 3
+stats_2$order[stats_2$timePoint_pairwise == "T1 - T2"] = 1
+stats_2$order[stats_2$timePoint_pairwise == "T2 - T3"] = 2
+
+stats_2 = arrange(stats_2, order, studyGroup)
+
+# make each stats_$signif_position = max(data$RBDperMil) + 500*rownumber
+# stats_2$signif_position = max(data$RBDperMil) + - 1000 + 500*1:nrow(stats_2)
+# instead of a linear spacing, do equal spacing in log10 space
+stats_2$signif_position = max(data$RBDperMil) - 2000 + 7000*log10(1:nrow(stats_2))
+
+# stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
+stats_2$signif_symbol = 1.1*stats_2$signif_position
+stats_2$label = if_else(stats_2$p.value < 0.005, "**", if_else(stats_2$p.value < 0.05, "*", ""))
+
+# find the start and ends of the bars
+stats_2$x_start[stats_2$timePoint_pairwise == "T1 - T2"] = 1
+stats_2$x_end[stats_2$timePoint_pairwise == "T1 - T2"] = 2
+
+stats_2$x_start[stats_2$timePoint_pairwise == "T2 - T3"] = 2
+stats_2$x_end[stats_2$timePoint_pairwise == "T2 - T3"] = 3
+
+stats_2$x_start[stats_2$timePoint_pairwise == "T1 - T3"] = 1
+stats_2$x_end[stats_2$timePoint_pairwise == "T1 - T3"] = 3
+
+stats_2$x_start[stats_2$studyGroup == "TC"] = stats_2$x_start[stats_2$studyGroup == "TC"] - 0.2
+stats_2$x_end[stats_2$studyGroup == "TC"] = stats_2$x_end[stats_2$studyGroup == "TC"] - 0.2
+
+stats_2$x_start[stats_2$studyGroup == "DS"] = stats_2$x_start[stats_2$studyGroup == "DS"] + 0.2
+stats_2$x_end[stats_2$studyGroup == "DS"] = stats_2$x_end[stats_2$studyGroup == "DS"] + 0.2
+
+stats_2$x_label = (stats_2$x_start + stats_2$x_end)/2
+
+stats_2$studyGroup = NA
+
+stats_2 = dplyr::filter(stats_2, label != "")
+
+
+bar_width <- 0.2
+
+# this is needed to convert the time points to numeric for ggplot for plotting it all in the same plot
+dataPlot = data
+dataPlot$timePoint = as.numeric(gsub("T", "", dataPlot$timePoint))
+stats_2$timePoint = as.numeric(gsub("T", "", stats_2$timePoint))
+prediction_data$timePoint = as.numeric(gsub("T", "", prediction_data$timePoint)) 
+
+timepoint_labels = c("T1", "T2", "T3")
+
+ggplot(dataPlot, aes(fill = studyGroup, x = as.factor(timePoint))) + 
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = RBDperMil), color = "black", outlier.shape = NA) + 
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  geom_jitter(aes(x = timePoint, y = RBDperMil, fill = studyGroup), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  # geom_point(data = prediction_data, 
+  #            aes(x = timePoint, y = 10^(emmean)), 
+  #            shape = 19, color = "darkred", size = 3, position = position_dodge(width = 0.75)) +
+  # geom_errorbar(data = prediction_data, 
+  #               aes(x = timePoint, ymin = 10^(lower.CL), ymax = 10^(upper.CL)), color = "darkred",
+  #               width = 0.2, linewidth = 1, position=position_dodge(width=0.75)) +
+  theme_bw() +
+  labs(x = "Time point", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+  # log scale
+  scale_y_log10(limits = c(1,10000))+
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) + 
+  geom_text(data = stats_2, aes(x = x_label, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+  geom_segment(data = stats_2, aes(x = x_start,
+                                  xend = x_end, y = signif_position, yend = signif_position), size = 0.8) +
+  scale_x_discrete(labels = timepoint_labels)
+
+ggsave(file = "plots/Bcells/RBD_analysis/model_boxplot_by_timePoints_within_group.png", width = 8, height = 6, units = "in", dpi = 300)
 
 ```
 
