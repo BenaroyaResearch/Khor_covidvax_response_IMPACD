@@ -2816,8 +2816,14 @@ close(pb)
 ```
 
 
+## Explore age effects across all time points, study group and compartments
+```{r setup for age effect analsyis}
+# set the results file
+analysisFile = "results/Bcells_age_effects.xlsx"
+```
 
-```{r generate contrasts for the models}
+
+```{r generate coefficients and pvalues for the age effect models}
 statsAge = c()
 pb <- txtProgressBar(min = 0, max = length(models), style = 3)
 i = 0
@@ -2836,6 +2842,7 @@ for (subset_ in names(models)) {
   age_trends$contrasts_names = paste0(age_trends$compartment, "_", age_trends$timePoint, "_", age_trends$studyGroup)
   
   # Diagnostic plots to make sure what we get makes sense ------------------------------------------------------
+  # Maybe should remake these plots with fdrs?
   # Get the experimental data
   data = data.frame(sampleName = colnames(pctParent),
                     pctParent = as.numeric(pctParent[subset_,]), # for other modeling
@@ -2898,7 +2905,46 @@ close(pb)
 
 
 save(statsAge, file = "data/Bcells/age_trends_stats.RData")
+```
 
+```{r run multiple test correction and add gating logic}
 
+# for each unique contrast run multiple test correction on the p-values
+for (contrast_ in unique(statsAge$contrast)) {
+  stats_ = dplyr::filter(statsAge, contrast == contrast_)
+  pvals = stats_$pValue
+  pvals_corrected = p.adjust(pvals, method = "BH")
+  statsAge$fdr[statsAge$contrast == contrast_] = pvals_corrected
+}
+
+any(!(statsAge$subset %in% cellSubsets$subset))
+
+statsAge = merge(statsAge, cellSubsets, by = "subset")
 
 ```
+### Export to spreadsheets
+```{r write results to excel files}
+
+if (file.exists(analysisFile)) {
+  wb <- loadWorkbook(analysisFile)
+} else {
+  wb <- createWorkbook()
+}
+
+for (contrast_ in unique(statsAge$contrast)) {
+  
+  top.table = dplyr::filter(statsAge, contrast == contrast_) %>%
+    dplyr::select(subset, coefficient = trend, standard_error = SE, pValue, fdr,
+                  depth, leafNode, modifier1, modifier2) %>%
+    dplyr::arrange(fdr)
+  
+  
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = top.table)
+  
+}
+saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
+
+```
+
