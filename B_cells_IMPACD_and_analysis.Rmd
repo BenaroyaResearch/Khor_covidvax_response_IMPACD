@@ -2910,12 +2910,15 @@ save(statsAge, file = "data/Bcells/age_trends_stats.RData")
 ```{r run multiple test correction and add gating logic}
 
 # for each unique contrast run multiple test correction on the p-values
-for (contrast_ in unique(statsAge$contrast)) {
-  stats_ = dplyr::filter(statsAge, contrast == contrast_)
-  pvals = stats_$pValue
-  pvals_corrected = p.adjust(pvals, method = "BH")
-  statsAge$fdr[statsAge$contrast == contrast_] = pvals_corrected
-}
+# This is probably not the right way, I should do it across all contrasts
+# for (contrast_ in unique(statsAge$contrast)) {
+#   stats_ = dplyr::filter(statsAge, contrast == contrast_)
+#   pvals = stats_$pValue
+#   pvals_corrected = p.adjust(pvals, method = "BH")
+#   statsAge$fdr[statsAge$contrast == contrast_] = pvals_corrected
+# }
+
+statsAge$fdr = p.adjust(statsAge$pValue, method = "BH")
 
 any(!(statsAge$subset %in% cellSubsets$subset))
 
@@ -2948,3 +2951,59 @@ saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
 
 ```
 
+## Explore differences in age effects between TC and DS
+
+```{r contrasts for DS vs TC and ageAtDraw}
+
+ds_vs_tc_age_contrasts = c()
+
+pb <- txtProgressBar(min = 0, max = length(models), style = 3)
+i = 0
+
+for (subset_ in names(models)) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  emm = emtrends(models[[subset_]], ~ studyGroup * timePoint * compartment, var = "ageAtDraw")
+  
+  pairwise_contrasts <- contrast(emm, method = "pairwise", by = c("timePoint", "compartment"))
+  
+  contrast_summary <- as.data.frame(summary(pairwise_contrasts))
+  contrast_summary$subset = subset_
+  
+  ds_vs_tc_age_contrasts = rbind(ds_vs_tc_age_contrasts, contrast_summary)
+  
+}
+
+close(pb)
+
+ds_vs_tc_age_contrasts = merge(ds_vs_tc_age_contrasts, cellSubsets, by = "subset")
+```
+
+```{r correct for multiple testing and write to file}
+
+ds_vs_tc_age_contrasts$fdr = p.adjust(ds_vs_tc_age_contrasts$p.value, method = "BH")
+ds_vs_tc_age_contrasts$contrast_name = paste0(ds_vs_tc_age_contrasts$compartment, "_", ds_vs_tc_age_contrasts$timePoint, "_TC_vs_DS")
+
+if (file.exists(analysisFile)) {
+  wb <- loadWorkbook(analysisFile)
+} else {
+  wb <- createWorkbook()
+}
+
+for (contrast_ in unique(ds_vs_tc_age_contrasts$contrast_name)) {
+  
+  top.table = dplyr::filter(ds_vs_tc_age_contrasts, contrast_name == contrast_) %>%
+    dplyr::select(subset, deltaCoefficient = estimate, standard_error = SE, pValue = p.value, fdr,
+                  depth, leafNode, modifier1, modifier2) %>%
+    dplyr::arrange(fdr)
+  
+  
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = top.table)
+  
+}
+saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
+
+```
