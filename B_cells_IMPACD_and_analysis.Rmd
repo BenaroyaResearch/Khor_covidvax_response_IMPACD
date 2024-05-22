@@ -2819,7 +2819,7 @@ close(pb)
 
 ```{r generate contrasts for the models}
 statsAge = c()
-pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+pb <- txtProgressBar(min = 0, max = length(models), style = 3)
 i = 0
 
 
@@ -2828,21 +2828,12 @@ for (subset_ in names(models)) {
   i = i + 1
   setTxtProgressBar(pb, i)
   
-  
-  # emm <- emmeans(models[[subset_]], ~ ageAtDraw | compartment * timePoint * studyGroup, cov.reduce = mean)
-  # age_tests <- joint_tests(fit, by = c("compartment", "timePoint", "studyGroup"))
-  # 
-  # emm <- emmeans(models[[subset_]], ~ studyGroup * timePoint * compartment * ageAtDraw, 
-  #              by = c("studyGroup", "timePoint", "compartment"), 
-  #              cov.reduce = mean)
-  
   age_trends <- emtrends(models[[subset_]], ~ studyGroup * timePoint * compartment, var = "ageAtDraw")
   age_trends = test(age_trends)
   # can compare to join_tests and you will notice that the pvalues between the above test and in join_tests are the same for "ageAtDraw
   # joint_tests(models[[subset_]], by = c("timePoint", "studyGroup", "compartment"))
 
   age_trends$contrasts_names = paste0(age_trends$compartment, "_", age_trends$timePoint, "_", age_trends$studyGroup)
-  # 
   
   # Diagnostic plots to make sure what we get makes sense ------------------------------------------------------
   # Get the experimental data
@@ -2901,10 +2892,13 @@ for (subset_ in names(models)) {
                      )
 
   statsAge = rbind(statsAge, stats_)
-  break
 }
 # close the progress bar
 close(pb)
+
+
+save(statsAge, file = "data/Bcells/age_trends_stats.RData")
+
 
 
 ```
