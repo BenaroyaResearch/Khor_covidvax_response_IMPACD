@@ -3318,3 +3318,97 @@ saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
 
 ```
 
+```{r plot the results from the phenotypic analysis}
+
+xLabels = unique(statsDeltas$timePoint)
+
+prediction_data_grid <- expand.grid(
+  timePoint = unique(statsDeltas$timePoint), 
+  compartment = unique(statsDeltas$compartment)
+)
+
+pb <- txtProgressBar(min = 0, max = length(models), style = 3)
+i = 0
+
+
+# ignoring sex
+for (subset_ in names(modelsDeltas)) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  data = data.frame(sampleName = colnames(pctParent),
+                      pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                      weights = as.numeric(weights[subset_,])
+    )
+  
+  data = merge(data, design, by = "sampleName")
+  
+  deltaData = c()
+  for (timePointComb_ in timePointCombs) {
+    Ti = str_split(timePointComb_, " - ")[[1]][1]
+    Tj = str_split(timePointComb_, " - ")[[1]][2]
+    
+    datai = data %>% dplyr::filter(timePoint == Ti) 
+    dataj = data %>% dplyr::filter(timePoint == Tj) %>% select(khorLabId, compartment, pctParent, weights)
+    
+    dataij = merge(datai, dataj, by = c("khorLabId", "compartment"), suffixes = c("_i", "_j"))
+    dataij = dplyr::filter(dataij, weights_i > 0 & weights_j > 0)
+  dataij$timePoint = timePointComb_
+  
+    dataij = dplyr::select(dataij, khorLabId, timePoint, compartment, studyGroup, patientType, ageAtDraw, sex, race, hispanic, batch, group, pctParent_i, weights_i, pctParent_j, weights_j) # limit the data since a lot no longer apply (sample specific), and we don't want to get confused later
+    
+    dataij$delta = dataij$pctParent_j - dataij$pctParent_i
+    
+    deltaData = rbind(deltaData, dataij)
+  }
+  
+
+  emm = emmeans(modelsDeltas[[subset_]], ~ studyGroup*timePoint*compartment, cov.reduce = mean)
+  prediction_data <- merge(prediction_data_grid, emm, by = c("timePoint", "compartment"))
+
+  stats_ = dplyr::filter(statsDeltas, subset == subset_)
+  
+  stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
+  # stats_ = dplyr::filter(stats_, label != "")
+  stats_$signif_position = 105
+  
+  # stats_$timePoint = 
+  
+  stats_$timePointNumeric = as.numeric(stats_$timePoint)
+  timepoint_labels = levels(stats_$timePoint)
+  
+  deltaData$timePoint = factor(deltaData$timePoint, levels = levels(stats_$timePoint))
+  deltaData$timePointNumeric = as.numeric(deltaData$timePoint)
+  
+  prediction_data$timePoint = factor(prediction_data$timePoint, levels = levels(stats_$timePoint))
+  prediction_data$timePointNumeric = as.numeric(prediction_data$timePoint)
+  
+  stats_ = dplyr::filter(stats_, fdr < 0.05)
+  
+  ggplot(deltaData, aes(x = as.factor(timePointNumeric), color = studyGroup, fill = studyGroup)) + 
+    theme_bw() +
+    geom_boxplot(aes(fill = studyGroup, y = delta), color = "black", outlier.shape = NA, alpha = 0.5) +
+    geom_jitter(aes(fill = studyGroup, y = delta), shape = 21, size = 2, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
+    geom_point(data = prediction_data, 
+               aes(x = timePointNumeric, y = emmean, fill = studyGroup), 
+               shape = 19, color = "darkred", size = 3, position = position_dodge(width = 0.75)) +
+    geom_errorbar(data = prediction_data,
+                  aes(x = timePointNumeric, ymin = lower.CL, ymax = upper.CL), 
+                  color = "darkred", width = 0.2, linewidth = 1, position=position_dodge(width=0.75)) +
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) +
+    facet_grid(~compartment) +
+    labs(x = "Ti - Tj", y = "ΔPctParent(Ti-Tj)", title = subset_) +
+    theme(legend.position = "right")  +
+    geom_text(data = stats_, aes(x = timePointNumeric, y = signif_position+5, label = label), color = "black", size = 10, vjust = 0.5) +
+    geom_segment(data = stats_, aes(x = timePointNumeric - bar_width,
+                                    xend = timePointNumeric + bar_width, y = signif_position, yend = signif_position), color = "black", size = 0.8) +
+    scale_y_continuous(expand = c(0.05, 0.2)) + 
+    scale_x_discrete(labels = timepoint_labels)
+
+  ggsave(file = paste0("plots/Bcells/phenotypic_changes/", str_remove_all(subset_, "/"), ".png"), width = 10, height = 6, units = "in", dpi = 300)
+}
+# close the progress bar
+close(pb)
+
+```
