@@ -3007,3 +3007,71 @@ for (contrast_ in unique(ds_vs_tc_age_contrasts$contrast_name)) {
 saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
 
 ```
+
+## Make figures
+```{r make the age effect figures}
+
+for (subset_ in names(models)) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  # Diagnostic plots to make sure what we get makes sense ------------------------------------------------------
+  # Maybe should remake these plots with fdrs?
+  # Get the experimental data
+  data = data.frame(sampleName = colnames(pctParent),
+                    pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                    weights = as.numeric(weights[subset_,])
+  ) %>% dplyr::filter(weights > 0)
+  
+  data = merge(data, design, by = "sampleName")
+  
+  # Get the predictions using emmeans and averaging over sex
+  emm <- emmeans(models[[subset_]], ~ studyGroup * timePoint * compartment * ageAtDraw,
+               by = c("studyGroup", "timePoint", "compartment"),
+               at = list(ageAtDraw = seq(min(data$ageAtDraw), max(data$ageAtDraw), length.out = 100) ),
+               cov.reduce = mean)
+  
+  predictions <- as.data.frame(emm)
+  
+  predictions <- predictions %>%
+    rename(fit = emmean) %>%
+    mutate(lower.CL = fit - 1.96 * SE,
+           upper.CL = fit + 1.96 * SE)
+  
+  
+  # Prep the pvalues to be plotted
+  age_trends = dplyr::filter(statsAge, subset == subset_)
+  age_trends$ageAtDraw = mean(data$ageAtDraw)
+  age_trends$position[age_trends$studyGroup == "TC"] = 80
+  age_trends$position[age_trends$studyGroup == "DS"] = 60
+  age_trends$label = paste0("padj(", age_trends$studyGroup, ") = ", signif(age_trends$fdr, 3))
+  
+   # Prep the comparisons to be plotted
+  ds_vs_tc_age_contrasts_ = dplyr::filter(ds_vs_tc_age_contrasts, subset == subset_)
+  ds_vs_tc_age_contrasts_$ageAtDraw = mean(data$ageAtDraw)
+  ds_vs_tc_age_contrasts_$position = 40
+  ds_vs_tc_age_contrasts_$label = paste0("Δ(TC/DS) = ", signif(ds_vs_tc_age_contrasts_$estimate, 2), " padj = ", signif(ds_vs_tc_age_contrasts_$fdr, 2))
+  ds_vs_tc_age_contrasts_$studyGrup = NA
+  
+  # Plot the data and the predictions
+  ggplot() +
+    geom_point(data = data, aes(color = studyGroup, shape = sex, x = ageAtDraw, y = pctParent), size = 2) + 
+    # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+    theme_bw() +
+    labs(x = "Age at Draw", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+    # log scale
+    facet_grid(compartment~timePoint)+
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) + 
+    geom_ribbon(data = predictions, aes(x = ageAtDraw, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = ageAtDraw, y = fit, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_text(data = dplyr::filter(age_trends, fdr < 0.05), aes(x = ageAtDraw, y = position, label = label), size = 2, vjust = 0.5) +
+    geom_text(data = dplyr::filter(ds_vs_tc_age_contrasts_, fdr < 0.05), aes(x = ageAtDraw, y = position, label = label), size = 2, vjust = 0.5) + 
+    ylim(-5, 100)
+  
+  ggsave(file = paste0("plots/Bcells/ageEffects/fdrs_", str_remove_all(subset_, "/"), ".png"), width = 10, height = 6, units = "in", dpi = 300)
+  
+}
+# close the progress bar
+close(pb)
+```
