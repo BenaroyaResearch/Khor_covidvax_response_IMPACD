@@ -3008,7 +3008,7 @@ saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
 
 ```
 
-## Make figures
+### Make figures
 ```{r make the age effect figures}
 
 for (subset_ in names(models)) {
@@ -3071,6 +3071,183 @@ for (subset_ in names(models)) {
   
   ggsave(file = paste0("plots/Bcells/ageEffects/fdrs_", str_remove_all(subset_, "/"), ".png"), width = 10, height = 6, units = "in", dpi = 300)
   
+}
+# close the progress bar
+close(pb)
+```
+
+# Delta Modeling - phenotypic change of ag specific Bcells at T1-T2-T3 in TC vs DS
+```{r test contrasts for phenotypic change analysis}
+
+# Test 
+emm <- emmeans(models[[1]], ~ timePoint * studyGroup * compartment, cov.reduce = mean, at = list("compartment" = "antigen_specific"))
+
+emm_antigen_specific <- emm[emm@levels] %>%
+  filter(compartment == "antigen_specific")
+
+# use the first to explore coefficients for sex
+# emm <- emmeans(fit,  ~sex | studyGroup * timePoint, cov.reduce = mean, reverse = TRUE)
+# emm <- emmeans(fit, ~ studyGroup * timePoint * sex, cov.reduce = mean, reverse = TRUE)
+
+
+
+contrasts_timePoints <- contrast(emm, 
+                                  method = "pairwise", 
+                                  by = c("studyGroup"))
+
+summary(contrasts_timePoints)
+
+contrasts_timePoints_studyGroup = contrast(contrasts_timePoints, method = "pairwise", by = c("contrast") )
+
+summary(contrasts_timePoints_studyGroup)
+
+
+contrasts_timePoints_studyGroup = as.data.frame(contrasts_timePoints_studyGroup)
+
+subset_ = names(models)[1]
+data = data.frame(sampleName = colnames(pctParent),
+                  # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+                  pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                  weights = as.numeric(weights[subset_,])
+)
+
+data = merge(data, design, by = "sampleName")
+
+ggplot(data, aes(x = timePoint, y = pctParent, color = studyGroup)) + 
+  geom_boxplot() +
+  geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Time point", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) + 
+  facet_grid(~compartment)
+  # geom_text(data = contrasts_timePoints_studyGroup, aes(x = timePoint, y = 100, label = signif(estimate, 3)), size = 6, vjust = 0.5) +
+  # geom_segment(data = contrasts_timePoints_studyGroup, aes(x = timePoint,
+  #                                                         xend = xend, y = 100, yend = 100), size = 0.8) +
+  # scale_x_discrete(labels = timepoint_labels)
+
+
+
+# bernard mentioned that he thinks this should probably modeled as the difference between the time points, so let's do that
+timePointCombs = c("T1 - T2", "T2 - T3", "T1 - T3")
+
+deltaData = c()
+
+for (timePointComb_ in timePointCombs) {
+  Ti = str_split(timePointComb_, " - ")[[1]][1]
+  Tj = str_split(timePointComb_, " - ")[[1]][2]
+  
+  datai = data %>% dplyr::filter(timePoint == Ti) 
+  dataj = data %>% dplyr::filter(timePoint == Tj) %>% select(khorLabId, compartment, pctParent, weights)
+  
+  dataij = merge(datai, dataj, by = c("khorLabId", "compartment"), suffixes = c("_i", "_j"))
+  dataij = dplyr::filter(dataij, weights_i > 0 & weights_j > 0)
+dataij$timePoint = timePointComb_
+
+  dataij = dplyr::select(dataij, khorLabId, timePoint, compartment, studyGroup, patientType, ageAtDraw, sex, race, hispanic, batch, group, pctParent_i, weights_i, pctParent_j, weights_j) # limit the data since a lot no longer apply (sample specific), and we don't want to get confused later
+  
+  dataij$delta = dataij$pctParent_j - dataij$pctParent_i
+  
+  deltaData = rbind(deltaData, dataij)
+  
+  
+  }
+
+ggplot(deltaData, aes(x = timePoint, y = delta, color = studyGroup)) + 
+  geom_boxplot() +
+  geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Time point", y = "ΔPctParent(Ti-Tj)", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) + 
+  facet_grid(~compartment)
+
+ggplot(deltaData, aes(x = timePoint, y = delta, color = studyGroup)) + 
+  theme_bw() +
+  geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA, alpha = 0.5) +
+  geom_jitter(aes(fill = studyGroup), shape = 21, size = 2, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
+  # geom_jitter(aes(size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) +
+  # geom_point(aes(y = predicted), size = 1, shape = 15, color = "darkred", position=position_dodge(width=0.75)) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) +
+  facet_grid(~compartment) +
+  labs(x = "Time point", y = "ΔPctParent(Ti-Tj)", title = subset_) +
+  theme(legend.position = "right")  +
+  # geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 3, vjust = 0.5) +
+  # geom_segment(data = stats_, aes(x = timePoint - bar_width,
+  #                                 xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
+  scale_y_continuous(expand = c(0.05, 0.2))
+
+# compute weights by finding the minimum of the two weights
+deltaData$weights = pmin(deltaData$weights_i, deltaData$weights_j)
+any(deltaData$weights == 0)
+hist(deltaData$weights, breaks = 100)
+
+
+fit = glm(delta ~ studyGroup*timePoint*compartment, data = deltaData, weights = deltaData$weights)
+summary(fit)
+
+emm <- emmeans(fit, ~ studyGroup*timePoint*compartment, cov.reduce = mean, at = list("compartment" = "antigen_specific"))
+emm <- emmeans(fit, ~ studyGroup*timePoint*compartment, cov.reduce = mean)
+summary(emm)
+
+contrasts_deltas <- contrast(emm, 
+                              method = "pairwise", 
+                              by = c("timePoint", "compartment"))
+summary(contrasts_deltas)
+# cool, seems to work, could also only look in the antigen specific compartment, but let's keep it all for now
+```
+
+```{r model it}
+modelsDeltas = list()
+#initialize a progress bar
+pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+i = 0
+
+timePointCombs = c("T1 - T2", "T2 - T3", "T1 - T3")
+
+for (subset_ in row.names(pctParent)) {
+  # update the progress bar
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  data = data.frame(sampleName = colnames(pctParent),
+                    # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+                    pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                    weights = as.numeric(weights[subset_,])
+  )
+  
+  if (sum(data$pctParent) == 0) {
+    zeroCounts = c(zeroCounts, subset_)
+    next
+  }
+  
+  data = merge(data, design, by = "sampleName")
+  
+  deltaData = c()
+  for (timePointComb_ in timePointCombs) {
+    Ti = str_split(timePointComb_, " - ")[[1]][1]
+    Tj = str_split(timePointComb_, " - ")[[1]][2]
+    
+    datai = data %>% dplyr::filter(timePoint == Ti) 
+    dataj = data %>% dplyr::filter(timePoint == Tj) %>% select(khorLabId, compartment, pctParent, weights)
+    
+    dataij = merge(datai, dataj, by = c("khorLabId", "compartment"), suffixes = c("_i", "_j"))
+    dataij = dplyr::filter(dataij, weights_i > 0 & weights_j > 0)
+  dataij$timePoint = timePointComb_
+  
+    dataij = dplyr::select(dataij, khorLabId, timePoint, compartment, studyGroup, patientType, ageAtDraw, sex, race, hispanic, batch, group, pctParent_i, weights_i, pctParent_j, weights_j) # limit the data since a lot no longer apply (sample specific), and we don't want to get confused later
+    
+    dataij$delta = dataij$pctParent_j - dataij$pctParent_i
+    
+    deltaData = rbind(deltaData, dataij)
+  }
+  
+  deltaData$weights = pmin(deltaData$weights_i, deltaData$weights_j)
+
+  fit = glm(delta ~ studyGroup*timePoint*compartment, data = deltaData, weights = deltaData$weights)
+
+  modelsDeltas[[subset_]] = fit
 }
 # close the progress bar
 close(pb)
