@@ -3195,6 +3195,7 @@ contrasts_deltas <- contrast(emm,
                               method = "pairwise", 
                               by = c("timePoint", "compartment"))
 summary(contrasts_deltas)
+contrasts_deltas = as.data.frame(contrasts_deltas)
 # cool, seems to work, could also only look in the antigen specific compartment, but let's keep it all for now
 ```
 
@@ -3252,3 +3253,68 @@ for (subset_ in row.names(pctParent)) {
 # close the progress bar
 close(pb)
 ```
+
+```{r make contrasts for the deltas}
+statsDeltas = c()
+pb <- txtProgressBar(min = 0, max = length(models), style = 3)
+i = 0
+
+
+# ignoring sex
+for (subset_ in names(modelsDeltas)) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  emm <- emmeans(modelsDeltas[[subset_]], ~ studyGroup*timePoint*compartment, cov.reduce = mean)
+
+  contrasts_deltas_ = contrast(emm, 
+                              method = "pairwise", 
+                              by = c("timePoint", "compartment"))
+  
+  contrasts_deltas_ = data.frame(contrasts_deltas_)
+  
+  
+  stats_ = data.frame(subset = subset_,
+                      contrast = str_remove_all(paste(contrasts_deltas_$compartment, contrasts_deltas_$contrast, contrasts_deltas_$timePoint, sep = "_"), " "), 
+                      compartment = contrasts_deltas_$compartment,
+                      studyGroup = contrasts_deltas_$contrast,
+                      timePoint = contrasts_deltas_$timePoint,
+                      delta = contrasts_deltas_$estimate,
+                      SE = contrasts_deltas_$SE,
+                      pValue = contrasts_deltas_$p.value
+                     )
+
+  statsDeltas = rbind(statsDeltas, stats_)
+}
+# close the progress bar
+close(pb)
+
+statsDeltas$fdr = p.adjust(statsDeltas$pValue, method = "BH")
+statsDeltas = merge(statsDeltas, cellSubsets, by = "subset")
+
+```
+
+```{r export delta modeling contrasts}
+analysisFile = "results/Bcells_phenotypic_changes.xlsx"
+
+if (file.exists(analysisFile)) {
+  wb <- loadWorkbook(analysisFile)
+} else {
+  wb <- createWorkbook()
+}
+
+
+for (contrast_ in unique(statsDeltas$contrast)) {
+  
+  top.table = dplyr::filter(statsDeltas, contrast == contrast_) %>%
+    dplyr::select(-contrast) %>%
+    dplyr::arrange(fdr)
+
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = top.table)
+  
+}
+saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
+
+```
+
