@@ -2951,6 +2951,66 @@ saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
 
 ```
 
+## Are Ag-specific B cells enriched in age-associated features compared to global B cells in TC vs DS? Are the differences in the ag specific also in the global B cell 
+
+```{r find differing age effects in globas vs ag specific compartment}
+
+global_vs_ag_age_contrasts = c()
+
+pb <- txtProgressBar(min = 0, max = length(models), style = 3)
+i = 0
+
+for (subset_ in names(models)) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  emm = emtrends(models[[subset_]], ~ studyGroup * timePoint * compartment, var = "ageAtDraw")
+  
+  pairwise_contrasts <- contrast(emm, method = "pairwise", by = c("timePoint", "studyGroup"))
+  
+  contrast_summary <- as.data.frame(summary(pairwise_contrasts))
+  contrast_summary$subset = subset_
+  
+  global_vs_ag_age_contrasts = rbind(global_vs_ag_age_contrasts, contrast_summary)
+  
+}
+
+close(pb)
+
+global_vs_ag_age_contrasts$fdr = p.adjust(global_vs_ag_age_contrasts$p.value, method = "BH")
+global_vs_ag_age_contrasts = merge(global_vs_ag_age_contrasts, cellSubsets, by = "subset")
+```
+
+```{r correct for multiple testing and write to file}
+
+analysisFile = "results/Bcells_age_effects_in_globals_vs_ag.xlsx"
+
+global_vs_ag_age_contrasts$contrast_name = str_remove_all(paste(global_vs_ag_age_contrasts$timePoint, global_vs_ag_age_contrasts$studyGroup, global_vs_ag_age_contrasts$contrast, sep = "_"), " ")
+
+if (file.exists(analysisFile)) {
+  wb <- loadWorkbook(analysisFile)
+} else {
+  wb <- createWorkbook()
+}
+
+for (contrast_ in unique(global_vs_ag_age_contrasts$contrast_name)) {
+  
+  top.table = dplyr::filter(global_vs_ag_age_contrasts, contrast_name == contrast_) %>%
+    dplyr::select(subset, contrast, timePoint, studyGroup, deltaCoefficient = estimate, standard_error = SE, pValue = p.value, fdr,
+                  depth, leafNode, modifier1, modifier2) %>%
+    dplyr::arrange(fdr)
+  
+  sheetName_ = str_replace(contrast_, "antigen_specific", "ag")
+  sheetName_ = str_replace(contrast_, "all_Bcells", "global")
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = sheetName_)
+  writeData(wb, sheet = sheetName_, x = top.table)
+  
+}
+saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
+
+```
+
 ## Explore differences in age effects between TC and DS
 
 ```{r contrasts for DS vs TC and ageAtDraw}
