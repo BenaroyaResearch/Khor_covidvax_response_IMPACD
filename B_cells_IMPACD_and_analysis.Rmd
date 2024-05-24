@@ -750,7 +750,7 @@ names(colors$studyGroup) = c("Control", "Down Syndrome")
 colors$studyGroupShort = c("#40A184", "#E0795C")
 names(colors$studyGroupShort) = c("TC", "DS")
 
-colors$compartment = c("#A8C2F0", "#F0E3D3")
+colors$compartment = c("#60B1F5", "#EFD2B9")
 names(colors$compartment) = unique(design$compartment)
 
 colors$timePoint = c("#CCEDE7", "#8AA19D", "#6D7F7B")
@@ -3008,6 +3008,60 @@ for (contrast_ in unique(global_vs_ag_age_contrasts$contrast_name)) {
   
 }
 saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
+
+```
+
+```{r make plots that show difference between compartments}
+
+for (subset_ in names(models)) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  data = data.frame(sampleName = colnames(pctParent),
+                      pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                      weights = as.numeric(weights[subset_,])
+    )
+  
+  data = merge(data, design, by = "sampleName")
+  
+  data = dplyr::filter(data, weights > 0)
+  
+
+  # Get the predictions using emmeans and averaging over sex
+  emm <- emmeans(models[[subset_]], ~ studyGroup * timePoint * compartment * ageAtDraw,
+               by = c("studyGroup", "timePoint", "compartment"),
+               at = list(ageAtDraw = seq(min(data$ageAtDraw), max(data$ageAtDraw), length.out = 100) ),
+               cov.reduce = mean)
+  
+  predictions <- as.data.frame(emm)
+  
+  predictions <- predictions %>%
+    rename(fit = emmean) %>%
+    mutate(lower.CL = fit - 1.96 * SE,
+           upper.CL = fit + 1.96 * SE)
+  
+  stats_= dplyr::filter(global_vs_ag_age_contrasts, subset == subset_)
+  stats_$ageAtDraw = mean(data$ageAtDraw)
+  stats_$position = 75
+  stats_$label = paste0("p(Δglobal-ag) = ", signif(stats_$fdr, 3))
+  
+# Plot the data and the predictions
+  ggplot() +
+    geom_point(data = data, aes(color = compartment, shape = sex, x = ageAtDraw, y = pctParent), size = 2) + 
+    # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+    theme_bw() +
+    labs(x = "Age at Draw", y = "Percent Parent", fill = element_blank(), title = subset_) +
+    # log scale
+    facet_grid(studyGroup~timePoint)+
+    scale_fill_manual(values = colors$compartment) +
+    scale_color_manual(values = colors$compartment) + 
+    geom_ribbon(data = predictions, aes(x = ageAtDraw, ymin = lower.CL, ymax = upper.CL, fill = compartment), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = ageAtDraw, y = fit, color = compartment), linewidth = 1, linetype = 4) +
+    geom_text(data = dplyr::filter(stats_, fdr < 0.05), aes(x = ageAtDraw, y = position, label = label), size = 2.5, vjust = 0.5) +
+    ylim(-5, 100)
+  
+  ggsave(file = paste0("plots/Bcells/ageEffects_global_vs_ag/", str_remove_all(subset_, "/"), ".png"), width = 10, height = 6, units = "in", dpi = 300)
+}
 
 ```
 
