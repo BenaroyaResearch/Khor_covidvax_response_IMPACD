@@ -1699,7 +1699,7 @@ stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
 ggplot(dplyr::filter(data, weights>0), 
        aes(x = as.factor(timePoint), y = pctParent, fill = studyGroup)) + 
   theme_bw() +
-  geom_boxplot(color = "black", outlier.shape = NA) +
+  geom_boxplot(color = "black", outlier.shape = NA, alpha = 0.5) +
   geom_jitter(shape = 21, size = 1, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
   # geom_jitter(aes(size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) +
   geom_point(aes(y = predicted), size = 1, shape = 15, color = "darkred", position=position_dodge(width=0.75)) +
@@ -1711,7 +1711,8 @@ ggplot(dplyr::filter(data, weights>0),
   geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 3, vjust = 0.5) +
   geom_segment(data = stats_, aes(x = timePoint - bar_width,
                                   xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
-  scale_y_continuous(expand = c(0.05, 0.2))
+  scale_y_continuous(expand = c(0.05, 0.2)) +
+  scale_x_discrete(labels = timepoint_labels)
 
 ggsave(file = "plots/Bcells/boxplot_IgG.png", width = 8, height = 30, units = "in", dpi = 300)
 ```
@@ -1801,7 +1802,8 @@ ggplot(dplyr::filter(data, weights>0),
   geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 3, vjust = 0.5) +
   geom_segment(data = stats_, aes(x = timePoint - bar_width,
                                   xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
-  scale_y_continuous(expand = c(0.05, 0.2))
+  scale_y_continuous(expand = c(0.05, 0.2)) +
+  scale_x_discrete(labels = timepoint_labels)
 
 ggsave(file = "plots/Bcells/boxplot_IgD.png", width = 8, height = 30, units = "in", dpi = 300)
 
