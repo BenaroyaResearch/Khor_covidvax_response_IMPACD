@@ -745,9 +745,11 @@ colors = c()
 colors$heatmap = colorRamp2(c(-4, 0, 4), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
 
 colors$studyGroup = c("#40A184", "#E0795C")
+colors$studyGroup = c("black", "#E6847D")
 names(colors$studyGroup) = c("Control", "Down Syndrome")
 
-colors$studyGroupShort = c("#40A184", "#E0795C")
+# colors$studyGroupShort = c("#40A184", "#E0795C")
+colors$studyGroupShort = c("black", "#E6847D")
 names(colors$studyGroupShort) = c("TC", "DS")
 
 colors$compartment = c("#60B1F5", "#EFD2B9")
@@ -1262,10 +1264,12 @@ bar_width <- 0.2
 data$timePoint = as.numeric(gsub("T", "", data$timePoint))
 stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
 
+timepoint_labels = c("T1", "T2", "T3")
+
 ggplot(dplyr::filter(data, weights>0), 
        aes(x = as.factor(timePoint), y = pctParent, fill = studyGroup)) + 
   theme_bw() +
-  geom_boxplot(color = "black", outlier.shape = NA) +
+  geom_boxplot(color = "black", outlier.shape = NA, alpha = 0.5) +
   geom_jitter(shape = 21, size = 1, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
   # geom_jitter(aes(size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) +
   geom_point(aes(y = predicted), size = 1, shape = 15, color = "darkred", position=position_dodge(width=0.75)) +
@@ -1277,7 +1281,9 @@ ggplot(dplyr::filter(data, weights>0),
   geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 3, vjust = 0.5) +
   geom_segment(data = stats_, aes(x = timePoint - bar_width,
                                   xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
-  scale_y_continuous(expand = c(0.05, 0.2))
+  scale_y_continuous(expand = c(0.05, 0.2)) +
+  scale_x_discrete(labels = timepoint_labels)
+  
 
 ggsave(file = "plots/Bcells/boxplot_level1.png", width = 8, height = 30, units = "in", dpi = 300)
 
@@ -4367,7 +4373,6 @@ ggplot(dplyr::filter(data_, weights>0)) +
   ylim(0, 70) +
   facet_wrap(~compartment, ncol = 2) + 
   scale_x_discrete(labels = timepoint_labels)
-  
 
 ggsave(file = "plots/forTalk/CD11c+_boxplot_ag_bcell.png", width = 9, height = 4, units = "in", dpi = 300)
 
