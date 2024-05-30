@@ -4245,7 +4245,7 @@ ggplot(dplyr::filter(data_, weights>0)) +
   scale_x_discrete(labels = timepoint_labels)
   
 
-ggsave(file = "plots/forTalk/CD11c+_boxplot.png", width = 6, height = 5, units = "in", dpi = 300)
+ggsave(file = "plots/forTalk/CD11c+_boxplot.png", width = 7, height = 4, units = "in", dpi = 300)
 
 ```
 
