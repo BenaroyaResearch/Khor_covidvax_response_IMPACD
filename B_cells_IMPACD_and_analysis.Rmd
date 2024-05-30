@@ -4101,7 +4101,7 @@ close(pb)
 
 ```{r set up a few things} 
 
-colors$studyGroupShortBernard = c("DS" = "#E6847D", "TC" = "black")
+colors$studyGroupShort = c("DS" = "#E6847D", "TC" = "black")
 ```
 
 
@@ -4140,8 +4140,8 @@ ggplot(data_) +
   labs(x = "Time point", y = "#S-specific B cells\n(/1m B cells)", fill = element_blank()) +
   # log scale
   scale_y_log10(limits = c(1,10000))+
-  scale_fill_manual(values = colors$studyGroupShortBernard) +
-  scale_color_manual(values = colors$studyGroupShortBernard) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) + 
   geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 5, vjust = 0.5) +
   geom_segment(data = stats_, aes(x = timePoint - bar_width,
                                   xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
@@ -4176,8 +4176,8 @@ ggplot(arrange(data_, studyGroup)) +
   labs(x = "age", y = "#S-specific B cells\n(/1m B cells)", fill = element_blank()) +
   # log scale
   scale_y_log10(limits = c(1,10000))+
-  scale_fill_manual(values = colors$studyGroupShortBernard) +
-  scale_color_manual(values = colors$studyGroupShortBernard) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) + 
   facet_wrap(~timePoint, ncol = 1)
 
 ggsave(file = "plots/forTalk/antigen_specific_counts_by_age.png", width = 6, height = 6, units = "in", dpi = 300)
@@ -4232,8 +4232,8 @@ ggplot(dplyr::filter(data_, weights>0)) +
   geom_jitter(aes(x = as.factor(timePoint), y = pctParent, fill = studyGroup), shape = 21, size = 2, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
   # geom_jitter(aes(size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) +
   # geom_point(aes(y = predicted), size = 1, shape = 15, color = "darkred", position=position_dodge(width=0.75)) +
-  scale_fill_manual(values = colors$studyGroupShortBernard  ) +
-  scale_color_manual(values = colors$studyGroupShortBernard) +
+  scale_fill_manual(values = colors$studyGroupShort  ) +
+  scale_color_manual(values = colors$studyGroupShort) +
   # facet_grid(subset~compartment) +
   labs(x = "Time point", y = "% CD11c+") +
   theme(legend.position = "right")  +
@@ -4297,8 +4297,8 @@ ggplot(dplyr::filter(data_, weights>0)) +
   geom_jitter(aes(x = as.factor(timePoint), y = pctParent, fill = studyGroup), shape = 21, size = 2, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
   # geom_jitter(aes(size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) +
   # geom_point(aes(y = predicted), size = 1, shape = 15, color = "darkred", position=position_dodge(width=0.75)) +
-  scale_fill_manual(values = colors$studyGroupShortBernard  ) +
-  scale_color_manual(values = colors$studyGroupShortBernard) +
+  scale_fill_manual(values = colors$studyGroupShort  ) +
+  scale_color_manual(values = colors$studyGroupShort) +
   # facet_grid(subset~compartment) +
   labs(x = "Time point", y = "% FCRL5+") +
   theme(legend.position = "right")  +
@@ -4363,8 +4363,8 @@ ggplot(dplyr::filter(data_, weights>0)) +
   geom_jitter(aes(x = as.factor(timePoint), y = pctParent, fill = studyGroup), shape = 21, size = 2, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
   # geom_jitter(aes(size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) +
   # geom_point(aes(y = predicted), size = 1, shape = 15, color = "darkred", position=position_dodge(width=0.75)) +
-  scale_fill_manual(values = colors$studyGroupShortBernard  ) +
-  scale_color_manual(values = colors$studyGroupShortBernard) +
+  scale_fill_manual(values = colors$studyGroupShort  ) +
+  scale_color_manual(values = colors$studyGroupShort) +
   # facet_grid(subset~compartment) +
   labs(x = "Time point", y = "% CD11c+") +
   theme(legend.position = "right")  +
@@ -4425,67 +4425,80 @@ for (subset_ in dplyr::filter(T1_age_tests_DS_vs_TC, fdr < 0.05)$subset) {
   figs = list()
   # Overview figure 1, look if there is in age effect
   figs[[1]] = ggplot() +
-    geom_point(data = data_, aes(color = studyGroup, x = ageAtDraw, y = pctParent), size = 2) +
-    # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
-    theme_bw() +
-    labs(x = "Age at Draw", y = "Percent parent", fill = element_blank(), title = paste0("Age dependence of ", subset_) ) + 
-    # scale_fill_manual(values = colors$studyGroupShort) +
-    scale_color_manual(values = colors$studyGroupShortBernard) +
-    ylim(0, 100)
-  
-  # figs[[1]]
+  geom_point(data = data_, aes(color = studyGroup, x = ageAtDraw, y = pctParent), size = 2) +
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Age at Draw", y = "Percent parent", fill = element_blank(), title = paste0("Age dependence of ", subset_) ) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
+  # ylim(0, 100)
+
+figs[[1]]
   
   # Overview two, plot predicted age by percent parent
-  figs[[2]] = ggplot() +
-    geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
-    geom_line(data = predictions, aes(x = pctParent, y = fit, color = studyGroup), linewidth = 1, linetype = 4) +
-    geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = ageAtDraw), size = 2) +
-    theme_bw() +
-    labs(x = "Percent parent", y = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) + 
-    scale_fill_manual(values = colors$studyGroupShortBernard) +
-    scale_color_manual(values = colors$studyGroupShortBernard)
+figs[[2]] = ggplot() +
+  geom_ribbon(data = predictions, aes(y = pctParent, xmin = lower.CL, xmax = upper.CL, fill = studyGroup), alpha = 0.2) +
+  geom_line(data = predictions, aes(y = pctParent, x = fit, color = studyGroup), linewidth = 1, linetype = 4) +
+  geom_point(data = data_, aes(color = studyGroup, y = pctParent, x = ageAtDraw), size = 2) +
+  theme_bw() +
+  labs(y = "Percent parent", x = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
   
   
-  # figs[[2]]
+  figs[[2]]
+
+  # Overview two, plot predicted age by percent parent
+figs[[3]] = ggplot() +
+  geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+  geom_line(data = predictions, aes(x = pctParent, y = fit, color = studyGroup), linewidth = 1, linetype = 4) +
+  geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = ageAtDraw), size = 2) +
+  theme_bw() +
+  labs(x = "Percent parent", y = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
+  
+  
+  figs[[3]]
   
   # Overview three, center around predicted age
   x = dplyr::filter(data_) %>%
     select(studyGroup, ageAtDraw, predictedAge, pctParent)
   
-  figs[[3]] =  ggplot() +
+  figs[[4]] =  ggplot() +
     geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = predictedAge-ageAtDraw), size = 2) +
     theme_bw() +
     labs(x = "Percent parent", y = "Δ age (predicted - actual)", fill = element_blank(), title = paste0("Difference between actual and predicted age for  ", subset_) ) + 
-    scale_fill_manual(values = colors$studyGroupShortBernard) +
-    scale_color_manual(values = colors$studyGroupShortBernard) +
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) +
     geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL-fit, ymax = upper.CL-fit, fill = studyGroup), alpha = 0.2) +
     geom_line(data = predictions, aes(x = pctParent, y = 0, color = studyGroup), linewidth = 1, linetype = 4)
     
     
-  # figs[[3]]
+  figs[[4]]
   
   # Plot 4, histogram of the delta
-  figs[[4]] = ggplot() +
+  figs[[5]] = ggplot() +
     geom_histogram(data = data_, aes(x = delta, fill = studyGroup), bins = 30) +
     theme_bw() +
     labs(x = "Δ age (predicted - actual)", y = "Count", fill = element_blank(), title = paste0("Histogram of age difference for ", subset_) ) +
-    scale_fill_manual(values = colors$studyGroupShortBernard)
+    scale_fill_manual(values = colors$studyGroupShort)
     
-  figs[[4]]  
+  figs[[5]]  
   
   # Plot 5 density of the delta
-  figs[[5]] = ggplot(data = data_, aes(x = delta, fill = studyGroup)) +
+  figs[[6]] = ggplot(data = data_, aes(x = delta, fill = studyGroup)) +
     geom_density(alpha = 0.5) +
     theme_bw() +
     labs(x = "Δ age (predicted - actual)", y = "Density", fill = element_blank(), title = paste0("Density plot of age difference for ", subset_) ) +
-    scale_fill_manual(values = colors$studyGroupShortBernard)
+    scale_fill_manual(values = colors$studyGroupShort)
   
-  # figs[[5]]
+  figs[[6]]
   # put all figs from list into a single plot
   fig = ggarrange(plotlist = figs, ncol = 1)
   # fig
   
-  ggsave(file = paste0("plots/forTalk/aging_T1/", str_remove_all(subset_, "/"), ".png"), fig, width = 8, height =20, units = "in", dpi = 300)
+  ggsave(file = paste0("plots/forTalk/aging_T1/", str_remove_all(subset_, "/"), ".png"), fig, width = 8, height = 16, units = "in", dpi = 300)
 }
 ```
 
@@ -4512,8 +4525,8 @@ data_ = dplyr::filter(data_, pctParent < 40)
 data_ = merge(data_, design_, by = "sampleName")
   
 # I initially used a boring glm
-# fit <- gam(ageAtDraw ~ s(pctParent), data = data_[data_$studyGroup == "TC", ], weights = data_$weights[data_$studyGroup == "TC"])
-fit = glm(ageAtDraw ~ pctParent, data = data_[data_$studyGroup == "TC", ], weights = data_$weights[data_$studyGroup == "TC"])
+fit <- gam(ageAtDraw ~ s(pctParent), data = data_[data_$studyGroup == "TC", ], weights = data_$weights[data_$studyGroup == "TC"])
+# fit = glm(ageAtDraw ~ pctParent, data = data_[data_$studyGroup == "TC", ], weights = data_$weights[data_$studyGroup == "TC"])
   
   data_$predictedAge = predict(fit, newdata = data_)
   data_$delta = data_$predictedAge - data_$ageAtDraw
@@ -4532,17 +4545,17 @@ fit = glm(ageAtDraw ~ pctParent, data = data_[data_$studyGroup == "TC", ], weigh
              upper.CL = fit + 1.96 * SE)
     predictions$studyGroup = "TC"
     
-  figs = list()
-  # Overview figure 1, look if there is in age effect
-  figs[[1]] = ggplot() +
-    geom_point(data = data_, aes(color = studyGroup, x = ageAtDraw, y = pctParent), size = 2) +
-    # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
-    theme_bw() +
-    labs(x = "Age at Draw", y = "Percent parent", fill = element_blank(), title = paste0("Age dependence of ", subset_) ) + 
-    # scale_fill_manual(values = colors$studyGroupShort) +
-    scale_color_manual(values = colors$studyGroupShortBernard) +
-    ylim(0, 100)
-  
+figs = list()
+# Overview figure 1, look if there is in age effect
+figs[[1]] = ggplot() +
+  geom_point(data = data_, aes(color = studyGroup, x = ageAtDraw, y = pctParent), size = 2) +
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Age at Draw", y = "Percent parent", fill = element_blank(), title = paste0("Age dependence of ", subset_) ) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
+  # ylim(0, 100)
+
 figs[[1]]
   
   # Overview two, plot predicted age by percent parent
@@ -4552,76 +4565,63 @@ figs[[2]] = ggplot() +
   geom_point(data = data_, aes(color = studyGroup, y = pctParent, x = ageAtDraw), size = 2) +
   theme_bw() +
   labs(y = "Percent parent", x = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) + 
-  scale_fill_manual(values = colors$studyGroupShortBernard) +
-  scale_color_manual(values = colors$studyGroupShortBernard)
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
   
   
   figs[[2]]
-  
-  
-  figs[[3]] = ggplot() +
-  geom_ribbon(data = predictions, aes(y = fit, xmin = lower.CL, xmax = upper.CL, fill = studyGroup), alpha = 0.2) +
-  geom_line(data = predictions, aes(y = fit, x = fit, color = studyGroup), linewidth = 1, linetype = 4) +
-  geom_point(data = data_, aes(color = studyGroup, y = predictedAge, x = ageAtDraw), size = 2) +
-  theme_bw() +
-  labs(y = "Predicted age", x = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) +
-  scale_fill_manual(values = colors$studyGroupShortBernard) +
-  scale_color_manual(values = colors$studyGroupShortBernard)
-
-
-  figs[[3]]
 
   # Overview two, plot predicted age by percent parent
-figs[[4]] = ggplot() +
+figs[[3]] = ggplot() +
   geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
   geom_line(data = predictions, aes(x = pctParent, y = fit, color = studyGroup), linewidth = 1, linetype = 4) +
   geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = ageAtDraw), size = 2) +
   theme_bw() +
   labs(x = "Percent parent", y = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) + 
-  scale_fill_manual(values = colors$studyGroupShortBernard) +
-  scale_color_manual(values = colors$studyGroupShortBernard)
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
   
   
-  figs[[4]]
+  figs[[3]]
   
   # Overview three, center around predicted age
   x = dplyr::filter(data_) %>%
     select(studyGroup, ageAtDraw, predictedAge, pctParent)
   
-  figs[[5]] =  ggplot() +
+  figs[[4]] =  ggplot() +
     geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = predictedAge-ageAtDraw), size = 2) +
     theme_bw() +
     labs(x = "Percent parent", y = "Δ age (predicted - actual)", fill = element_blank(), title = paste0("Difference between actual and predicted age for  ", subset_) ) + 
-    scale_fill_manual(values = colors$studyGroupShortBernard) +
-    scale_color_manual(values = colors$studyGroupShortBernard) +
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) +
     geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL-fit, ymax = upper.CL-fit, fill = studyGroup), alpha = 0.2) +
     geom_line(data = predictions, aes(x = pctParent, y = 0, color = studyGroup), linewidth = 1, linetype = 4)
     
     
-  figs[[5]]
+  figs[[4]]
   
   # Plot 4, histogram of the delta
-  figs[[6]] = ggplot() +
+  figs[[5]] = ggplot() +
     geom_histogram(data = data_, aes(x = delta, fill = studyGroup), bins = 30) +
     theme_bw() +
     labs(x = "Δ age (predicted - actual)", y = "Count", fill = element_blank(), title = paste0("Histogram of age difference for ", subset_) ) +
-    scale_fill_manual(values = colors$studyGroupShortBernard)
+    scale_fill_manual(values = colors$studyGroupShort)
     
-  figs[[6]]  
+  figs[[5]]  
   
   # Plot 5 density of the delta
-  figs[[7]] = ggplot(data = data_, aes(x = delta, fill = studyGroup)) +
+  figs[[6]] = ggplot(data = data_, aes(x = delta, fill = studyGroup)) +
     geom_density(alpha = 0.5) +
     theme_bw() +
     labs(x = "Δ age (predicted - actual)", y = "Density", fill = element_blank(), title = paste0("Density plot of age difference for ", subset_) ) +
-    scale_fill_manual(values = colors$studyGroupShortBernard)
+    scale_fill_manual(values = colors$studyGroupShort)
   
-  figs[[7]]
+  figs[[6]]
   # put all figs from list into a single plot
-  fig = ggarrange(plotlist = figs, ncol = 3)
+  fig = ggarrange(plotlist = figs, ncol = 1)
   # fig
   
-  ggsave(file = paste0("plots/forTalk/aging_T1/", str_remove_all(subset_, "/"), ".png"), fig, width = 16, height = 16, units = "in", dpi = 300)
+  ggsave(file = paste0("plots/forTalk/aging_T1/", str_remove_all(subset_, "/"), ".png"), fig, width = 8, height = 16, units = "in", dpi = 300)
 ```
 ### aging at t2, t3 in antigen specific
 ```{r subset that shows advanced aging}
@@ -4676,7 +4676,7 @@ for (timePoint_ in c("T2", "T3")) {
       theme_bw() +
       labs(x = "Age at Draw", y = "Percent parent", fill = element_blank(), title = paste0("Age dependence of ", subset_) ) + 
       # scale_fill_manual(values = colors$studyGroupShort) +
-      scale_color_manual(values = colors$studyGroupShortBernard) +
+      scale_color_manual(values = colors$studyGroupShort) +
       ylim(0, 100)
     
     figs[[1]]
@@ -4688,8 +4688,8 @@ for (timePoint_ in c("T2", "T3")) {
       geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = ageAtDraw), size = 2) +
       theme_bw() +
       labs(x = "Percent parent", y = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) + 
-      scale_fill_manual(values = colors$studyGroupShortBernard) +
-      scale_color_manual(values = colors$studyGroupShortBernard)
+      scale_fill_manual(values = colors$studyGroupShort) +
+      scale_color_manual(values = colors$studyGroupShort)
     
     
     figs[[2]]
@@ -4702,8 +4702,8 @@ for (timePoint_ in c("T2", "T3")) {
       geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = predictedAge-ageAtDraw), size = 2) +
       theme_bw() +
       labs(x = "Percent parent", y = "Δ age (predicted - actual)", fill = element_blank(), title = paste0("Difference between actual and predicted age for  ", subset_) ) + 
-      scale_fill_manual(values = colors$studyGroupShortBernard) +
-      scale_color_manual(values = colors$studyGroupShortBernard) +
+      scale_fill_manual(values = colors$studyGroupShort) +
+      scale_color_manual(values = colors$studyGroupShort) +
       geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL-fit, ymax = upper.CL-fit, fill = studyGroup), alpha = 0.2) +
       geom_line(data = predictions, aes(x = pctParent, y = 0, color = studyGroup), linewidth = 1, linetype = 4)
       
@@ -4715,7 +4715,7 @@ for (timePoint_ in c("T2", "T3")) {
       geom_histogram(data = data_, aes(x = delta, fill = studyGroup), bins = 30) +
       theme_bw() +
       labs(x = "Δ age (predicted - actual)", y = "Count", fill = element_blank(), title = paste0("Histogram of age difference for ", subset_) ) +
-      scale_fill_manual(values = colors$studyGroupShortBernard)
+      scale_fill_manual(values = colors$studyGroupShort)
       
     figs[[4]]  
     
@@ -4724,7 +4724,7 @@ for (timePoint_ in c("T2", "T3")) {
       geom_density(alpha = 0.5) +
       theme_bw() +
       labs(x = "Δ age (predicted - actual)", y = "Density", fill = element_blank(), title = paste0("Density plot of age difference for ", subset_) ) +
-      scale_fill_manual(values = colors$studyGroupShortBernard)
+      scale_fill_manual(values = colors$studyGroupShort)
     
     # figs[[5]]
     # put all figs from list into a single plot
