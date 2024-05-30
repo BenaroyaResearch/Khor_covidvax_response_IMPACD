@@ -4311,7 +4311,7 @@ ggplot(dplyr::filter(data_, weights>0)) +
   scale_x_discrete(labels = timepoint_labels)
   
 
-ggsave(file = "plots/forTalk/FCRL5+_boxplot.png", width = 9, height = 4, units = "in", dpi = 300)
+ggsave(file = "plots/forTalk/FCRL5+_boxplot.png", width = 10, height = 4, units = "in", dpi = 300)
 
 ```
 
@@ -4376,7 +4376,7 @@ ggplot(dplyr::filter(data_, weights>0)) +
   facet_wrap(~compartment, ncol = 2) + 
   scale_x_discrete(labels = timepoint_labels)
 
-ggsave(file = "plots/forTalk/CD11c+_boxplot_global_and_ag.png", width = 12, height = 4, units = "in", dpi = 300)
+ggsave(file = "plots/forTalk/CD11c+_boxplot_global_and_ag.png", width = 10, height = 4, units = "in", dpi = 300)
 
 ```
 
