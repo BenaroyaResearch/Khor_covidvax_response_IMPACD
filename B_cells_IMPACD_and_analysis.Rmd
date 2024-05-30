@@ -4178,9 +4178,9 @@ ggplot(arrange(data_, studyGroup)) +
   scale_y_log10(limits = c(1,10000))+
   scale_fill_manual(values = colors$studyGroupShort) +
   scale_color_manual(values = colors$studyGroupShort) + 
-  facet_wrap(~timePoint, ncol = 1)
+  facet_wrap(~timePoint, ncol = 2)
 
-ggsave(file = "plots/forTalk/antigen_specific_counts_by_age.png", width = 6, height = 6, units = "in", dpi = 300)
+ggsave(file = "plots/forTalk/antigen_specific_counts_by_age.png", width = 8, height = 4, units = "in", dpi = 300)
 
 ```
 
