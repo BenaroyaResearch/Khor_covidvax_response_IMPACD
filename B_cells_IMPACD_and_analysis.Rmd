@@ -4097,6 +4097,65 @@ close(pb)
 ```
 
 
+# include antibody titer data
+```{r load the antibody titer data}
+antibodyTiterData = read.table("tables/ab_titer.csv", sep = ",", header = TRUE, row.names = NULL)
+colnames(antibodyTiterData) = c("testId", "abTiter")
+
+antibodyTiterData$testId[!(antibodyTiterData$testId %in% design$testId)]
+design$testId[!(design$testId %in% antibodyTiterData$testId)]
+# all testIds in design are in the antibody titer data, good
+# the other way around is not true, but that is fine since these are probably the files that we removed from design
+
+design = merge(design, antibodyTiterData, by = "testId")
+```
+
+
+```{r plot the antibody titer}
+
+data_ = dplyr::filter(design, compartment == "all_Bcells", !is.na(abTiter) )
+
+ggplot(data_, aes(x = ageAtDraw, y = abTiter, color = studyGroup)) + 
+  geom_point() +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Age at Draw", y = "Ab Titer", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) + 
+  facet_grid(~timePoint)
+
+ggplot(data_,) + 
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = abTiter), color = "black", outlier.shape = NA, alpha = 0.5) + 
+  geom_jitter(aes(fill = studyGroup, x = as.factor(timePoint), y = abTiter), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  theme_bw() +
+  labs(x = "Time point", y = "Ab Titer", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) + 
+  # facet_grid(~timePoint) +
+  scale_x_discrete(labels = timepoint_labels)
+
+ggsave(file = "plots/ab_titer_by_timepoint.png", width = 6, height = 5, units = "in", dpi = 300)
+
+
+```
+## model AB titer
+```{r model the antibody titer data}
+fit = glm(abTiter ~ studyGroup*timePoint*ageAtDraw * sex, data = data_)
+
+emm = emmeans(fit, ~ studyGroup * timePoint)
+
+# compute changes between time points
+pairwise_contrasts <- emmeans::contrast(emm, method = "pairwise", by = c("timePoint"))
+print(pairwise_contrasts)
+
+pairwise_contrasts
+
+# still nee
+pairwise_contrasts <- emmeans::contrast(emm, method = "pairwise", by = c("studyGroup"))
+print(pairwise_contrasts)
+
+```
+
 # plots for Bernards talk
 
 ```{r set up a few things} 
@@ -4184,7 +4243,7 @@ ggsave(file = "plots/forTalk/antigen_specific_counts_by_age.png", width = 8, hei
 
 ```
 
-# cd11c+ boxplot
+## cd11c+ boxplot
 ```{r boxplot for just cd11c+}
 
 subset_ = "CD11c+"
@@ -4249,7 +4308,7 @@ ggsave(file = "plots/forTalk/CD11c+_boxplot.png", width = 7, height = 4, units =
 
 ```
 
-# FCRL5+ boxplot
+## FCRL5+ boxplot
 ```{r boxplot for just cd11c+}
 
 subset_ = "FCRL5+"
@@ -4315,7 +4374,7 @@ ggsave(file = "plots/forTalk/FCRL5+_boxplot_global_and_ag.png", width = 10, heig
 
 ```
 
-# CD11c+ boxplot 2
+## CD11c+ boxplot 2
 ```{r boxplot for just cd11c+}
 
 subset_ = "CD11c+"
@@ -4380,7 +4439,7 @@ ggsave(file = "plots/forTalk/CD11c+_boxplot_global_and_ag.png", width = 10, heig
 
 ```
 
-# Advanced aging
+## Advanced aging
 ```{r subset that shows advanced aging}
 design_ = dplyr::filter(design, 
                        timePoint == "T1", 
