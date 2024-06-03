@@ -4920,7 +4920,7 @@ figs[[3]] = ggplot() +
   fig = ggarrange(plotlist = figs, ncol = 1)
   # fig
   
-  ggsave(file = paste0("plots/forTalk/aging_T1/", str_remove_all(subset_, "/"), ".png"), fig, width = 8, height = 20, units = "in", dpi = 300)
+  ggsave(file = paste0("plots/forTalk/aging_T1/", str_remove_all(subset_, "/"), ".png"), fig, width = 6, height = 20, units = "in", dpi = 300)
 ```
 
 
