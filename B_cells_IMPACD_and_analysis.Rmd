@@ -4791,6 +4791,139 @@ figs[[3]] = ggplot() +
   
   ggsave(file = paste0("plots/forTalk/aging_T1/", str_remove_all(subset_, "/"), ".png"), fig, width = 8, height = 20, units = "in", dpi = 300)
 ```
+
+## Aging for the FCRL5+ subset
+```{r aging in FCRL5+}
+design_ = dplyr::filter(design, 
+                       timePoint == "T1", 
+                       compartment == "all_Bcells", 
+                       )
+
+subset_ = "FCRL5+"
+data_ = data.frame(sampleName = colnames(pctParent),
+                      # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+                      pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                      weights = as.numeric(weights[subset_,])
+    )
+    
+    
+data_ = dplyr::filter(data_, sampleName %in% design_$sampleName)
+
+
+data_ = merge(data_, design_, by = "sampleName")
+  
+# I initially used a boring glm
+# fit <- gam(ageAtDraw ~ s(pctParent), data = data_[data_$studyGroup == "TC", ], weights = data_$weights[data_$studyGroup == "TC"])
+fit = glm(ageAtDraw ~ pctParent, data = data_[data_$studyGroup == "TC", ], weights = data_$weights[data_$studyGroup == "TC"])
+  
+data_$predictedAge = predict(fit, newdata = data_)
+data_$delta = data_$predictedAge - data_$ageAtDraw
+  
+  
+# Get the line and confidence interval
+emm <- emmeans(fit, ~ pctParent,
+             at = list(pctParent = seq(min(data_$pctParent), max(data_$pctParent), length.out = 50))
+)
+  
+predictions <- as.data.frame(emm)
+  
+predictions <- predictions %>%
+    rename(fit = emmean) %>%
+    mutate(lower.CL = fit - 1.96 * SE,
+           upper.CL = fit + 1.96 * SE)
+  predictions$studyGroup = "TC"
+    
+figs = list()
+# Overview figure 1, look if there is in age effect
+figs[[1]] = ggplot() +
+  geom_point(data = data_, aes(color = studyGroup, x = ageAtDraw, y = pctParent), size = 2) +
+  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Age at Draw", y = "Percent parent", fill = element_blank(), title = paste0("Age dependence of ", subset_) ) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
+  # ylim(0, 100)
+
+figs[[1]]
+  
+  # Overview two, plot predicted age by percent parent
+figs[[2]] = ggplot() +
+  geom_ribbon(data = predictions, aes(y = pctParent, xmin = lower.CL, xmax = upper.CL, fill = studyGroup), alpha = 0.2) +
+  geom_line(data = predictions, aes(y = pctParent, x = fit, color = studyGroup), linewidth = 1, linetype = 4) +
+  geom_point(data = data_, aes(color = studyGroup, y = pctParent, x = ageAtDraw), size = 2) +
+  theme_bw() +
+  labs(y = "Percent parent", x = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
+  
+  
+  figs[[2]]
+
+  # Overview two, plot predicted age by percent parent
+figs[[3]] = ggplot() +
+  geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+  geom_line(data = predictions, aes(x = pctParent, y = fit, color = studyGroup), linewidth = 1, linetype = 4) +
+  geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = ageAtDraw), size = 2) +
+  theme_bw() +
+  labs(x = "Percent parent", y = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
+  
+  
+  figs[[3]]
+  
+  # Overview three, center around predicted age
+  x = dplyr::filter(data_) %>%
+    select(studyGroup, ageAtDraw, predictedAge, pctParent)
+  
+  figs[[4]] =  ggplot() +
+    geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = predictedAge-ageAtDraw), size = 2) +
+    theme_bw() +
+    labs(x = "Percent parent", y = "Δ age (predicted - actual)", fill = element_blank(), title = paste0("Difference between actual and predicted age for  ", subset_) ) + 
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) +
+    geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL-fit, ymax = upper.CL-fit, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = pctParent, y = 0, color = studyGroup), linewidth = 1, linetype = 4)
+    
+    
+  figs[[4]]
+  
+  # Plot 4, histogram of the delta
+  figs[[5]] = ggplot() +
+    geom_histogram(data = data_, aes(x = delta, fill = studyGroup), bins = 30) +
+    theme_bw() +
+    labs(x = "Δ age (predicted - actual)", y = "Count", fill = element_blank(), title = paste0("Histogram of age difference for ", subset_) ) +
+    scale_fill_manual(values = colors$studyGroupShort)
+    
+  figs[[5]]  
+  
+  # Plot 5 density of the delta
+  figs[[6]] = ggplot(data = data_, aes(x = delta, fill = studyGroup)) +
+    geom_density(alpha = 0.5) +
+    theme_bw() +
+    labs(x = "Δ age (predicted - actual)", y = "Density", fill = element_blank(), title = paste0("Density plot of age difference for ", subset_) ) +
+    scale_fill_manual(values = colors$studyGroupShort)
+  
+  figs[[6]]
+  # put all figs from list into a single plot
+  
+      # Plot 5 density of the delta
+  figs[[7]] = ggplot(data = data_, aes(y = delta, x = studyGroup, fill = studyGroup)) +
+      geom_boxplot(aes(x = studyGroup, y = delta, fill = studyGroup), color = "black", alpha = 0.5, outlier.shape = NA) +
+      geom_jitter(aes(x = studyGroup, y = delta, fill = studyGroup), shape = 21, size = 2, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75))  +
+      labs(x = "Group", y = "Delta age", fill = element_blank(), title = paste0("Boxplot difference between predicted and actual age ", subset_) ) +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    theme_bw()
+  
+  figs[[7]]
+  
+  fig = ggarrange(plotlist = figs, ncol = 1)
+  # fig
+  
+  ggsave(file = paste0("plots/forTalk/aging_T1/", str_remove_all(subset_, "/"), ".png"), fig, width = 8, height = 20, units = "in", dpi = 300)
+```
+
+
 ### aging at t2, t3 in antigen specific
 ```{r subset that shows advanced aging}
 
