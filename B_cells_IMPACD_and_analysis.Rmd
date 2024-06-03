@@ -38,11 +38,11 @@ library(ggpubr)
 library(readxl) # open excels
 library(circlize) # color gradients
 
-library(flowWorkspace)
-library(CytoML)
-library(tidyverse)
-library(IMPACD)
-library(UpSetR)
+# library(flowWorkspace)
+# library(CytoML)
+# library(tidyverse)
+# library(IMPACD)
+# library(UpSetR)
 
 library(tidyverse)
 library(betareg)
@@ -4459,6 +4459,70 @@ ggplot(dplyr::filter(data_, weights>0)) +
   scale_x_discrete(labels = timepoint_labels)
 
 ggsave(file = "plots/forTalk/CD11c+_boxplot_global_and_ag.png", width = 10, height = 4, units = "in", dpi = 300)
+
+```
+
+## Custom heatmap
+
+```{r modifier results heatmaps}
+
+top.table = dplyr::filter(modifierResults, timePoint %in% c("T2", "T2"), compartment == "antigen_specific", fdr <= 0.05)
+
+study_group = top.table$study_group[1]
+ref_group =  top.table$control_group[1]
+
+top.table = dplyr::select(top.table, subset) %>%
+  distinct()
+
+# top.table$logFC = log2(top.table$FC)
+
+design_ = dplyr::filter(design, 
+                        timePoint %in% c("T2", "T3"),
+                        compartment == "antigen_specific")
+
+reorder = order(design_$timePoint, design_$studyGroup, design_$ageAtDraw, design_$sex)
+design_ = design_[reorder, ]
+
+
+pctParent_ = pctParent[match(top.table$subset, rownames(pctParent)), 
+                       match(design_$sampleName, colnames(pctParent))]
+
+
+labels = row.names(pctParent_)
+
+tp = t(scale(t(pctParent_)))
+
+ha <- HeatmapAnnotation(df = rev(list(patientType = design_$patientType,
+                                  timePoint = design_$timePoint,
+                                  compartment = design_$compartment,
+                                  sex = design_$sex,
+                                  age = design_$ageAtDraw) ), 
+                        col = list(patientType = colors$studyGroup,
+                                   timePoint = colors$timePoint,
+                                   compartment = colors$compartment,
+                                   sex = colors$sex,
+                                   age = colors$ageAtDraw)
+)
+
+showRowNames = length(labels) < 30
+
+hm = Heatmap(tp, 
+             show_column_names = FALSE, 
+             show_row_names = showRowNames, 
+             cluster_columns = FALSE, 
+             name = "z scaled pct parent", # legend 
+             top_annotation = ha, 
+             col = colors$heatmap, 
+             cluster_rows = TRUE, 
+             column_title = paste0("Significant populations in antigen specific compartment at T2 and T3"), # title
+             show_row_dend = FALSE,
+             na_col = "grey")
+
+plot(hm)
+  
+png(file.path("plots/forTalk/hm_T2_and_T3.png"), height= 6, width = 9, units = "in", res = 300)
+print(hm)
+invisible(dev.off())
 
 ```
 
