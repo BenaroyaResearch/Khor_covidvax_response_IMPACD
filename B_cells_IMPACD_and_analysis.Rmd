@@ -4134,7 +4134,7 @@ ggplot(data_,) +
   # facet_grid(~timePoint) +
   scale_x_discrete(labels = timepoint_labels)
 
-ggsave(file = "plots/ab_titer_by_timepoint.png", width = 6, height = 5, units = "in", dpi = 300)
+ggsave(file = "plots/Bcells/ab_titer_by_timepoint.png", width = 6, height = 5, units = "in", dpi = 300)
 
 
 ```
@@ -4148,11 +4148,34 @@ emm = emmeans(fit, ~ studyGroup * timePoint)
 pairwise_contrasts <- emmeans::contrast(emm, method = "pairwise", by = c("timePoint"))
 print(pairwise_contrasts)
 
-pairwise_contrasts
+statsAbTiter = as.data.frame(pairwise_contrasts)
+
+statsAbTiter$studyGroup = NA
 
 # still nee
 pairwise_contrasts <- emmeans::contrast(emm, method = "pairwise", by = c("studyGroup"))
-print(pairwise_contrasts)
+pairwise_contrasts = as.data.frame(pairwise_contrasts)
+pairwise_contrasts$timePoint = NA
+
+statsAbTiter = rbind(statsAbTiter, pairwise_contrasts)
+
+```
+
+## Model antigen specifc count by AB titer
+```{r model antigen specific count by AB titer}
+fit = glm(log10(RBDperMil) ~ studyGroup*timePoint*abTiter, data = data_)
+
+summary(fit)
+
+ggplot(data_, aes(x = abTiter, y = RBDperMil, color = studyGroup)) + 
+  geom_point() +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Spike Ab", y = "#S-specific B cells\n(/1m B cells)", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) +
+  scale_y_log10(limits = c(5,10000)) 
+
 
 ```
 
