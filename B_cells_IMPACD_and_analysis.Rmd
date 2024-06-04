@@ -4274,13 +4274,78 @@ ggplot() +
   geom_point(data = data_, aes(x = abTiter, y = RBDperMil, color = studyGroup)) +
   # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   theme_bw() +
-  labs(x = "Spike Ab", y = "#S-specific B cells\n(/1m B cells)", fill = element_blank(), title = "Ag specific cell count as function of ab titer") +
+  labs(x = "Spike Ab", y = "#S-specific B cells\n(/1m B cells)", fill = element_blank(), title = "Ag specific cell count as function of ab titer (RBD~abTiter*studyGroup)") +
   scale_fill_manual(values = colors$studyGroupShort) +
   scale_color_manual(values = colors$studyGroupShort) +
   scale_y_log10(limits = c(5,10000)) 
 
 ggsave(file = "plots/Bcells/ab_titer_by_antigen_specific_count_with_group_specific_fit.png", width = 6, height = 5, units = "in", dpi = 300)
 
+
+```
+
+## ignore study group
+```{r average over study group}
+emm = emmeans(fit, ~ abTiter, 
+              at = list(abTiter = seq(min(data_$abTiter), max(data_$abTiter), length.out = 50)))
+      
+predictions <- as.data.frame(emm)
+      
+predictions <- predictions %>%
+        rename(fit = emmean) %>%
+        mutate(lower.CL = fit - 1.96 * SE,
+               upper.CL = fit + 1.96 * SE)
+predictions$fit = 10^predictions$fit
+predictions$lower.CL = 10^predictions$lower.CL
+predictions$upper.CL = 10^predictions$upper.CL
+
+
+ggplot() + 
+  geom_ribbon(data = predictions, aes(x = abTiter, ymin = lower.CL, ymax = upper.CL), fill = "grey", alpha = 0.2) +
+  geom_line(data = predictions, aes(x = abTiter, y = fit), color = "grey", linewidth = 1, linetype = 4) +
+  geom_point(data = data_, aes(x = abTiter, y = RBDperMil, color = studyGroup)) +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Spike Ab", y = "#S-specific B cells\n(/1m B cells)", fill = element_blank(), title = "Ag specific cell count as function of ab titer (RBD~abTiter*studyGroup), averaged over group") +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) +
+  scale_y_log10(limits = c(5,10000)) 
+
+ggsave(file = "plots/Bcells/ab_titer_by_antigen_specific_count_average_by_group.png", width = 6, height = 5, units = "in", dpi = 300)
+
+
+```
+
+
+```{r also model it}
+fit2 = glm(log10(RBDperMil) ~ abTiter, data = data_)
+
+emm = emmeans(fit2, ~ abTiter, 
+              at = list(abTiter = seq(min(data_$abTiter), max(data_$abTiter), length.out = 50)))
+      
+predictions <- as.data.frame(emm)
+      
+predictions <- predictions %>%
+        rename(fit = emmean) %>%
+        mutate(lower.CL = fit - 1.96 * SE,
+               upper.CL = fit + 1.96 * SE)
+predictions$fit = 10^predictions$fit
+predictions$lower.CL = 10^predictions$lower.CL
+predictions$upper.CL = 10^predictions$upper.CL
+
+ggplot() + 
+  geom_ribbon(data = predictions, aes(x = abTiter, ymin = lower.CL, ymax = upper.CL), fill = "grey", alpha = 0.2) +
+  geom_line(data = predictions, aes(x = abTiter, y = fit), color = "grey", linewidth = 1, linetype = 4) +
+  geom_point(data = data_, aes(x = abTiter, y = RBDperMil, color = studyGroup)) +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Spike Ab", y = "#S-specific B cells\n(/1m B cells)", fill = element_blank(), title = "Ag specific cell count as function of ab titer (RBD~abTiter)") +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) +
+  scale_y_log10(limits = c(5,10000)) 
+
+# there are very, very tiny differences, so I am going to use this model for plot
+ggsave(file = "plots/Bcells/ab_titer_by_antigen_specific_count_only_titer.png", width = 6, height = 5, units = "in", dpi = 300)
 
 ```
 
