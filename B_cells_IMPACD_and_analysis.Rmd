@@ -4633,7 +4633,9 @@ for (subset_ in uniqueSubsets){
 upset(fromList(upsetPlotData), order.by = "freq")
 upset(fromList(upsetPlotData))
 
-ggsave("plots/forTalk/upsetPlot_T2_and_T3.png", width = 7, height = 4)
+png(file="plots/forTalk/upsetPlot_T2_and_T3.png", width = 7, height = 4, units = "in", res = 300) #
+upset(fromList(upsetPlotData))
+dev.off()
 
 
 ```
