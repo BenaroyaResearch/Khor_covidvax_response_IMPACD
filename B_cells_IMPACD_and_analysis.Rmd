@@ -42,7 +42,7 @@ library(circlize) # color gradients
 # library(CytoML)
 # library(tidyverse)
 # library(IMPACD)
-# library(UpSetR)
+library(UpSetR)
 
 library(tidyverse)
 library(betareg)
@@ -4466,7 +4466,7 @@ ggsave(file = "plots/forTalk/CD11c+_boxplot_global_and_ag.png", width = 10, heig
 
 ```{r modifier results heatmaps}
 
-top.table = dplyr::filter(modifierResults, timePoint %in% c("T2", "T2"), compartment == "antigen_specific", fdr <= 0.05)
+top.table = dplyr::filter(modifierResults, timePoint %in% c("T2", "T3"), compartment == "antigen_specific", fdr <= 0.05)
 
 study_group = top.table$study_group[1]
 ref_group =  top.table$control_group[1]
@@ -4523,6 +4523,134 @@ plot(hm)
 png(file.path("plots/forTalk/hm_T2_and_T3.png"), height= 6, width = 9, units = "in", res = 300)
 print(hm)
 invisible(dev.off())
+
+```
+
+### Venn diagram that goes with the heatmap
+
+```{r make venn diagram for overlap between T2 and T3}
+top.table = dplyr::filter(modifierResults, timePoint %in% c("T2", "T3"), compartment == "antigen_specific", fdr <= 0.05)
+
+x = unique(dplyr::filter(top.table, timePoint == "T2")$subset)
+y = unique(dplyr::filter(top.table, timePoint == "T3")$subset)
+
+
+vennT2T3 = venn.diagram(
+    x = list(
+      T2 = x,
+      T3 = y
+    ),
+    category.names = c("T2", "T3"),
+    filename = NULL,
+    output = TRUE,
+    main = paste("Dysregulated features at T2 and T3"),
+    fill = colors$compartment,
+    alpha = 0.5,
+    cex = 1.5,
+    cat.cex = 1.5,
+    cat.pos = 0,
+    cat.dist = 0.05,
+    main.cex = 2
+  )
+  
+# Draw the plot directly to the R plotting window
+grid.newpage()
+grid.draw(vennT2T3)
+  
+return(venn.plot)
+
+
+
+```
+
+
+### Turn it into an upset plot
+```{r make an upset plot}
+top.table = dplyr::filter(modifierResults, timePoint %in% c("T2", "T3"), compartment == "antigen_specific", fdr <= 0.05)
+
+uniqueSubsets = unique(top.table$subset)
+
+# upsetPlotData = data.frame(cellSubset = uniqueSubsets, 
+#                            T2_up = 0, T3_up = 0, 
+#                            T2_down = 0, T3_down = 0, 
+#                            T2_T3_up = 0, T2_T3_down = 0,
+#                            T2_T3_updown = 0)
+
+# for (subset_ in uniqueSubsets){
+#   x = dplyr::filter(top.table, subset == subset_, timePoint == "T2")
+#   y = dplyr::filter(top.table, subset == subset_, timePoint == "T3")
+#   
+#   if (nrow(x) > 0 & nrow(y) > 0){
+#     if (x$FC > 1 & y$FC > 1){
+#       upsetPlotData$T2_T3_up[upsetPlotData$cellSubset == subset_] = 1
+#     } else if (x$FC < 0 & y$FC < 0){
+#       upsetPlotData$T2_T3_down[upsetPlotData$cellSubset == subset_] = 1
+#     } else {
+#       upsetPlotData$T2_T3_updown[upsetPlotData$cellSubset == subset_] = 1
+#     }
+#   } else if (nrow(x) > 0){
+#     if (x$FC > 1){
+#       upsetPlotData$T2_up[upsetPlotData$cellSubset == subset_] = 1
+#     } else {
+#       upsetPlotData$T2_down[upsetPlotData$cellSubset == subset_] = 1
+#     }
+#   } else if (nrow(y) > 0){
+#     if (y$FC > 1){
+#       upsetPlotData$T3_up[upsetPlotData$cellSubset == subset_] = 1
+#     } else {
+#       upsetPlotData$T3_down[upsetPlotData$cellSubset == subset_] = 1
+#     }
+#   }
+# }
+
+upsetPlotData = list(T2_up = c(), T3_up = c(), 
+                   T2_down = c(), T3_down = c() )
+
+for (subset_ in uniqueSubsets){
+  # x = dplyr::filter(top.table, subset == subset_, timePoint == "T2")
+  # y = dplyr::filter(top.table, subset == subset_, timePoint == "T3")
+  
+  x = dplyr::filter(stats, subset == subset_, timePoint == "T2", compartment == "antigen_specific")
+  y = dplyr::filter(stats, subset == subset_, timePoint == "T3", compartment == "antigen_specific")
+
+  if (nrow(x) > 0){
+    if (unique(x$FC) > 1){
+      upsetPlotData$T2_up = c(upsetPlotData$T2_up, subset_)
+    } else {
+      upsetPlotData$T2_down = c(upsetPlotData$T2_down, subset_)
+    }
+  }
+  
+  if (nrow(y) > 0){
+    if (unique(y$FC) > 1){
+      upsetPlotData$T3_up = c(upsetPlotData$T3_up, subset_)
+    } else {
+      upsetPlotData$T3_down = c(upsetPlotData$T3_down, subset_)
+    }
+  }
+}
+
+upset(fromList(upsetPlotData), order.by = "freq")
+upset(fromList(upsetPlotData))
+
+
+```
+
+### Now make a correlation plot
+```{r make a correlation plot}
+x = dplyr::filter(stats, subset %in% uniqueSubsets, timePoint %in% c("T2"), compartment == "antigen_specific") %>% select(subset, timePoint, FC, fdr)
+y = dplyr::filter(stats, subset %in% uniqueSubsets, timePoint %in% c("T3"), compartment == "antigen_specific") %>% select(subset, timePoint, FC, fdr)
+
+correlationData = merge(x, y, by = "subset", suffixes = c("_T2", "_T3"))
+correlationData$maxFDR = -log10(pmax(correlationData$fdr_T2, correlationData$fdr_T3))
+
+ggplot(correlationData, aes(x = log2(FC_T2), y = log2(FC_T3), color = maxFDR) ) + 
+  geom_point() + 
+  # geom_smooth(method = "lm") + 
+  theme_bw() + 
+  labs(x = "logFC change at T2", y = "logFC change at T3", color = "-log10(FDR)") +
+
+
 
 ```
 
@@ -4795,8 +4923,8 @@ figs[[3]] = ggplot() +
 ## Aging for the FCRL5+ subset
 ```{r aging in FCRL5+}
 design_ = dplyr::filter(design, 
-                       timePoint == "T1", 
-                       compartment == "all_Bcells", 
+                       timePoint == "T2", 
+                       compartment == "antigen_specific", 
                        )
 
 subset_ = "FCRL5+"
@@ -4920,7 +5048,7 @@ figs[[3]] = ggplot() +
   fig = ggarrange(plotlist = figs, ncol = 1)
   # fig
   
-  ggsave(file = paste0("plots/forTalk/aging_T1/", str_remove_all(subset_, "/"), ".png"), fig, width = 6, height = 20, units = "in", dpi = 300)
+  ggsave(file = paste0("plots/forTalk/", str_remove_all(subset_, "/"), ".png"), fig, width = 6, height = 20, units = "in", dpi = 300)
 ```
 
 
