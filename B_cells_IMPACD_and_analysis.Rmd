@@ -4633,6 +4633,8 @@ for (subset_ in uniqueSubsets){
 upset(fromList(upsetPlotData), order.by = "freq")
 upset(fromList(upsetPlotData))
 
+ggsave("plots/forTalk/upsetPlot_T2_and_T3.png", width = 7, height = 4)
+
 
 ```
 
@@ -4644,11 +4646,23 @@ y = dplyr::filter(stats, subset %in% uniqueSubsets, timePoint %in% c("T3"), comp
 correlationData = merge(x, y, by = "subset", suffixes = c("_T2", "_T3"))
 correlationData$maxFDR = -log10(pmax(correlationData$fdr_T2, correlationData$fdr_T3))
 
+limits = max(abs(log2(correlationData$FC_T2)), abs(log2(correlationData$FC_T3)))
+
 ggplot(correlationData, aes(x = log2(FC_T2), y = log2(FC_T3), color = maxFDR) ) + 
-  geom_point() + 
+  geom_abline(intercept = 0, slope = 0, linetype = "dashed") +
+  # geom_abline(intercept = 0, slope = 1, linetype = "dotted") +
+  # geom_abline(intercept = 0, slope = -1, linetype = "dotted") +
+  # add vertical line
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_point(size = 3) + 
   # geom_smooth(method = "lm") + 
   theme_bw() + 
   labs(x = "logFC change at T2", y = "logFC change at T3", color = "-log10(FDR)") +
+  lims(x = c(-limits, limits), y = c(-limits, limits)) +
+    # use viridis color scale
+  scale_color_viridis_c()
+
+ggsave("plots/forTalk/correlationPlot_T2_and_T3.png", width = 7.5, height = 6)
 
 
 
