@@ -4215,7 +4215,8 @@ ggsave(file = "plots/Bcells/ab_titer_by_timepoint_signif.png", width = 6, height
 
 ## Model antigen specifc count by AB titer
 ```{r model antigen specific count by AB titer}
-fit = glm(log10(RBDperMil) ~ studyGroup*abTiter, data = data_)
+data_ = dplyr::filter(data_, timePoint %in% c("T2", "T3"))
+fit = glm(log10(RBDperMil) ~ studyGroup*abTiter*timePoint*ageAtDraw, data = data_)
 
 summary(fit)
 
@@ -4233,14 +4234,16 @@ ggsave(file = "plots/Bcells/ab_titer_by_antigen_specific_count.png", width = 8, 
 ```
 
 ```{r difference between study groups}
-emm = emmeans(fit, ~ studyGroup | abTiter, at = list(abTiter = 0))
-emm = emtrends(fit, ~ studyGroup, var = "abTiter")
+emm = emmeans(fit, ~ studyGroup*timePoint | abTiter, at = list(abTiter = 0))
+emm = emtrends(fit, ~ studyGroup*timePoint, var = "abTiter")
+
+emm = emtrends(fit, ~ studyGroup*timePoint*abTiter, var = "ageAtDraw")
 
 abTiter_trends = test(emm)
 
 abTiter_trends
 
-pairwise_contrasts <- emmeans::contrast(emm, method = "pairwise")
+pairwise_contrasts <- emmeans::contrast(emm, method = "pairwise", by = "timePoint")
   
 contrast_summary <- as.data.frame(summary(pairwise_contrasts))
 
@@ -4254,7 +4257,7 @@ x = as.data.frame(abTiter_trends)
 
 
 ```{r get stats and predict data}
-emm = emmeans(fit, ~ studyGroup*abTiter, 
+emm = emmeans(fit, ~ studyGroup*timePoint*abTiter, 
               at = list(abTiter = seq(min(data_$abTiter), max(data_$abTiter), length.out = 50)))
       
 predictions <- as.data.frame(emm)
@@ -4274,6 +4277,7 @@ ggplot() +
   geom_point(data = data_, aes(x = abTiter, y = RBDperMil, color = studyGroup)) +
   # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   theme_bw() +
+  facet_grid(~timePoint) +
   labs(x = "Spike Ab", y = "#S-specific B cells\n(/1m B cells)", fill = element_blank(), title = "Ag specific cell count as function of ab titer (RBD~abTiter*studyGroup)") +
   scale_fill_manual(values = colors$studyGroupShort) +
   scale_color_manual(values = colors$studyGroupShort) +
