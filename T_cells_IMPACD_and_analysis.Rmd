@@ -186,7 +186,7 @@ for (iControl in 1:nrow(samples)) {
 
 
 ```{r transform fcs files}
-fcs_transformed_directory = file.path(fcsDir, "transformed_flow_data", "B_cell_panel")
+fcs_transformed_directory = file.path(fcsDir, "transformed_flow_data", "T_cell_panel")
 
 design$transformedFcs = file.path(fcs_transformed_directory, design$fcsName)
 
@@ -205,7 +205,7 @@ for (iRow in 1:nrow(design)) {
   }
   ff = read.FCS(design$fcsFiles[iRow], truncate_max_range = TRUE)
   # ff = read.FCS(design$fcs_file[iRow], truncate_max_range = FALSE)
-  ff_t = flowCore::transform(ff, trans[[design$group[iRow]]][[design$batch[iRow]]])
+  ff_t = flowCore::transform(ff, trans[[design$condition[iRow]]][[design$batch[iRow]]])
   
   write.FCS(ff_t, file = design$transformedFcs[iRow])
 }
