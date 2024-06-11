@@ -218,23 +218,33 @@ for (iRow in 1:nrow(design)) {
 # let's see if we can build the gs objects with flowCore (flowSet() and GatingSet() )
 
 gs = list()
-for (sample in c("pre", "enriched")) {
-  gs[[sample]] = list()
+for (condition_ in unique(design$condition)) {
+  gs[[condition_]] = list()
 }
 
-for (group_ in unique(design$group)) {
+for (condition_ in unique(design$condition)) {
   for (batch_ in unique(design$batch)) {
-    samples_ = dplyr::filter(design, group == group_, batch == batch_)
+    samples_ = dplyr::filter(design, condition == condition_, batch == batch_)
     
-    print(paste0("group: ", group_, " batch: ", batch_, " samples: ", nrow(samples_)))
-    flowSet = read.flowSet(dplyr::filter(design, group == group_,
-                                         batch == batch_)$transformedFcs,
+    print(paste0("group: ", condition_, " batch: ", batch_, " samples: ", nrow(samples_)))
+    flowSet = read.flowSet(samples_$transformedFcs,
                            truncate_max_range = FALSE)
     
-    gs[[group_]][[batch_]] = GatingSet(flowSet)
+    gs[[condition_]][[batch_]] = GatingSet(flowSet)
   }
 }
 ```
+
+```{r try to work through the gating}
+gateList = data.frame(flowJoName = nodelist)
+
+# write to csv so I can open in excel and figure out a pattern
+write.csv(gateList, file = "tables/Tcell_gateList.csv", row.names = FALSE)
+
+
+```
+
+
 
 ```{r gate }
 print(nodelist)
