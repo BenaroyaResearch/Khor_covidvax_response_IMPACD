@@ -242,6 +242,27 @@ gateList = data.frame(flowJoName = nodelist)
 write.csv(gateList, file = "tables/Tcell_gateList.csv", row.names = FALSE)
 
 
+# There appear to be 3 "levels" of nodes. We start with a topLevel path
+# /LYM/BC/Live that all of our populations relate to
+topLevel = c("LYM", "BC", "Live")
+
+# after that comes a set of X nodes that are all applied to that level
+
+# then we go into CD4/CD8 specific gating. For that we append CD3+dump-/NKT/TCRgd+ to the toplevel
+# /LYM/BC/Live/CD3+dump-/NKT/TCRgd+
+CD48 = c("CD3+ dump-", "NKT", "TCRgd+")
+
+# then we have the CD4+ specific gating
+# /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD4+/Treg/ and /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD4+/CXCR3_dim+
+# I wonder if /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD4+/CXCR3_dim+ is a mistake and shouldn't be there - because it is the only gate that appears multiple times
+# and breaks the code from last time
+# and then we also have CD8 specific paths: /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD8+/CD8_RA+ and /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD8+/CD8_RO+
+# I think I will add different levels of depth to the gating list, so that I should just be able to loop through the list
+
+
+
+
+
 ```
 
 
