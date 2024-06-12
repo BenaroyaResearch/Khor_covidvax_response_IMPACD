@@ -489,6 +489,13 @@ counts_amber_long$population = paste0("/", counts_amber_long$population)
 # and also the PB+ gate (which Amber did not write out)
 symdiff(counts_amber_long$population, merged_pop_counts_$population)
 
+# lots still missing - remember, we need to replace NKT and TCRgd+
+counts_amber_long$population = gsub("NKT", "NKT-", counts_amber_long$population)
+counts_amber_long$population = gsub("TCRgd\\+", "TCRgd-", counts_amber_long$population)
+
+symdiff(counts_amber_long$population, merged_pop_counts_$population)
+# Now we are only missing the NKT+ and TCRgd+ gates and the /LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/CXCR3_dim+ gate that I think shouldn't be in the flowJo workspace
+
 merged_pop_counts = left_join(merged_pop_counts_, counts_amber_long, by = c("fcsName", "population"))
 
 # removing amber counts with NA, will remove the PB+ nodes
