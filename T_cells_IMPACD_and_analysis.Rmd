@@ -159,29 +159,6 @@ samples = merge(samples, design, by = "fcsName")
 
 table(samples$condition, samples$batch)
 
-# start building out gates
-gates = list()
-trans = list()
-for (condition_ in unique(design$condition)) {
-  gates[[condition_]] = list()
-  trans[[condition_]] = list()
-}
-
-for (iControl in 1:nrow(samples)) {
-  condition_ = samples$condition[iControl]
-  batch_ = samples$batch[iControl]
-  
-  gates_ = list()
-  for (i in 2:length(nodelist)) {
-    gates_[[i]] = gs_pop_get_gate(gs_flowJo, nodelist[i])[[iControl]]
-  }
-  
-  gates[[condition_]][[batch_]] = gates_
-  
-  trans_ = gh_get_transformations(gs_flowJo[[iControl]])
-  trans[[condition_]][[batch_]] <- transformList(from = names(trans_), trans_)
-}
-
 ```
 
 
@@ -212,7 +189,17 @@ for (iRow in 1:nrow(design)) {
 
 ```
 
-```{setup gating sets}
+
+```{r read in the counts from amber}
+# This time, Amber did not get event counts for all individual files. So instead of making gating sets that contain "all" files, 
+# I can read in her count list first, and then use only samples that she used to build gating sets.
+# This way creating the gating sets will be much faster and I can still make all the comparisons needed
+
+counts_amber = read_csv("tables/T_cell_root_and_all_pars_counts_D4.csv")
+
+```
+
+```{r setup gating sets}
 # After organizing the gates, we need to organize the fcs files into gating sets
 # instead of making folders and using symboling links (cyto_setup needs a folder to read files in)
 # let's see if we can build the gs objects with flowCore (flowSet() and GatingSet() )
@@ -225,6 +212,9 @@ for (condition_ in unique(design$condition)) {
 for (condition_ in unique(design$condition)) {
   for (batch_ in unique(design$batch)) {
     samples_ = dplyr::filter(design, condition == condition_, batch == batch_)
+    # add a second filtering step to only keep files that amber tested on
+    samples_ = dplyr::filter(samples_, fcsName %in% counts_amber$sample)
+    
     
     print(paste0("group: ", condition_, " batch: ", batch_, " samples: ", nrow(samples_)))
     flowSet = read.flowSet(samples_$transformedFcs,
@@ -260,122 +250,54 @@ CD48 = c("CD3+ dump-", "NKT", "TCRgd+")
 # I think I will add different levels of depth to the gating list, so that I should just be able to loop through the list
 
 
+# For gating now, the easiest path is going to be to start at the top of the list, and subsequently add the next level of nodes to the path
+# gateList = dplyr::filter(gateList, flowJoName == "root") # Since we read in the gates in a loop like i=2:len(nodes) and indexed gates[i], we can't remove the root from the list
+
+# str split flowJoName by "/" and take the last element
+gateList$node = sapply(strsplit(gateList$flowJoName, "/"), function(x) x[length(x)])
+gateList$parent = sapply(strsplit(gateList$flowJoName, "/"), function(x) paste0(x[1:(length(x) - 1)], collapse = "/"))
+gateList$parent[gateList$parent == ""] = "root"
+
+gateList = dplyr::filter(gateList, node != "root")
+```
 
 
+```{r generate gate and transformer lists}
+# start building out gates
+gates = list()
+trans = list()
+for (condition_ in unique(design$condition)) {
+  gates[[condition_]] = list()
+  trans[[condition_]] = list()
+}
 
+for (iControl in 1:nrow(samples)) {
+  condition_ = samples$condition[iControl]
+  batch_ = samples$batch[iControl]
+  
+  #Get the gates for this condition and batch
+  gates_ = list()
+  for (i in 1:nrow(gateList)) {
+    gates_[[i]] = gs_pop_get_gate(gs_flowJo, gateList$flowJoName[i])[[iControl]]
+  }
+  gates[[condition_]][[batch_]] = gates_
+  
+  # Get transformations for this condition and batch
+  trans_ = gh_get_transformations(gs_flowJo[[iControl]])
+  trans[[condition_]][[batch_]] <- transformList(from = names(trans_), trans_)
+}
 ```
 
 
 
-```{r gate }
-print(nodelist)
-# barcode appears to be the fourth node, let's check:
-gate_ids = which(nodelist %in% c("Live_Stringent", "LYM", "Barcode"))
-names(gate_ids) = c("Live_Stringent", "LYM", "Barcode")
+```{r gate all the gates amber gave us}
+# this is a bit different than in previous iterations - now, instead of going by "hierarchical" and 
+# "leafs" I am going to just step through sequentially
 
-for (group_ in unique(design$group)) {
+for (condition_ in unique(design$condition)) {
   for (batch_ in unique(design$batch)) {
-    parent_node = "root"
-    
-    for (i in gate_ids[1:length(gate_ids)] ) {
-      gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = parent_node)
-      parent_node = paste(parent_node, gates[[group_]][[batch_]][[i]]@filterId, sep = "/")
-    }
-  }
-}
-
-```
-
-
-```{r gate other parameters}
-# find the (20) level nodes
-level1_nodes = nodelist[c(5,6,15:length(nodelist))]
-level1_nodes
-
-gate_ids = which(nodelist %in% level1_nodes)
-names(gate_ids) = level1_nodes
-gate_ids
-
-# make sure parent node is "/Live_Stringent/LYM/Barcode"
-parent_node
-
-# add the 20 level 1 nodes to the gating set
-for (group_ in unique(design$group)) {
-  for (batch_ in unique(design$batch)) {
-    for (i in gate_ids) {
-      gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = parent_node)
-    }
-  }
-}
-```
-
-
-```{r gate for the remaining nodes}
-# now we need to add CD19+ dump-/B cells/PB to the root path from above
-gate_ids = which(nodelist %in% c("CD19+ dump-", "B cells", "PB"))
-names(gate_ids) = c("CD19+ dump-", "B cells", "PB")
-gate_ids
-
-
-# resolve the PB gate
-for (group_ in unique(design$group)) {
-  for (batch_ in unique(design$batch)) {
-    gates[[group_]][[batch_]][[gate_ids["PB"]]]@filterId = "PB+"
-  }
-}
-
-names(gate_ids)[names(gate_ids) == "PB"] = "PB+"
-
-# the gate we want in the end, is the non-PB cells. I renamed the gate called PB in the workspace to PB+.
-# so we can use the PB+ gate to create a PB- gate. Since Ambers files all reference PB as the non-PB cells, I am
-# going to call what is the PB- gate PB in my gating. This will make it easier for me to compare counts between 
-# her spreadsheets and mine
-# Now what was initially confusing is that the PB gate in the workspace is actually the PB+ gate. But in Ambers data, what I would think of as the PB- gate is called PB. Just something to keep in mind...flowJo seems to not clearly handle the logic part of that gate?
-PBgate = booleanFilter(`!PB+`, filterId = 'PB')
-
-root = parent_node
-# starting point should now be /Live_Stringent/LYM/Barcode/
-root
-
-for (group_ in unique(design$group)) {
-  for (batch_ in unique(design$batch)) {
-    parent_node = root
-    
-    # root path everything but the PB+ gate (since we don't want that as part of the path)
-    for (i in gate_ids[1:(length(gate_ids) - 1)] ) {
-      gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = parent_node)
-      parent_node = paste(parent_node, gates[[group_]][[batch_]][[i]]@filterId, sep = "/")
-    }
-    
-    # add PB+ and PB gates
-    gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[gate_ids["PB+"]]], parent = parent_node)
-    gs_pop_add(gs[[group_]][[batch_]], PBgate, parent = parent_node)
-    
-    parent_node = paste(parent_node, PBgate@filterId, sep = "/")
-    }
-}
-
-parent_node
-
-# now add the remaining few gates:
-
-gate_ids = which(nodelist %in% c("Q1: IgD_BUV615- , CD27_APCR700+", 
-                                 "Q2: IgD_BUV615+ , CD27_APCR700+", 
-                                 "Q3: IgD_BUV615+ , CD27_APCR700-", 
-                                 "Q4: IgD_BUV615- , CD27_APCR700-", 
-                                 "RBD+"))
-gate_ids
-nodelist[gate_ids]
-
-# this time we want to add to "Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/PB"
-# remember PB is actually a PB- logical gate
-parent_node
-
-# add the 20 level 1 nodes to the gating set
-for (group_ in unique(design$group)) {
-  for (batch_ in unique(design$batch)) {
-    for (i in gate_ids) {
-      gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = parent_node)
+    for (i in 1:nrow(gateList) ) {
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[i]], parent = gateList$parent[i])
     }
   }
 }
@@ -385,17 +307,17 @@ for (group_ in unique(design$group)) {
 ```{r summarize event counts}
 pop_counts = c()
 
-for (group_ in unique(design$group)) {
+for (condition_ in unique(design$condition)) {
   for (batch_ in unique(design$batch)) {
-    recompute(gs[[group_]][[batch_]])
+    recompute(gs[[condition_]][[batch_]])
     
     pop_counts = rbind(pop_counts, 
-                       gs_pop_get_count_fast(gs[[group_]][[batch_]], format = "long")
+                       gs_pop_get_count_fast(gs[[condition_]][[batch_]], format = "long")
                        )
   }
 }
 
-save(pop_counts, file = "data/pop_counts_root_and_all_pars_gating.Rdata")
+save(pop_counts, file = "data/Tcell_pop_counts_root_and_all_pars_gating.Rdata")
 ```
 
 ```{r compare the results to Ambers counts}
@@ -403,7 +325,6 @@ save(pop_counts, file = "data/pop_counts_root_and_all_pars_gating.Rdata")
 
 merged_pop_counts_ = dplyr::select(pop_counts, fcsName = name, population = Population, countR = Count)
 
-counts_amber = read_csv("tables/root_and_all_pars_counts_D4.csv")
 counts_amber_long = counts_amber %>% 
   pivot_longer(-sample, names_to = "population", values_to = "count_amber")
 
@@ -437,10 +358,13 @@ ggplot(merged_pop_counts, aes(x = countR, y = countAmber, color = fcsName)) +
   # dont show legend
   theme(legend.position = "none")
 
+# The first pass, I noticed that all gates after NKT are off. So let's go find out what is going on.
 
-ggsave("figures/hierarchical_and_all_pars.pdf", width = 12, height = 12, units = "in")
-ggsave("figures/hierarchical_and_all_pars.png", width = 15, height = 12, units = "in")
+
+ggsave("plots/Tcells/validation/hierarchical_and_all_pars.pdf", width = 15, height = 12, units = "in")
+ggsave("plots/Tcells/validation/hierarchical_and_all_pars.png", width = 15, height = 12, units = "in")
 ```
+
 
 # IMPACD gating
 
