@@ -354,7 +354,63 @@ for (condition_ in unique(design$condition)) {
 }
 ```
 
+```{r handling the not gates TCRgd}
+# gatesBackup = gates
+# gateListBackup = gateList
+# gates = gatesBackup
+# gateList = gateListBackup
 
+# first not gate is NKT - instead of separating these,  could write that in a loop/function
+# but since this is the first time doing this, I will do it manually
+idx = which(gateList$node == "Treg")
+gate_ = gates[[1]][[1]][[idx]]
+gate_
+
+gatesObject = gates[[1]][[1]]
+
+
+filterIdpos = "Treg+" 
+filterIdneg = "Treg-"
+
+
+parent = gateList$parent[idx]
+
+flowJoNamePos = paste(parent, filterIdpos, sep = "/")
+flowJoNameNeg = paste(parent, filterIdneg, sep = "/")
+
+# inside the gateList, replace all instances of the original form to the negative
+gateList$flowJoName = gsub("Treg", "Treg-", gateList$flowJoName)
+gateList$parent = gsub("Treg", "Treg-", gateList$parent)
+
+gateList$flowJoName[idx] = flowJoNamePos
+gateList$node[idx] = filterIdpos
+
+# insert TCRgd- into the gate list and the gate object
+# we have to insert after the TCRgd+ gate to make sure that when we sequentially gate it the TCRgd+ gate is there
+gateList = rbind(gateList[1:idx,], data.frame(flowJoName = flowJoNameNeg, node = filterIdneg, parent = parent), gateList[(idx+1):nrow(gateList),])
+
+# setup the gate that will be inserted
+filterChar = paste0("`!", filterIdpos, "`")
+filterExpression = parse(text = filterChar)[[1]]
+
+# Build the not gate
+exprs <- paste0("!", filterIdpos)
+gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterIdneg)))
+
+# after updating the gate list, we need to update the gates object
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    # update the filter name of the gate object
+    gatesObject = gates[[condition_]][[batch_]]
+    gatesObject[[idx]]@filterId = filterIdpos
+
+    # insert the additional logical gate into the gates object
+    gatesObject = c(gatesObject[1:idx], list(gate_), gatesObject[(idx+1):length(gatesObject)])
+    
+    gates[[condition_]][[batch_]] = gatesObject
+  }
+}
+```
 ### Transform fcs and setup validation gating sets
 
 
@@ -406,7 +462,7 @@ for (iRow in 1:nrow(design)) {
 # This way creating the gating sets will be much faster and I can still make all the comparisons needed
 
 counts_amber = read_csv("tables/T_cell_root_and_all_pars_counts_D4.csv")
-# Remember, later we will need to replace all paths of NKT with NKT- and TCRgd+ with TCRgd- in the counts_amber data frame
+# Remember, later we will need to replace all paths of NKT with NKT- and TCRgd+ with TCRgd-, Treg with Treg- in the counts_amber data frame
 
 ```
 
@@ -492,6 +548,7 @@ symdiff(counts_amber_long$population, merged_pop_counts_$population)
 # lots still missing - remember, we need to replace NKT and TCRgd+
 counts_amber_long$population = gsub("NKT", "NKT-", counts_amber_long$population)
 counts_amber_long$population = gsub("TCRgd\\+", "TCRgd-", counts_amber_long$population)
+counts_amber_long$population = gsub("Treg", "Treg-", counts_amber_long$population)
 
 symdiff(counts_amber_long$population, merged_pop_counts_$population)
 # Now we are only missing the NKT+ and TCRgd+ gates and the /LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/CXCR3_dim+ gate that I think shouldn't be in the flowJo workspace
