@@ -62,6 +62,7 @@ opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=F
 
 # Validate gate names, coordinates and populations
 
+## Load workspace and set up design
 ```{r load flowJo workspace}
 wsfile = file.path(fcsDir, "T cell panel/T cell_hierarchical and ALL parameter gating/2024-05-14 D4/2024-05-14_Tpanel_gating_debarcoded_exp_ICs_all_batches_D4.wsp")
 ws = open_flowjo_xml(wsfile)
@@ -147,6 +148,215 @@ table(design$ALId)
 
 ```
 
+# Setup gates
+
+
+```{r try to work through the gating}
+gateList = data.frame(flowJoName = nodelist)
+
+# write to csv so I can open in excel and figure out a pattern
+write.csv(gateList, file = "tables/Tcell_gateList.csv", row.names = FALSE)
+
+
+# There appear to be 3 "levels" of nodes. We start with a topLevel path
+# /LYM/BC/Live that all of our populations relate to
+topLevel = c("LYM", "BC", "Live")
+
+# after that comes a set of X nodes that are all applied to that level
+
+# then we go into CD4/CD8 specific gating. For that we append CD3+dump-/NKT/TCRgd+ to the toplevel
+# /LYM/BC/Live/CD3+dump-/NKT/TCRgd+
+CD48 = c("CD3+ dump-", "NKT", "TCRgd+")
+
+# then we have the CD4+ specific gating
+# /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD4+/Treg/ and /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD4+/CXCR3_dim+
+# I wonder if /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD4+/CXCR3_dim+ is a mistake and shouldn't be there - because it is the only gate that appears multiple times
+# and breaks the code from last time
+# and then we also have CD8 specific paths: /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD8+/CD8_RA+ and /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD8+/CD8_RO+
+# I think I will add different levels of depth to the gating list, so that I should just be able to loop through the list
+
+
+# For gating now, the easiest path is going to be to start at the top of the list, and subsequently add the next level of nodes to the path
+# gateList = dplyr::filter(gateList, flowJoName == "root") # Since we read in the gates in a loop like i=2:len(nodes) and indexed gates[i], we can't remove the root from the list
+
+# str split flowJoName by "/" and take the last element
+gateList$node = sapply(strsplit(gateList$flowJoName, "/"), function(x) x[length(x)])
+gateList$parent = sapply(strsplit(gateList$flowJoName, "/"), function(x) paste0(x[1:(length(x) - 1)], collapse = "/"))
+gateList$parent[gateList$parent == ""] = "root"
+
+gateList = dplyr::filter(gateList, node != "root")
+```
+
+
+```{r generate gate and transformer lists}
+# start building out gates
+
+# IMPORTANT: the first time I ran the evaluation I had issues with the not gates. I will correctly handle them in the next section. HOWEVER - the big problem is how they are coming out of the workspace, eg. NKT in the gating paths should actually be NKT- and the gate that has filterId NKT is actually NKT+! So I am going to have to fix the gate names in the gating objects, but more importantly, we will have to replace all the NKTs in paths to NKT-. And it gets even worse TCRgd+ in the gating paths is actually TCRgd- and the gate that has filterId TCRgd+ is actually TCRgd+! So I will have to fix that as well. 
+
+gates = list()
+trans = list()
+for (condition_ in unique(design$condition)) {
+  gates[[condition_]] = list()
+  trans[[condition_]] = list()
+}
+
+for (iControl in 1:nrow(samples)) {
+  condition_ = samples$condition[iControl]
+  batch_ = samples$batch[iControl]
+  
+  #Get the gates for this condition and batch
+  gates_ = list()
+  for (i in 1:nrow(gateList)) {
+    gates_[[i]] = gs_pop_get_gate(gs_flowJo, gateList$flowJoName[i])[[iControl]]
+  }
+  gates[[condition_]][[batch_]] = gates_
+  
+  # Get transformations for this condition and batch
+  trans_ = gh_get_transformations(gs_flowJo[[iControl]])
+  trans[[condition_]][[batch_]] <- transformList(from = names(trans_), trans_)
+}
+```
+
+
+```{r explore the NKT gate}
+# The first pass of the validation, I noticed that all gates after NKT are off. So let's go find out what is going on.
+gateList$flowJoName[gateList$node == "NKT"]
+idx = which(gateList$node == "NKT")
+
+gate_ = gates[[1]][[1]][[idx]]
+gate_
+
+# Looking into 2024-04-30_Tpanel-Gating Tree.pdf it seems that NKT and TCRgd+ are both not gates.
+# I don't understand why flowJo is not storing these correctly, but I will add them to the list of nodes
+
+
+```
+
+
+
+```{r handling the not gates NKT}
+# gatesBackup = gates
+# gateListBackup = gateList
+# gates = gatesBackup
+# gateList = gateListBackup
+
+# first not gate is NKT - instead of separating these,  could write that in a loop/function
+# but since this is the first time doing this, I will do it manually
+idx = which(gateList$node == "NKT")
+gate_ = gates[[1]][[1]][[idx]]
+gate_
+
+gatesObject = gates[[1]][[1]]
+
+
+filterIdpos = "NKT+" 
+filterIdneg = "NKT-"
+
+
+parent = gateList$parent[idx]
+
+flowJoNamePos = paste(parent, filterIdpos, sep = "/")
+flowJoNameNeg = paste(parent, filterIdneg, sep = "/")
+
+# inside the gateList, replace all instances of NKT with NKT-
+# Important: we do this first so that we replace all of them for now, and then we 
+# will replace the one NKT that should be NKT+ but got turned into NKT- with flowJoNamePos
+gateList$flowJoName = gsub("NKT", "NKT-", gateList$flowJoName)
+gateList$parent = gsub("NKT", "NKT-", gateList$parent)
+
+gateList$flowJoName[idx] = flowJoNamePos
+gateList$node[idx] = filterIdpos
+
+# insert NKTgate into the gate list and the gate object
+# we have to insert after the NKT gate to make sure that when we sequentially gate it the NKT+ gate is there
+gateList = rbind(gateList[1:idx,], data.frame(flowJoName = flowJoNameNeg, node = filterIdneg, parent = parent), gateList[(idx+1):nrow(gateList),])
+
+# setup the gate that will be inserted
+filterChar = paste0("`!", filterIdpos, "`")
+filterExpression = parse(text = filterChar)[[1]]
+
+# Build the not gate
+exprs <- paste0("!", filterIdpos)
+gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterIdneg)))
+
+# after updating the gate list, we need to update the gates object
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    # update the filter name of the gate object
+    gatesObject = gates[[condition_]][[batch_]]
+    gatesObject[[idx]]@filterId = filterIdpos
+
+    # insert the additional logical gate into the gates object
+    gatesObject = c(gatesObject[1:idx], list(gate_), gatesObject[(idx+1):length(gatesObject)])
+    
+    gates[[condition_]][[batch_]] = gatesObject
+  }
+}
+
+
+```
+
+```{r handling the not gates TCRgd}
+# gatesBackup = gates
+# gateListBackup = gateList
+# gates = gatesBackup
+# gateList = gateListBackup
+
+# first not gate is NKT - instead of separating these,  could write that in a loop/function
+# but since this is the first time doing this, I will do it manually
+idx = which(gateList$node == "TCRgd+")
+gate_ = gates[[1]][[1]][[idx]]
+gate_
+
+gatesObject = gates[[1]][[1]]
+
+
+filterIdpos = "TCRgd+" 
+filterIdneg = "TCRgd-"
+
+
+parent = gateList$parent[idx]
+
+flowJoNamePos = paste(parent, filterIdpos, sep = "/")
+flowJoNameNeg = paste(parent, filterIdneg, sep = "/")
+
+# inside the gateList, replace all instances of TCRgd+ with TCRgd-
+gateList$flowJoName = gsub("TCRgd\\+", "TCRgd-", gateList$flowJoName)
+gateList$parent = gsub("TCRgd\\+", "TCRgd-", gateList$parent)
+
+gateList$flowJoName[idx] = flowJoNamePos
+gateList$node[idx] = filterIdpos
+
+# insert TCRgd- into the gate list and the gate object
+# we have to insert after the TCRgd+ gate to make sure that when we sequentially gate it the TCRgd+ gate is there
+gateList = rbind(gateList[1:idx,], data.frame(flowJoName = flowJoNameNeg, node = filterIdneg, parent = parent), gateList[(idx+1):nrow(gateList),])
+
+# setup the gate that will be inserted
+filterChar = paste0("`!", filterIdpos, "`")
+filterExpression = parse(text = filterChar)[[1]]
+
+# Build the not gate
+exprs <- paste0("!", filterIdpos)
+gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterIdneg)))
+
+# after updating the gate list, we need to update the gates object
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    # update the filter name of the gate object
+    gatesObject = gates[[condition_]][[batch_]]
+    gatesObject[[idx]]@filterId = filterIdpos
+
+    # insert the additional logical gate into the gates object
+    gatesObject = c(gatesObject[1:idx], list(gate_), gatesObject[(idx+1):length(gatesObject)])
+    
+    gates[[condition_]][[batch_]] = gatesObject
+  }
+}
+```
+
+
+### Transform fcs and setup validation gating sets
+
 
 ```{r get gates and transformations}
 # get the controls
@@ -196,6 +406,7 @@ for (iRow in 1:nrow(design)) {
 # This way creating the gating sets will be much faster and I can still make all the comparisons needed
 
 counts_amber = read_csv("tables/T_cell_root_and_all_pars_counts_D4.csv")
+# Remember, later we will need to replace all paths of NKT with NKT- and TCRgd+ with TCRgd- in the counts_amber data frame
 
 ```
 
@@ -225,70 +436,7 @@ for (condition_ in unique(design$condition)) {
 }
 ```
 
-```{r try to work through the gating}
-gateList = data.frame(flowJoName = nodelist)
-
-# write to csv so I can open in excel and figure out a pattern
-write.csv(gateList, file = "tables/Tcell_gateList.csv", row.names = FALSE)
-
-
-# There appear to be 3 "levels" of nodes. We start with a topLevel path
-# /LYM/BC/Live that all of our populations relate to
-topLevel = c("LYM", "BC", "Live")
-
-# after that comes a set of X nodes that are all applied to that level
-
-# then we go into CD4/CD8 specific gating. For that we append CD3+dump-/NKT/TCRgd+ to the toplevel
-# /LYM/BC/Live/CD3+dump-/NKT/TCRgd+
-CD48 = c("CD3+ dump-", "NKT", "TCRgd+")
-
-# then we have the CD4+ specific gating
-# /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD4+/Treg/ and /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD4+/CXCR3_dim+
-# I wonder if /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD4+/CXCR3_dim+ is a mistake and shouldn't be there - because it is the only gate that appears multiple times
-# and breaks the code from last time
-# and then we also have CD8 specific paths: /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD8+/CD8_RA+ and /LYM/BC/Live/CD3+dump-/NKT/TCRgd+/CD8+/CD8_RO+
-# I think I will add different levels of depth to the gating list, so that I should just be able to loop through the list
-
-
-# For gating now, the easiest path is going to be to start at the top of the list, and subsequently add the next level of nodes to the path
-# gateList = dplyr::filter(gateList, flowJoName == "root") # Since we read in the gates in a loop like i=2:len(nodes) and indexed gates[i], we can't remove the root from the list
-
-# str split flowJoName by "/" and take the last element
-gateList$node = sapply(strsplit(gateList$flowJoName, "/"), function(x) x[length(x)])
-gateList$parent = sapply(strsplit(gateList$flowJoName, "/"), function(x) paste0(x[1:(length(x) - 1)], collapse = "/"))
-gateList$parent[gateList$parent == ""] = "root"
-
-gateList = dplyr::filter(gateList, node != "root")
-```
-
-
-```{r generate gate and transformer lists}
-# start building out gates
-gates = list()
-trans = list()
-for (condition_ in unique(design$condition)) {
-  gates[[condition_]] = list()
-  trans[[condition_]] = list()
-}
-
-for (iControl in 1:nrow(samples)) {
-  condition_ = samples$condition[iControl]
-  batch_ = samples$batch[iControl]
-  
-  #Get the gates for this condition and batch
-  gates_ = list()
-  for (i in 1:nrow(gateList)) {
-    gates_[[i]] = gs_pop_get_gate(gs_flowJo, gateList$flowJoName[i])[[iControl]]
-  }
-  gates[[condition_]][[batch_]] = gates_
-  
-  # Get transformations for this condition and batch
-  trans_ = gh_get_transformations(gs_flowJo[[iControl]])
-  trans[[condition_]][[batch_]] <- transformList(from = names(trans_), trans_)
-}
-```
-
-
+### Do gating
 
 ```{r gate all the gates amber gave us}
 # this is a bit different than in previous iterations - now, instead of going by "hierarchical" and 
@@ -320,6 +468,8 @@ for (condition_ in unique(design$condition)) {
 save(pop_counts, file = "data/Tcell_pop_counts_root_and_all_pars_gating.Rdata")
 ```
 
+
+## Exploration
 ```{r compare the results to Ambers counts}
 
 
@@ -364,7 +514,6 @@ ggplot(merged_pop_counts, aes(x = countR, y = countAmber, color = fcsName)) +
 ggsave("plots/Tcells/validation/hierarchical_and_all_pars.pdf", width = 15, height = 12, units = "in")
 ggsave("plots/Tcells/validation/hierarchical_and_all_pars.png", width = 15, height = 12, units = "in")
 ```
-
 
 # IMPACD gating
 
