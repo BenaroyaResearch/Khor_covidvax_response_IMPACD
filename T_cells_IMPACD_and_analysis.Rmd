@@ -610,7 +610,7 @@ for (condition_ in unique(design$condition)) {
 }
 ```
 
-## AIM+:LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/AIM+
+## AIM+: LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/AIM+
 ```{r gate the root path}
 # LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/AIM+
 gateList$flowJoName[1:14]
@@ -740,15 +740,16 @@ rootPathGates = dplyr::filter(gateList, node %in% c("CD4_RO+", "CD4_AIM+") )
 
 # add the AIM+ node, and also update the parent since we are leaving out the Treg gate
 
-for (condition_ in unique(design$condition)) {
-  for (batch_ in unique(design$batch)) {
-    for (i in 1:nrow(rootPathGates) ) {
-      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
-    }
-  }
-}
+# for (condition_ in unique(design$condition)) {
+#   for (batch_ in unique(design$batch)) {
+#     for (i in 1:nrow(rootPathGates) ) {
+#       gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
+#     }
+#   }
+# }
 
 root_path = rootPathGates$flowJoName[nrow(rootPathGates)]
+print(root_path)
 ```
 
 ```{r run IMPACD for level 1}
@@ -814,15 +815,16 @@ save(counts, file = "data/counts_Tcells_root2.Rdata")
 rootPathGates = dplyr::filter(gateList, node %in% c("CD4_AIM++") )
 rootPathGates$parent[1] = dplyr::filter(gateList, node == "Treg-")$flowJoName[1]
 
-for (condition_ in unique(design$condition)) {
-  for (batch_ in unique(design$batch)) {
-    for (i in 1:nrow(rootPathGates) ) {
-      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
-    }
-  }
-}
+# for (condition_ in unique(design$condition)) {
+#   for (batch_ in unique(design$batch)) {
+#     for (i in 1:nrow(rootPathGates) ) {
+#       gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
+#     }
+#   }
+# }
 
 root_path = paste(rootPathGates$parent[1], rootPathGates$node[1], sep = "/")
+print(root_path)
 ```
 
 ```{r run IMPACD for level 1}
@@ -884,15 +886,16 @@ save(counts, file = "data/counts_Tcells_root3.Rdata")
 # RO+ already been added, so just the CD4_AIM++
 rootPathGates = dplyr::filter(gateList, node %in% c("CD4_AIM++") )
 
-for (condition_ in unique(design$condition)) {
-  for (batch_ in unique(design$batch)) {
-    for (i in 1:nrow(rootPathGates) ) {
-      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
-    }
-  }
-}
+# for (condition_ in unique(design$condition)) {
+#   for (batch_ in unique(design$batch)) {
+#     for (i in 1:nrow(rootPathGates) ) {
+#       gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
+#     }
+#   }
+# }
 
 root_path = rootPathGates$flowJoName[nrow(rootPathGates)]
+print(root_path)
 ```
 
 ```{r run IMPACD for level 1}
