@@ -415,7 +415,7 @@ for (condition_ in unique(design$condition)) {
 ```{r reset index of gate list}
 # make the rownames clean numeric again
 rownames(gateList) = NULL
-
+gateList$idx = 1:nrow(gateList)
 ```
 
 
@@ -610,15 +610,14 @@ for (condition_ in unique(design$condition)) {
 }
 ```
 
-## IMPACD on root path: LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/AIM+
+## AIM+:LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/AIM+
 ```{r gate the root path}
 # LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/AIM+
-gateList$flowJoName[1:10]
-gateList$idx = 1:nrow(gateList)
+gateList$flowJoName[1:14]
 
-rootPathGates = gateList[1:10,]
+
+rootPathGates = gateList[c(1:11,13,14),]
 ## add the CD4+ node
-rootPathGates = rbind(rootPathGates, dplyr::filter(gateList, node == "CD4+"))
 
 
 # add the AIM+ node, and also update the parent since we are leaving out the Treg gate
@@ -634,6 +633,7 @@ for (condition_ in unique(design$condition)) {
     }
   }
 }
+
 
 root_path = rootPathGates$flowJoName[nrow(rootPathGates)]
 ```
@@ -690,29 +690,29 @@ for (condition_ in unique(design$condition)) {
 
 ```{r run full IMPACD on first root path}
 population_counts = list()
-for (group_ in unique(design$group)) {
-  population_counts[[group_]] = list()
+for (condition_ in unique(design$condition)) {
+  population_counts[[condition_]] = list()
   
   for (batch_ in unique(design$batch)) {
-    message(paste0("Stage 2 gating for batch ", batch_, " in group ", group_))
-    level2_paths = level2Gating(gs[[group_]][[batch_]], 
-                                level1_nodes, gatemetadata, level1_gates[[group_]][[batch_]], 
+    message(paste0("Stage 2 gating for batch ", batch_, " in group ", condition_))
+    level2_paths = level2Gating(gs[[condition_]][[batch_]], 
+                                level1_nodes, gatemetadata, level1_gates[[condition_]][[batch_]], 
                                 root_path,
                                 max_depth = 3,
                                 level1_nodes = level1_nodes,
                                 cellcountCutoff = 0) 
     
-    pop_counts_ = gs_pop_get_count_fast(gs[[group_]][[batch_]], format = "long")
-    population_counts[[group_]][[batch_]] = pop_counts_
+    pop_counts_ = gs_pop_get_count_fast(gs[[condition_]][[batch_]], format = "long")
+    population_counts[[condition_]][[batch_]] = pop_counts_
   }
 }
 ```
 
 ```{r summarize counts and save}
 counts = c()
-for (group_ in unique(design$group)) {
-  counts_ = bind_rows(population_counts[[group_]])
-  counts_$group = group_
+for (condition_ in unique(design$condition)) {
+  counts_ = bind_rows(population_counts[[condition_]])
+  counts_$condition = condition_
   counts = rbind(counts, counts_)
 }
 counts$PercentParent = counts$Count/counts$ParentCount*100
@@ -723,63 +723,231 @@ counts$rootPath = root_path
 # save to file
 dir.create("data", showWarnings = F, recursive = T)
 # write counts to an Rdata file
-save(counts, file = "data/counts_Bcells.Rdata")
+save(counts, file = "data/counts_Tcells.Rdata")
 
 ```
 
-## IMPACD on root path: live stringent/LYM/Barcode/CD19+dump-/B cells/non-PBs/RBD+
-```{r add node for antigen specific cells}
-parent_node = root_path
+## CD45RO+/AIM+: LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/CD45RO+/AIM+
+```{r gate the root path}
+# LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/AIM+
 
-print(nodelist)
-# barcode appears to be the fourth node, let's check:
-gate_ids = which(nodelist %in% c("RBD+"))
-names(gate_ids) = c("RBD+")
+## add the CD4+ node
+# root_path = "LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+"
 
-for (group_ in unique(design$group)) {
+
+rootPathGates = dplyr::filter(gateList, node %in% c("CD4_RO+", "CD4_AIM+") )
+
+
+# add the AIM+ node, and also update the parent since we are leaving out the Treg gate
+
+for (condition_ in unique(design$condition)) {
   for (batch_ in unique(design$batch)) {
-    # add RBD+ gate
-    gs_pop_add(gs[[group_]][[batch_]], gates[[group_]][[batch_]][[gate_ids["RBD+"]]], parent = parent_node)
-    
+    for (i in 1:nrow(rootPathGates) ) {
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
+    }
   }
 }
 
-# make the new root path
-root_path = paste(parent_node, gates[[group_]][[batch_]][[gate_ids["RBD+"]]]@filterId, sep = "/")
+root_path = rootPathGates$flowJoName[nrow(rootPathGates)]
 ```
 
-```{r run IMPACD level 1 on second roothpath}
+```{r run IMPACD for level 1}
 # do the stage 1 gating
-for (group_ in unique(design$group)) {
+for (condition_ in unique(design$condition)) {
   for (batch_ in unique(design$batch)) {
-    message(paste0("Stage 1 gating for batch ", batch_, " in group ", group_))
-    level1_paths = level1Gating(gs[[group_]][[batch_]], 
+    message(paste0("Stage 1 gating for batch ", batch_, " in group ", condition_))
+    level1_paths = level1Gating(gs[[condition_]][[batch_]], 
                                 level1_nodes, 
-                                gatemetadata, level1_gates[[group_]][[batch_]], 
+                                gatemetadata, level1_gates[[condition_]][[batch_]], 
                                 root_path) 
   }
 }
 ```
 
-```{r run full IMPACD on second root path}
+```{r run full IMPACD on first root path}
 population_counts = list()
-for (group_ in unique(design$group)) {
-  population_counts[[group_]] = list()
+for (condition_ in unique(design$condition)) {
+  population_counts[[condition_]] = list()
   
   for (batch_ in unique(design$batch)) {
-    message(paste0("Stage 2 gating for batch ", batch_, " in group ", group_))
-    level2_paths = level2Gating(gs[[group_]][[batch_]], 
-                                level1_nodes, gatemetadata, level1_gates[[group_]][[batch_]], 
+    message(paste0("Stage 2 gating for batch ", batch_, " in group ", condition_))
+    level2_paths = level2Gating(gs[[condition_]][[batch_]], 
+                                level1_nodes, gatemetadata, level1_gates[[condition_]][[batch_]], 
                                 root_path,
                                 max_depth = 3,
                                 level1_nodes = level1_nodes,
                                 cellcountCutoff = 0) 
     
-    pop_counts_ = gs_pop_get_count_fast(gs[[group_]][[batch_]], format = "long")
-    population_counts[[group_]][[batch_]] = pop_counts_
+    pop_counts_ = gs_pop_get_count_fast(gs[[condition_]][[batch_]], format = "long")
+    population_counts[[condition_]][[batch_]] = pop_counts_
   }
 }
 ```
+
+```{r summarize counts and save}
+counts = c()
+for (condition_ in unique(design$condition)) {
+  counts_ = bind_rows(population_counts[[condition_]])
+  counts_$condition = condition_
+  counts = rbind(counts, counts_)
+}
+counts$PercentParent = counts$Count/counts$ParentCount*100
+counts$PercentParent[is.na(counts$PercentParent)] = NA
+
+counts$rootPath = root_path
+
+# save to file
+dir.create("data", showWarnings = F, recursive = T)
+# write counts to an Rdata file
+save(counts, file = "data/counts_Tcells_root2.Rdata")
+
+```
+
+## AIM++: LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/AIM++
+```{r gate the root path}
+# LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/AIM+
+
+## add the CD4+ node
+# root_path = "LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+"
+
+
+rootPathGates = dplyr::filter(gateList, node %in% c("CD4_AIM++") )
+rootPathGates$parent[1] = dplyr::filter(gateList, node == "Treg-")$flowJoName[1]
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(rootPathGates) ) {
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
+    }
+  }
+}
+
+root_path = paste(rootPathGates$parent[1], rootPathGates$node[1], sep = "/")
+```
+
+```{r run IMPACD for level 1}
+# do the stage 1 gating
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    message(paste0("Stage 1 gating for batch ", batch_, " in group ", condition_))
+    level1_paths = level1Gating(gs[[condition_]][[batch_]], 
+                                level1_nodes, 
+                                gatemetadata, level1_gates[[condition_]][[batch_]], 
+                                root_path) 
+  }
+}
+```
+
+```{r run full IMPACD on first root path}
+population_counts = list()
+for (condition_ in unique(design$condition)) {
+  population_counts[[condition_]] = list()
+  
+  for (batch_ in unique(design$batch)) {
+    message(paste0("Stage 2 gating for batch ", batch_, " in group ", condition_))
+    level2_paths = level2Gating(gs[[condition_]][[batch_]], 
+                                level1_nodes, gatemetadata, level1_gates[[condition_]][[batch_]], 
+                                root_path,
+                                max_depth = 3,
+                                level1_nodes = level1_nodes,
+                                cellcountCutoff = 0) 
+    
+    pop_counts_ = gs_pop_get_count_fast(gs[[condition_]][[batch_]], format = "long")
+    population_counts[[condition_]][[batch_]] = pop_counts_
+  }
+}
+```
+
+```{r summarize counts and save}
+counts = c()
+for (condition_ in unique(design$condition)) {
+  counts_ = bind_rows(population_counts[[condition_]])
+  counts_$condition = condition_
+  counts = rbind(counts, counts_)
+}
+counts$PercentParent = counts$Count/counts$ParentCount*100
+counts$PercentParent[is.na(counts$PercentParent)] = NA
+
+counts$rootPath = root_path
+
+# save to file
+dir.create("data", showWarnings = F, recursive = T)
+# write counts to an Rdata file
+save(counts, file = "data/counts_Tcells_root3.Rdata")
+
+```
+
+## CD45RO+/AIM++: LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/CD45RO+/AIM++
+```{r gate the root path}
+
+
+# RO+ already been added, so just the CD4_AIM++
+rootPathGates = dplyr::filter(gateList, node %in% c("CD4_AIM++") )
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(rootPathGates) ) {
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
+    }
+  }
+}
+
+root_path = rootPathGates$flowJoName[nrow(rootPathGates)]
+```
+
+```{r run IMPACD for level 1}
+# do the stage 1 gating
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    message(paste0("Stage 1 gating for batch ", batch_, " in group ", condition_))
+    level1_paths = level1Gating(gs[[condition_]][[batch_]], 
+                                level1_nodes, 
+                                gatemetadata, level1_gates[[condition_]][[batch_]], 
+                                root_path) 
+  }
+}
+```
+
+```{r run full IMPACD on first root path}
+population_counts = list()
+for (condition_ in unique(design$condition)) {
+  population_counts[[condition_]] = list()
+  
+  for (batch_ in unique(design$batch)) {
+    message(paste0("Stage 2 gating for batch ", batch_, " in group ", condition_))
+    level2_paths = level2Gating(gs[[condition_]][[batch_]], 
+                                level1_nodes, gatemetadata, level1_gates[[condition_]][[batch_]], 
+                                root_path,
+                                max_depth = 3,
+                                level1_nodes = level1_nodes,
+                                cellcountCutoff = 0) 
+    
+    pop_counts_ = gs_pop_get_count_fast(gs[[condition_]][[batch_]], format = "long")
+    population_counts[[condition_]][[batch_]] = pop_counts_
+  }
+}
+```
+
+```{r summarize counts and save}
+counts = c()
+for (condition_ in unique(design$condition)) {
+  counts_ = bind_rows(population_counts[[condition_]])
+  counts_$condition = condition_
+  counts = rbind(counts, counts_)
+}
+counts$PercentParent = counts$Count/counts$ParentCount*100
+counts$PercentParent[is.na(counts$PercentParent)] = NA
+
+counts$rootPath = root_path
+
+# save to file
+dir.create("data", showWarnings = F, recursive = T)
+# write counts to an Rdata file
+save(counts, file = "data/counts_Tcells_root4.Rdata")
+
+```
+
+## Combine counts
 
 ```{r summarize counts for new root path, save}
 counts = c()
