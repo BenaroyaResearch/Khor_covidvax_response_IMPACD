@@ -1114,13 +1114,24 @@ nodes_ = dplyr::filter(nodes, depth == 0)
 counts_AIM = dplyr::filter(counts, Population %in% nodes_$node)
 counts_AIM = dplyr::select(counts_AIM, -condition)
 counts_AIM = merge(counts_AIM, design, by.x = "name", by.y = "fcsName")
+
+counts_AIM = merge(counts_AIM, 
+                   dplyr::select(nodes_, node, subset), 
+                                 by.x = "Population", by.y = "node")
+
 ```
 
 
 ```{r make box plots}
 
-
-
+ggplot(data = counts_AIM, 
+       aes(x = timePoint, y = PercentParent, fill = studyGroup)) +
+  geom_boxplot() +
+  theme_bw() +
+  scale_fill_manual(values = colors$studyGroup) +
+  facet_wrap(condition~subset, scales = "free") +
+  labs(title = "AIM+ boxplot", x = "Time point", y = "Percent parent") +
+  theme(legend.position = "none")
 
 
 
