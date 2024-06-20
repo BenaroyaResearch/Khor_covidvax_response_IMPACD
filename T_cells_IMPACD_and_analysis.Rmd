@@ -979,7 +979,7 @@ any(str_detect(populations, "LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Tr
 # looks like we are missing the first root path - did it not get saved??
 # gonna run it again
 # after rerunning, I got all the rootpaths, gonna save the counts
-save(counts, file = "data/counts_Tcells.Rdata")
+# save(counts, file = "data/counts_Tcells.Rdata")
 
 ``` 
 
