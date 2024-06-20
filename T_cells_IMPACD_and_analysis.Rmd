@@ -610,7 +610,7 @@ for (condition_ in unique(design$condition)) {
 }
 ```
 
-## AIM+: LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/AIM+
+## AIM+: LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/AIM+
 ```{r gate the root path}
 # LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/AIM+
 gateList$flowJoName[1:14]
@@ -723,11 +723,11 @@ counts$rootPath = root_path
 # save to file
 dir.create("data", showWarnings = F, recursive = T)
 # write counts to an Rdata file
-save(counts, file = "data/counts_Tcells.Rdata")
+save(counts, file = "data/counts_Tcells_root1.Rdata")
 
 ```
 
-## CD45RO+/AIM+: LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/CD45RO+/AIM+
+## CD45RO+/AIM+: LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD45RO+/AIM+
 ```{r gate the root path}
 # LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/AIM+
 
@@ -804,7 +804,7 @@ save(counts, file = "data/counts_Tcells_root2.Rdata")
 
 ```
 
-## AIM++: LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/AIM++
+## AIM++: LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/AIM++
 ```{r gate the root path}
 # LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/AIM+
 
@@ -879,7 +879,7 @@ save(counts, file = "data/counts_Tcells_root3.Rdata")
 
 ```
 
-## CD45RO+/AIM++: LYM/BC/Live/CD3+dump-/NKT/TCRgd/CD4+/Treg-/CD45RO+/AIM++
+## CD45RO+/AIM++: LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD45RO+/AIM++
 ```{r gate the root path}
 
 
@@ -952,109 +952,106 @@ save(counts, file = "data/counts_Tcells_root4.Rdata")
 
 ## Combine counts
 
-```{r summarize counts for new root path, save}
-counts = c()
-for (group_ in unique(design$group)) {
-  counts_ = bind_rows(population_counts[[group_]])
-  counts_$group = group_
-  counts = rbind(counts, counts_)
+
+```{r load counts and combine them}
+# I was able to run the three last root paths in once go, so all I need to combin are counts_Tcells and counts_Tcells_root4
+
+countsBackup = counts
+
+# load("data/counts_Tcells.Rdata")
+load("data/counts_Tcells_root4.Rdata")
+
+counts = rbind(counts, countsBackup)
+counts = distinct(counts)
+
+populations = unique(counts$Population)
+
+# check that we have all root paths
+any(str_detect(populations, "LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/CD4_AIM\\+\\+"))
+any(str_detect(populations, "LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/CD4_AIM\\+/"))
+any(str_detect(populations, "LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+\\+"))
+any(str_detect(populations, "LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+/"))
+
+# looks like we are missing the first root path - did it not get saved??
+# gonna run it again
+# after rerunning, I got all the rootpaths, gonna save the counts
+save(counts, file = "data/counts_Tcells.Rdata")
+
+``` 
+
+```{r extract populations}
+
+
+roots = c("/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/CD4_AIM\\+\\+/", 
+          "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/CD4_AIM\\+/", 
+          "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+\\+/", 
+          "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+/")
+
+rootToRemove = "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/"
+
+# extract the populations
+nodes = data.frame(node = unique(counts$Population))
+
+nodes$root = NA
+nodes$rootShort = NA
+nodes$subset = NA
+nodes$depth = NA
+nodes$leafNode = NA
+nodes$modifier1 = NA
+nodes$modifier2 = NA
+
+
+for (iNode in 1:nrow(nodes)) {
+  if (any(str_detect(nodes$node[iNode], roots)) ) {
+    
+    root_ = roots[str_detect(nodes$node[iNode], roots)]
+    
+    
+    # remove "\\" from nodes$root
+    nodes$root[iNode] = str_replace_all(root_, "\\\\", "")
+    nodes$rootShort[iNode] = str_remove(nodes$root[iNode], rootToRemove)
+    
+    nodes$subset[iNode] = str_replace(nodes$node[iNode], root_, "")
+    # remove leading "/" 
+    # nodes$subset[iNode] = str_replace(nodes$subset[iNode], "^/", "")
+    nodes$depth[iNode] = str_count(nodes$subset[iNode], "/") + 1
+    
+    if (nodes$depth[iNode] == 3) {
+      nodes$leafNode[iNode] = str_split(nodes$subset[iNode], "/", simplify = T)[nodes$depth[iNode]]
+      nodes$modifier1[iNode] = str_split(nodes$subset[iNode], "/", simplify = T)[nodes$depth[iNode] - 2]
+      nodes$modifier2[iNode] = str_split(nodes$subset[iNode], "/", simplify = T)[nodes$depth[iNode] - 1]
+    } else if (nodes$depth[iNode] == 2) {
+            nodes$leafNode[iNode] = str_split(nodes$subset[iNode], "/", simplify = T)[nodes$depth[iNode]]
+      nodes$modifier1[iNode] = str_split(nodes$subset[iNode], "/", simplify = T)[nodes$depth[iNode] - 1]
+    } else {
+      nodes$leafNode[iNode] = nodes$subset[iNode]
+      nodes$modifier1[iNode] = NA
+      nodes$modifier2[iNode] = NA
+    }
+  }
+  
 }
-counts$PercentParent = counts$Count/counts$ParentCount*100
-counts$PercentParent[is.na(counts$PercentParent)] = NA
 
-counts$compartment = "all_Bcells"
-counts$compartment[str_detect(counts$Population, "RBD\\+")] = "antigen_specific"
 
-# unique(counts$rootPath)
 
-dir.create("data", showWarnings = F, recursive = T)
-# write coutns to an Rdata file
-save(counts, file = "data/counts_Bcells.Rdata")
-
-```
-
-```{r summarize counts more and generate data structures for analysis}
-load("data/counts_Bcells.Rdata")
-
-counts = list("antigen_specific" = dplyr::filter(counts, compartment == "antigen_specific"),
-              "all_Bcells" = dplyr::filter(counts, compartment == "all_Bcells"))
-topLevelCounts = c()
-
-for (compartment_ in names(counts)) {
-  counts[[compartment_]] = processGatingPaths(counts[[compartment_]], max_depth = 3)
-  counts[[compartment_]]$name = str_remove(counts[[compartment_]]$name, ".fcs")
-  # 
-  topLevelCounts = rbind(topLevelCounts, dplyr::filter(counts[[compartment_]], depth < 1))
-  counts[[compartment_]] = dplyr::filter(counts[[compartment_]], depth > 0, !str_detect(name, "IC"))
-  counts[[compartment_]]$name = paste0(counts[[compartment_]]$name, "_", compartment_)
+for (root_ in roots) {
+   # remove trailing "/" from root_
+  root_ = str_replace(root_, "/$", "")
+  
+  # remove "\\" from root_
+  root_ = str_replace_all(root_, "\\\\", "\\")
+  
+  # find the idx that exactly matches the root
+  idx = which(nodes$node == root_)
+  
+  nodes$depth[idx] = 0
+  nodes$subset[idx] = str_remove(nodes$node[idx], rootToRemove)
 }
 
-
-# construct count like matrix for percent parents
-x = spread(dplyr::select(counts[["all_Bcells"]], name, PercentParent, subset = path), key = name, value = PercentParent)
-x$subset = sapply(x$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
-
-y = spread(dplyr::select(counts[["antigen_specific"]], name, PercentParent, subset = path), key = name, value = PercentParent)
-y$subset = sapply(y$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/RBD\\+/")) 
-
-pctParent = merge(x, y, by = "subset", all = T)
-
-# repeat for parent counts (this is going to be the weights in the modeling)
-x = spread(dplyr::select(counts[["all_Bcells"]], name, ParentCount, subset = path), key = name, value = ParentCount)
-x$subset = sapply(x$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
-
-y = spread(dplyr::select(counts[["antigen_specific"]], name, ParentCount, subset = path), key = name, value = ParentCount)
-y$subset = sapply(y$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/RBD\\+/"))
-
-parentCounts = merge(x, y, by = "subset", all = T)
-
-# and now also for the counts (just to have them at hand if needed)
-x = spread(dplyr::select(counts[["all_Bcells"]], name, Count, subset = path), key = name, value = Count)
-x$subset = sapply(x$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/"))
-
-y = spread(dplyr::select(counts[["antigen_specific"]], name, Count, subset = path), key = name, value = Count)
-y$subset = sapply(y$subset, function(x) str_remove(x, "/Live_Stringent/LYM/Barcode/CD19\\+ dump\\-/B cells/PB/RBD\\+/"))
-
-counts = merge(x, y, by = "subset", all = T)
-
-# write all three to an Rdata file
-
-save(counts, parentCounts, pctParent, file = "data/countObjects.Rdata")
-
 ```
 
-```{r set up a subset "reference" and a new design matrix}
+# Validate annotations
 
-designOriginal = design
-
-x = design
-x$compartment = "all_Bcells"
-x$sampleNameOriginal = x$sampleName
-x$sampleName = paste0(x$sampleName, "_", x$compartment)
-
-y = design
-y$compartment = "antigen_specific"
-y$sampleNameOriginal = y$sampleName
-y$sampleName = paste0(y$sampleName, "_", y$compartment)
-
-design = rbind(x, y)
-
-
-
-```
-
-```{r reduce the design matrix}
-design = dplyr::filter(design, !is.na(ALId))
-
-# keep only the samples that are all Bcell compartment in the pre enriched cells, or enriched in the antigen specific cells
-design = dplyr::filter(design, (group == "pre" & compartment == "all_Bcells") | 
-                               (group == "enriched" & compartment == "antigen_specific"))
-# this should still be all the ALid samples (186)
-nrow(design)/2
-
-```
-
-# Analysis
 ```{r add time point information to design}
 # read csv for time points
 timePoints = read.csv("tables/timePoints.csv", stringsAsFactors = F)
@@ -1077,8 +1074,6 @@ design = dplyr::filter(design, timePoint != "T4") # I don't remember where this 
 
 ```
 
-
-
 ```{r setup colors}
 colors = c()
 
@@ -1092,8 +1087,8 @@ names(colors$studyGroup) = c("Control", "Down Syndrome")
 colors$studyGroupShort = c("black", "#E6847D")
 names(colors$studyGroupShort) = c("TC", "DS")
 
-colors$compartment = c("#60B1F5", "#EFD2B9")
-names(colors$compartment) = unique(design$compartment)
+colors$condition = c("#60B1F5", "#F5A01D", "#89F572", "#A0488B")
+names(colors$condition) = unique(design$condition)
 
 colors$timePoint = c("#CCEDE7", "#8AA19D", "#6D7F7B")
 names(colors$timePoint) = sort(unique(design$timePoint))
@@ -1107,80 +1102,40 @@ colors$ageAtDraw = colorRamp2(c(min(design$ageAtDraw), max(design$ageAtDraw)), c
 
 ```
 
-## Count antigen specific cells per 1 million B cells
 
-```{r count the RBD cells}
 
-RBD = data.frame(ALId = unique(design$ALId))
 
-for (ALId_ in RBD$ALId) {
-  
-  pre_name = design$sampleNameOriginal[design$ALId == ALId_ & design$compartment == "all_Bcells"]
-  enriched_name = design$sampleNameOriginal[design$ALId == ALId_ & design$compartment == "antigen_specific"]
-  
-  RBD_count = dplyr::filter(topLevelCounts, 
-                            name == enriched_name, 
-                            Population == "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/PB/RBD+")$Count
-  PreBcells = dplyr::filter(topLevelCounts, 
-                            name == pre_name, 
-                            Population == "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells")$Count
-  
-  RBD$RBD_count[RBD$ALId == ALId_] = RBD_count
-  RBD$PreBcells[RBD$ALId == ALId_] = PreBcells
-  
-  RBD$RBDperMil = (RBD$RBD_count * 1e6) / (RBD$PreBcells * 50) 
-}
 
-hist(RBD$RBDperMil)
+# Explore AIM+ and AIM++
 
-```
+```{r extract the counts}
 
-```{r merge the results with the design matrix}
-
-design = merge(design, RBD, by = "ALId")
+nodes_ = dplyr::filter(nodes, depth == 0)
+counts_AIM = dplyr::filter(counts, Population %in% nodes_$node)
+counts_AIM = dplyr::select(counts_AIM, -condition)
+counts_AIM = merge(counts_AIM, design, by.x = "name", by.y = "fcsName")
 ```
 
 
-```{r visualize results}
-design %>% 
-  dplyr::select(patientType, RBDperMil, timePoint) %>%
-  distinct() %>%
-  ggplot(aes(x = timePoint, y = RBDperMil)) +
-  geom_boxplot(aes(fill = patientType), color = "black", outlier.shape = NA) + 
-  # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
-  geom_jitter(aes(fill = patientType), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.9)) + 
-  theme_bw() +
-  labs(x = "Time point", y = "RBD+ cells per 1 million B cells", fill = element_blank()) +
-  # log scale
-  scale_y_log10(limits = c(1,10000))+
-  scale_fill_manual(values = colors$studyGroup) +
-  scale_color_manual(values = colors$studyGroup)
+```{r make box plots}
+
+
+
+
+
+
 
 ```
 
-```{r compare to the rbd values that amber got}
-amber_rbd = read.table("tables/rbd_per_mil_amber.csv", sep = ",", header = T)
-amber_rbd = dplyr::filter(amber_rbd, !str_detect(sample, "IC"))
 
-#match ALId from sample string
-amber_rbd$ALId = sapply(amber_rbd$sample, function(x) str_extract(x, "AL\\d+"))
-colnames(amber_rbd)[2] = "RBDperMilAmber"
+# PREVIOUS BCELL ANALYSIS
+# Analysis
 
-# merge with design
-design = merge(design, dplyr::select(amber_rbd, ALId, RBDperMilAmber), by = "ALId")
 
-# plot the comparison
-ggplot(design, aes(x = RBDperMil, y = RBDperMilAmber)) +
-  geom_point(aes(color = patientType, shape = timePoint)) +
-  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
-  # facet_wrap(~timePoint) +
-  theme_bw() +
-  labs(x = "RBD+ cells per 1 million B cells (Stephan)", y = "RBD+ cells per 1 million B cells (Amber)", color = "Patient type") +
-  scale_color_manual(values = colors$studyGroup)
 
-# Close enough for me for now - I am guessing I have a calculation mistake somewhere. Because earlier we showed that I am getting the exact same number of cells in the RBD+ cells as does Amber.
 
-```
+
+
 
 ## GLM analysis
 ```{r prep the matrices}
