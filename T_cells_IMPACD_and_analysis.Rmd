@@ -1178,24 +1178,40 @@ for (ALId_ in unique(counts_AIM$ALId)) {
   for (subset_ in unique(counts_AIM$subset)) {
     counts_ALId = dplyr::filter(counts_AIM, ALId == ALId_, subset == subset_)
     
+    # If we don't have a DM sample, skip
+    if (!any(str_detect(counts_ALId$condition, "DM")) ) {
+      print(paste0("Missing DM for ", ALId_, " ", subset_))
+      next
+    }
     # get the DM value
     DM_value = dplyr::filter(counts_ALId, condition == "DM")$pctParent
     
-    break
     # subtract the DM value from all other conditions
-    counts_ALIid$pctParent = counts_ALIid$pctParent - DM_value
+    counts_ALId$pctParent = counts_ALId$pctParent - DM_value
     
-    normalized_counts_AIM = rbind(normalized_counts_AIM, counts_ALIid)
+    normalized_counts_AIM = rbind(normalized_counts_AIM, counts_ALId)
   }
-  break
 }
-
 
 
 
 
 ```
 
+```{r make normalized AIM box plots}
+
+ggplot(data = dplyr::filter(normalized_counts_AIM, condition != "DM")) +
+  geom_boxplot(aes(fill = condition, x = timePoint, y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5) + 
+    geom_jitter(aes(fill = condition, x = timePoint, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  facet_grid(studyGroup~ subset, scales = "fixed") +
+  theme_bw() +
+  scale_fill_manual(values = colors$condition) +
+  labs(x = "Time point", y = "Percent parent", fill = element_blank())
+
+ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO_normalized.pdf", width = 10, height = 5, units = "in")
+
+
+```
 
 # PREVIOUS BCELL ANALYSIS
 # Analysis
