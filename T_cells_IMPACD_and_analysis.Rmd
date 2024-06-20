@@ -1074,6 +1074,30 @@ design = dplyr::filter(design, timePoint != "T4") # I don't remember where this 
 
 ```
 
+```{r prep the design}
+# add a new column
+design$studyGroup = "TC"
+design$studyGroup[design$patientType == "Down Syndrome"] = "DS"
+design$studyGroup = factor(design$studyGroup, levels = c("TC", "DS"))
+
+design$condition
+design$condition = factor(design$condition, levels = c("DM", "SP", "MN", "CE"))
+
+design$timePoint
+design$timePoint = factor(design$timePoint, levels = sort(unique(design$timePoint)))
+
+design$sex
+design$sex = factor(design$sex, levels = sort(unique(design$sex)))
+
+```
+
+```{r explor the annotations}
+table(design$condition, design$studyGroup)
+table(design$condition, design$timePoint)
+
+```
+
+
 ```{r setup colors}
 colors = c()
 
@@ -1119,21 +1143,21 @@ counts_AIM = merge(counts_AIM,
                    dplyr::select(nodes_, node, subset), 
                                  by.x = "Population", by.y = "node")
 
+counts_AIM$pctParent = counts_AIM$PercentParent
 ```
 
 
 ```{r make box plots}
 
-ggplot(data = counts_AIM, 
-       aes(x = timePoint, y = PercentParent, fill = studyGroup)) +
-  geom_boxplot() +
+ggplot(data = counts_AIM) +
+  geom_boxplot(aes(fill = condition, x = timePoint, y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5) + 
+    geom_jitter(aes(fill = condition, x = timePoint, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  facet_grid(studyGroup~ subset, scales = "fixed") +
   theme_bw() +
-  scale_fill_manual(values = colors$studyGroup) +
-  facet_wrap(condition~subset, scales = "free") +
-  labs(title = "AIM+ boxplot", x = "Time point", y = "Percent parent") +
-  theme(legend.position = "none")
+  scale_fill_manual(values = colors$condition) +
+  labs(x = "Time point", y = "Percent parent", fill = element_blank())
 
-
+ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_no_normalization.pdf", width = 10, height = 5, units = "in")
 
 
 ```
