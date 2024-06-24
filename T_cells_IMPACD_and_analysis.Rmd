@@ -1133,19 +1133,21 @@ colors$ageAtDraw = colorRamp2(c(min(design$ageAtDraw), max(design$ageAtDraw)), c
 
 ```{r see what samples we are missing}
 
+write.csv(design, "tables/Tcell_design.csv", row.names = F)
+
 donors = dplyr::select(design, khorLabId, studyGroup) %>%
   distinct()
-donors = donors[order(donors$khorLabId), ]
+donors = donors[order(donors$studyGroup, donors$khorLabId), ]
 
-design_ = dplyr::select(design, ALId, khorLabId, timePoint, condition, studyGroup) %>%
+design_ = dplyr::select(design, ALId, khorLabId, timePoint, condition) %>%
   distinct()
 
-design_$colName = paste0(design$studyGroup, design_$timePoint, design_$condition)
+design_$colName = paste0(design_$timePoint, design_$condition)
 
-combos = dplyr::select(design, studyGroup, timePoint, condition) %>% distinct()
-reorder = order(combos$studyGroup, combos$timePoint, combos$condition)
+combos = dplyr::select(design, timePoint, condition) %>% distinct()
+reorder = order(combos$timePoint, combos$condition)
 combos = combos[reorder, ]
-combos$name = paste0(combos$studyGroup, combos$timePoint, combos$condition)
+combos$name = paste0(combos$timePoint, combos$condition)
 
 
 # make a matrix with rows for each donor, and columns for each timePoint+condition combination
@@ -1159,13 +1161,9 @@ for (iRow in 1:nrow(design_)) {
 }
 
 
-ha <- HeatmapAnnotation(df = list(studyGroup = combos$studyGroup,
-                                  timePoint = combos$timePoint,
-                                  condition = combos$condition), 
-                          col = list(studyGroup = colors$studyGroupShort,
-                                     timePoint = colors$timePoint,
-                                     condition = colors$condition)
-  )
+ha <- HeatmapAnnotation(df = list(timePoint = combos$timePoint), 
+                        col = list(timePoint = colors$timePoint)
+)
 
 rowAnno = rowAnnotation(df = list(studyGroup = donors$studyGroup),
                         col = list(studyGroup = colors$studyGroupShort))
@@ -1177,16 +1175,44 @@ hm = Heatmap(sampleMatrix,
              show_column_names = FALSE, 
              show_row_names = TRUE, 
              cluster_columns = FALSE, 
-             name = "sample present", # legend 
+             name = "samples", # legend 
              top_annotation = ha, 
              col = colors$samplePresent, 
              cluster_rows = FALSE, 
-             right_annotation = rowAnno,
-             # column_title = paste0("significant level 1 populations from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_name), # title
+             left_annotation = rowAnno,
+             column_title = "What samples/conditions are missing in Tcell data set", # title
              show_row_dend = FALSE,
              na_col = "grey")
 
 plot(hm)
+
+pdf("plots/Tcells/missing_samples.pdf", width = 10, height = 10)
+plot(hm)
+dev.off()
+
+
+table(design$studyGroup, design$condition, design$timePoint)
+
+# , ,  = T1
+# 
+#     
+#      DM SP MN CE
+#   TC 32 32 28 32
+#   DS 29 29 19 29
+# 
+# , ,  = T2
+# 
+#     
+#      DM SP MN CE
+#   TC 32 32 30 32
+#   DS 30 32 23 30
+# 
+# , ,  = T3
+# 
+#     
+#      DM SP MN CE
+#   TC 32 32 32 32
+#   DS 24 24 24 24
 ```
 
 
