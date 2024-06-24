@@ -1131,7 +1131,63 @@ colors$ageAtDraw = colorRamp2(c(min(design$ageAtDraw), max(design$ageAtDraw)), c
 ```
 
 
+```{r see what samples we are missing}
 
+donors = dplyr::select(design, khorLabId, studyGroup) %>%
+  distinct()
+donors = donors[order(donors$khorLabId), ]
+
+design_ = dplyr::select(design, ALId, khorLabId, timePoint, condition, studyGroup) %>%
+  distinct()
+
+design_$colName = paste0(design$studyGroup, design_$timePoint, design_$condition)
+
+combos = dplyr::select(design, studyGroup, timePoint, condition) %>% distinct()
+reorder = order(combos$studyGroup, combos$timePoint, combos$condition)
+combos = combos[reorder, ]
+combos$name = paste0(combos$studyGroup, combos$timePoint, combos$condition)
+
+
+# make a matrix with rows for each donor, and columns for each timePoint+condition combination
+sampleMatrix = matrix("missing", nrow = nrow(donors), ncol = nrow(combos) )
+
+rownames(sampleMatrix) = donors$khorLabId
+colnames(sampleMatrix) = combos$name
+
+for (iRow in 1:nrow(design_)) {
+  sampleMatrix[design_$khorLabId[iRow], design_$colName[iRow]] = as.character(design_$condition[iRow])
+}
+
+
+ha <- HeatmapAnnotation(df = list(studyGroup = combos$studyGroup,
+                                  timePoint = combos$timePoint,
+                                  condition = combos$condition), 
+                          col = list(studyGroup = colors$studyGroupShort,
+                                     timePoint = colors$timePoint,
+                                     condition = colors$condition)
+  )
+
+rowAnno = rowAnnotation(df = list(studyGroup = donors$studyGroup),
+                        col = list(studyGroup = colors$studyGroupShort))
+
+colors$samplePresent = c("lightgrey", colors$condition)
+names(colors$samplePresent) = c("missing", names(colors$condition))
+
+hm = Heatmap(sampleMatrix, 
+             show_column_names = FALSE, 
+             show_row_names = TRUE, 
+             cluster_columns = FALSE, 
+             name = "sample present", # legend 
+             top_annotation = ha, 
+             col = colors$samplePresent, 
+             cluster_rows = FALSE, 
+             right_annotation = rowAnno,
+             # column_title = paste0("significant level 1 populations from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_name), # title
+             show_row_dend = FALSE,
+             na_col = "grey")
+
+plot(hm)
+```
 
 
 # Explore AIM+ and AIM++
