@@ -1298,8 +1298,8 @@ ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO_normalized.pdf", width = 10, 
 
 ```{r extract normalized counts for amber}
 
-data_ = dplyr::filter(normalized_counts_AIM, subset == "CD4_RO+/CD4_AIM++", studyGroup == "DS", timePoint == "T3", pctParent > 0.1) %>%
-  dplyr::select(timePoint, studyGroup, subset, condition, ALId, khorLabId, normalizedPctParent = pctParent) 
+data_ = dplyr::filter(counts_AIM, subset == "CD4_RO+/CD4_AIM++", studyGroup == "DS", timePoint == "T3", pctParent > 0.1) %>%
+  dplyr::select(timePoint, studyGroup, subset, condition, ALId, khorLabId, pctParent) 
 # write to csv
 write.csv(data_, "tables/DS_T3_RO_AIMpp_normalized_for_Amber_spotcheck.csv", row.names = F)
 
