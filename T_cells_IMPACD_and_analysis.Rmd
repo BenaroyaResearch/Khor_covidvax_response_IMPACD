@@ -1171,12 +1171,17 @@ rowAnno = rowAnnotation(df = list(studyGroup = donors$studyGroup),
 colors$samplePresent = c("lightgrey", colors$condition)
 names(colors$samplePresent) = c("missing", names(colors$condition))
 
+colSplit = combos$timePoint
+rowSplit = donors$studyGroup
+
 hm = Heatmap(sampleMatrix, 
              show_column_names = FALSE, 
              show_row_names = TRUE, 
              cluster_columns = FALSE, 
              name = "samples", # legend 
              top_annotation = ha, 
+             column_split = colSplit,
+             row_split = rowSplit,
              col = colors$samplePresent, 
              cluster_rows = FALSE, 
              left_annotation = rowAnno,
