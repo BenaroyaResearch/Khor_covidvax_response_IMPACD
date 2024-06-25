@@ -1339,6 +1339,12 @@ data_ = dplyr::filter(counts_AIM, subset == "CD4_RO+/CD4_AIM++", studyGroup == "
 # write to csv
 write.csv(data_, "tables/DS_T3_RO_AIMpp_counts_for_Amber_spotcheck.csv", row.names = F)
 
+
+data_ = dplyr::filter(normalized_counts_AIM, subset == "CD4_RO+/CD4_AIM++", studyGroup == "DS", timePoint == "T3", condition == "MN") %>%
+  dplyr::select(timePoint, studyGroup, subset, condition, ALId, khorLabId, pctParent) 
+# write to csv
+write.csv(data_, "tables/DS_T3_RO_AIMpp_MN_normalized_counts_for_Amber_spotcheck.csv", row.names = F)
+
 ```
 
 # PREVIOUS BCELL ANALYSIS
