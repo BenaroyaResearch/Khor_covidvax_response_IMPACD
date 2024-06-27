@@ -1359,10 +1359,10 @@ analysisFile = "results/Tcells/Tcells_AIM_analysis.xlsx"
 
 ```{r prep the data}
 fitName = "aim_gates_spike_normalized"
-data_ = dplyr::filter(normalized_counts_AIM, condition == "SP")
+dataToFit = dplyr::filter(normalized_counts_AIM, condition == "SP")
 
 # make a plot so we know what we are working with
-ggplot(data_) + 
+ggplot(dataToFit) + 
   geom_boxplot(aes(fill = studyGroup, x = timePoint, y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5) + 
   # geom_line(aes(x = timePoint, y = pctParent, group = khorLabId), 
   #         color = "black", 
@@ -1375,7 +1375,7 @@ ggplot(data_) +
   labs(x = "Time point", y = "Normalized percent parent (Spike - DMSO)", fill = element_blank())
 
 
-fits[[fitName]] = glm(pctParent ~ studyGroup*timePoint*subset, data = data_)
+fits[[fitName]] = glm(pctParent ~ studyGroup*timePoint*subset, data = dataToFit)
 
 summary(fits[[fitName]])
 
@@ -1448,6 +1448,132 @@ saveWorkbook(wb, file = paste0(analysisFile), overwrite = TRUE)
 
 
 ```
+
+
+### Make figures
+
+```{r setup prediction data}
+
+prediction_data <- expand.grid(
+  studyGroup = unique(dataToFit$studyGroup),
+  timePoint = unique(dataToFit$timePoint),
+  subset = unique(dataToFit$subset)
+)
+
+prediction_data <- merge(prediction_data, emm, by = c("timePoint", "studyGroup", "subset"))
+
+
+```
+
+```{r setup stats}
+stats_2 = testResults
+
+# come up with a custom order
+stats_2$order = 3
+stats_2$order[stats_2$timePoint_pairwise == "T1 - T2"] = 1
+stats_2$order[stats_2$timePoint_pairwise == "T2 - T3"] = 2
+
+stats_2 = arrange(stats_2, order, studyGroup)
+
+
+# space signif_position at 0.5, unless if it is T1-T3, then make it 0.7
+stats_2$signif_position = 0.4
+stats_2$signif_position[stats_2$timePoint_pairwise == "T2 - T3"] = 0.7
+stats_2$signif_position[stats_2$timePoint_pairwise == "T1 - T3"] = 1
+
+stats_2$signif_position[stats_2$studyGroup == "DS"] = stats_2$signif_position[stats_2$studyGroup == "DS"] + 0.2
+
+
+# stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
+stats_2$signif_symbol = stats_2$signif_position + 0.02
+stats_2$label = if_else(stats_2$p.value < 0.005, "**", if_else(stats_2$p.value < 0.05, "*", ""))
+
+# find the start and ends of the bars
+stats_2$x_start[stats_2$timePoint_pairwise == "T1 - T2"] = 1
+stats_2$x_end[stats_2$timePoint_pairwise == "T1 - T2"] = 2
+
+stats_2$x_start[stats_2$timePoint_pairwise == "T2 - T3"] = 2
+stats_2$x_end[stats_2$timePoint_pairwise == "T2 - T3"] = 3
+
+stats_2$x_start[stats_2$timePoint_pairwise == "T1 - T3"] = 1
+stats_2$x_end[stats_2$timePoint_pairwise == "T1 - T3"] = 3
+
+stats_2$x_start[stats_2$studyGroup == "TC"] = stats_2$x_start[stats_2$studyGroup == "TC"] - 0.2
+stats_2$x_end[stats_2$studyGroup == "TC"] = stats_2$x_end[stats_2$studyGroup == "TC"] - 0.2
+
+stats_2$x_start[stats_2$studyGroup == "DS"] = stats_2$x_start[stats_2$studyGroup == "DS"] + 0.2
+stats_2$x_end[stats_2$studyGroup == "DS"] = stats_2$x_end[stats_2$studyGroup == "DS"] + 0.2
+
+stats_2$x_label = (stats_2$x_start + stats_2$x_end)/2
+
+# stats_2$studyGroup = NA
+
+stats_2 = dplyr::filter(stats_2, label != "")
+```
+
+
+```{r now plot}
+bar_width <- 0.2
+# Define the dodge position
+dodge <- position_dodge(width = 0.75)
+
+# this is needed to convert the time points to numeric for ggplot for plotting it all in the same plot
+dataPlot = dataToFit
+dataPlot$timePoint = as.numeric(gsub("T", "", dataPlot$timePoint))
+# stats_2$timePoint = as.numeric(gsub("T", "", stats_2$timePoint))
+prediction_data$timePoint = as.numeric(gsub("T", "", prediction_data$timePoint)) 
+
+timepoint_labels = c("T1", "T2", "T3")
+
+prediction_data$studyGroupFit = paste0(prediction_data$studyGroup, " fit")
+prediction_data$studyGroupFit = factor(prediction_data$studyGroup, levels = c("TC fit", "DS fit"))
+colors$studyGroupFit = colors$studyGroupShort
+colors$studyGroupFit = c("grey", "grey")
+names(colors$studyGroupFit) = c("TC fit", "DS fit")
+
+
+ggplot(dataPlot) + 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # adds lines that connects donors
+  # geom_line(aes(x = timePoint, y = pctParent, group = khorLabId), 
+  #         color = "black", 
+  #         size = 0.5, 
+  #         alpha = 0.4) + 
+  # add datat points
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  # add the prediction data
+  geom_errorbar(data = prediction_data,
+                aes(x = as.factor(timePoint), ymin = lower.CL, ymax = upper.CL, color = studyGroup),
+                width = 0.1, linewidth = 1, position = dodge, alpha = 1) +
+  geom_point(data = prediction_data,
+             aes(x = as.factor(timePoint), y = emmean, color = studyGroup),
+             shape = 23, size = 1, position = dodge, alpha = 1, fill = "white") +
+  # add the significance bars
+  geom_text(data = stats_2, aes(x = x_label, y = signif_symbol, label = label, color = studyGroup), size = 6, vjust = 0.5) +
+  geom_segment(data = stats_2, aes(x = x_start,
+                                  xend = x_end, y = signif_position, yend = signif_position, color = studyGroup), size = 0.8) + 
+  # additional settings
+  facet_grid(subset~. , scales = "free") +
+  theme_bw() +
+  scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+  # trick R to color the predictions in a different color than the data points so that we can see it
+  scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit)) +
+  labs(x = "Time point", y = "Normalized percent parent (Spike - DMSO)", fill = "study group", color = "fit") +
+  scale_x_discrete(labels = timepoint_labels) +
+  expand_limits(y = c(0, max(stats_2$signif_symbol)*1.1))
+
+
+ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_stats.pdf", width = 5, height = 10, units = "in")
+
+
+
+
+```
+
+
+
+
 
 # PREVIOUS BCELL ANALYSIS
 # Analysis
