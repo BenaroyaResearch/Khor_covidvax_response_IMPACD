@@ -1347,6 +1347,108 @@ write.csv(data_, "tables/DS_T3_RO_AIMpp_MN_normalized_counts_for_Amber_spotcheck
 
 ```
 
+# Analyse AIM+ and AIM++ populations
+
+## Spike normalized (spike - dmso)
+```{r initialize fits structure}
+fits = list()
+
+analysisFile = "results/Tcells/Tcells_AIM_analysis.xlsx"
+
+```
+
+```{r prep the data}
+fitName = "aim_gates_spike_normalized"
+data_ = dplyr::filter(normalized_counts_AIM, condition == "SP")
+
+# make a plot so we know what we are working with
+ggplot(data_) + 
+  geom_boxplot(aes(fill = studyGroup, x = timePoint, y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5) + 
+  # geom_line(aes(x = timePoint, y = pctParent, group = khorLabId), 
+  #         color = "black", 
+  #         size = 0.5, 
+  #         alpha = 0.4) + 
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  facet_grid(subset~. , scales = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  labs(x = "Time point", y = "Normalized percent parent (Spike - DMSO)", fill = element_blank())
+
+
+fits[[fitName]] = glm(pctParent ~ studyGroup*timePoint*subset, data = data_)
+
+summary(fits[[fitName]])
+
+
+
+```
+
+```{r difference between study groups}
+emm <- emmeans(fits[[fitName]], ~ studyGroup*timePoint*subset, cov.reduce = mean)
+testResults = emmeans::contrast(emm, interaction = "pairwise", by = c("subset", "timePoint"), reverse = TRUE)
+testResults
+
+testResults = as.data.frame(testResults)
+testResults$fdr = p.adjust(testResults$p.value, method = "fdr")
+
+if (file.exists(analysisFile)) {
+  wb <- loadWorkbook(analysisFile)
+} else {
+  wb <- createWorkbook()
+}
+
+sheetName  = "DS_vs_TC_at_timePoints"
+addWorksheet(wb, sheetName = sheetName)
+data_ = testResults %>% 
+  dplyr::select("comparison" = "studyGroup_pairwise", subset, timePoint,
+                delta = estimate, pValue = p.value, fdr,
+                SE, "degrees of freedom" = df) %>%
+  dplyr::mutate(pValue = signif(pValue, 3),
+                fdr = signif(fdr, 3),
+                delta = signif(delta, 3),
+                SE = signif(SE, 3)) %>%
+  dplyr::arrange(pValue) 
+                
+                
+writeData(wb, sheet = sheetName, x = data_)
+saveWorkbook(wb, file = paste0(analysisFile), overwrite = TRUE)
+
+
+```
+
+```{r difference between study groups}
+emm <- emmeans(fits[[fitName]], ~ studyGroup*timePoint*subset, cov.reduce = mean)
+testResults = emmeans::contrast(emm, interaction = "pairwise", by = c("subset", "studyGroup"), reverse = TRUE)
+testResults
+
+testResults = as.data.frame(testResults)
+testResults$fdr = p.adjust(testResults$p.value, method = "fdr")
+
+if (file.exists(analysisFile)) {
+  wb <- loadWorkbook(analysisFile)
+} else {
+  wb <- createWorkbook()
+}
+
+sheetName  = "changes_by_timePoints"
+addWorksheet(wb, sheetName = sheetName)
+data_ = testResults %>% 
+  dplyr::select("comparison" = "timePoint_pairwise", studyGroup, subset,
+                delta = estimate, pValue = p.value, fdr,
+                SE, "degrees of freedom" = df) %>%
+  dplyr::mutate(pValue = signif(pValue, 3),
+                fdr = signif(fdr, 3),
+                delta = signif(delta, 3),
+                SE = signif(SE, 3)) %>%
+  dplyr::arrange(pValue) 
+                
+                
+writeData(wb, sheet = sheetName, x = data_)
+saveWorkbook(wb, file = paste0(analysisFile), overwrite = TRUE)
+
+
+```
+
 # PREVIOUS BCELL ANALYSIS
 # Analysis
 
