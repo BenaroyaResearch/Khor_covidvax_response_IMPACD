@@ -1383,6 +1383,21 @@ summary(fits[[fitName]])
 
 ```
 
+
+```{r setup prediction data}
+
+prediction_data <- expand.grid(
+  studyGroup = unique(dataToFit$studyGroup),
+  timePoint = unique(dataToFit$timePoint),
+  subset = unique(dataToFit$subset)
+)
+
+prediction_data <- merge(prediction_data, emm, by = c("timePoint", "studyGroup", "subset"))
+
+```
+
+### Differences between DS and TC
+
 ```{r difference between study groups}
 emm <- emmeans(fits[[fitName]], ~ studyGroup*timePoint*subset, cov.reduce = mean)
 testResults = emmeans::contrast(emm, interaction = "pairwise", by = c("subset", "timePoint"), reverse = TRUE)
@@ -1415,6 +1430,84 @@ saveWorkbook(wb, file = paste0(analysisFile), overwrite = TRUE)
 
 
 ```
+
+```{r setup stats}
+stats = testResults
+
+stats$signif_position = 0.3
+
+
+
+# stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
+stats$signif_symbol = stats$signif_position + 0.02
+stats$label = if_else(stats$p.value < 0.005, "**", if_else(stats$p.value < 0.05, "*", ""))
+
+stats = dplyr::filter(stats, label != "")
+```
+
+
+```{r now plot}
+bar_width <- 0.2
+# Define the dodge position
+dodge <- position_dodge(width = 0.75)
+
+# this is needed to convert the time points to numeric for ggplot for plotting it all in the same plot
+dataPlot = dataToFit
+dataPlot$timePoint = as.numeric(gsub("T", "", dataPlot$timePoint))
+stats$timePoint = as.numeric(gsub("T", "", stats$timePoint))
+prediction_data$timePoint = as.numeric(gsub("T", "", prediction_data$timePoint)) 
+
+timepoint_labels = c("T1", "T2", "T3")
+
+prediction_data$studyGroupFit = paste0(prediction_data$studyGroup, " fit")
+prediction_data$studyGroupFit = factor(prediction_data$studyGroup, levels = c("TC fit", "DS fit"))
+colors$studyGroupFit = colors$studyGroupShort
+colors$studyGroupFit = c("grey", "grey")
+names(colors$studyGroupFit) = c("TC fit", "DS fit")
+
+
+ggplot(dataPlot) + 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # adds lines that connects donors
+  # geom_line(aes(x = timePoint, y = pctParent, group = khorLabId), 
+  #         color = "black", 
+  #         size = 0.5, 
+  #         alpha = 0.4) + 
+  # add datat points
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  # add the prediction data
+  geom_errorbar(data = prediction_data,
+                aes(x = as.factor(timePoint), ymin = lower.CL, ymax = upper.CL, color = studyGroup),
+                width = 0.1, linewidth = 1, position = dodge, alpha = 1) +
+  geom_point(data = prediction_data,
+             aes(x = as.factor(timePoint), y = emmean, color = studyGroup),
+             shape = 23, size = 1, position = dodge, alpha = 1, fill = "white") +
+  # add the significance bars
+  geom_text(data = stats, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+  geom_segment(data = stats, aes(x = timePoint - bar_width,,
+                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) + 
+  # additional settings
+  facet_grid(subset~. , scales = "free") +
+  theme_bw() +
+  scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+  # trick R to color the predictions in a different color than the data points so that we can see it
+  scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit)) +
+  labs(x = "Time point", y = "Normalized percent parent (Spike - DMSO)", fill = "study group", color = "fit") +
+  scale_x_discrete(labels = timepoint_labels)
+  # expand_limits(y = c(0, max(stats$signif_symbol)*1.1))
+
+
+ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_DS_vs_TC_stats.pdf", width = 5, height = 10, units = "in")
+
+
+
+
+```
+
+
+
+### Differences within DS/TC at different time points
 
 ```{r difference between study groups}
 emm <- emmeans(fits[[fitName]], ~ studyGroup*timePoint*subset, cov.reduce = mean)
@@ -1449,21 +1542,6 @@ saveWorkbook(wb, file = paste0(analysisFile), overwrite = TRUE)
 
 ```
 
-
-### Make figures
-
-```{r setup prediction data}
-
-prediction_data <- expand.grid(
-  studyGroup = unique(dataToFit$studyGroup),
-  timePoint = unique(dataToFit$timePoint),
-  subset = unique(dataToFit$subset)
-)
-
-prediction_data <- merge(prediction_data, emm, by = c("timePoint", "studyGroup", "subset"))
-
-
-```
 
 ```{r setup stats}
 stats_2 = testResults
