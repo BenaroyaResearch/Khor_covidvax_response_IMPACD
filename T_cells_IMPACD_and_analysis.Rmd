@@ -1488,7 +1488,7 @@ ggplot(dataPlot) +
   geom_segment(data = stats, aes(x = timePoint - bar_width,,
                                   xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) + 
   # additional settings
-  facet_grid(subset~. , scales = "free") +
+  facet_wrap(subset~. , scales = "free", ncol = 2) +
   theme_bw() +
   scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
   # trick R to color the predictions in a different color than the data points so that we can see it
@@ -1498,7 +1498,7 @@ ggplot(dataPlot) +
   # expand_limits(y = c(0, max(stats$signif_symbol)*1.1))
 
 
-ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_DS_vs_TC_stats.pdf", width = 5, height = 10, units = "in")
+ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_DS_vs_TC_stats.pdf", width = 10, height = 7, units = "in")
 
 
 
@@ -1632,7 +1632,7 @@ ggplot(dataPlot) +
   geom_segment(data = stats_2, aes(x = x_start,
                                   xend = x_end, y = signif_position, yend = signif_position, color = studyGroup), size = 0.8) + 
   # additional settings
-  facet_grid(subset~. , scales = "free") +
+  facet_wrap(subset~. , scales = "free", ncol = 2) +
   theme_bw() +
   scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
   # trick R to color the predictions in a different color than the data points so that we can see it
@@ -1642,7 +1642,7 @@ ggplot(dataPlot) +
   expand_limits(y = c(0, max(stats_2$signif_symbol)*1.1))
 
 
-ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_stats.pdf", width = 5, height = 10, units = "in")
+ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_timePoint_stats.pdf", width = 10, height = 7, units = "in")
 
 
 
