@@ -1645,8 +1645,6 @@ ggplot(dataPlot) +
 ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_timePoint_stats.pdf", width = 10, height = 7, units = "in")
 
 
-
-
 ```
 
 
