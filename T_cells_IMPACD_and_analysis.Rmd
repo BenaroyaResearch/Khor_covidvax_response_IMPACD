@@ -1331,6 +1331,35 @@ ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_Spike_normalized_with_connections.
 
 ```
 
+
+```{r connect DMSO and spike}
+counts_AIM_ = dplyr::filter(counts_AIM, condition %in% c("DM", "SP") )
+counts_AIM_$connections = paste0(counts_AIM_$khorLabId, counts_AIM_$timePoint)
+
+counts_AIM_$timePoint_dodged <- as.numeric(as.factor(counts_AIM_$timePoint)) + 
+                               as.numeric(as.factor(counts_AIM_$condition)) * 0.75 - 1
+
+counts_AIM_$timePoint_dodged[counts_AIM_$condition == "SP"] = counts_AIM_$timePoint_dodged[counts_AIM_$condition == "SP"] - 0.27
+
+ggplot(data = counts_AIM_) +
+  geom_boxplot(aes(fill = condition, x = timePoint, y = pctParent), 
+               color = "black", outlier.shape = NA, alpha = 0.5, 
+               position = dodge) + 
+  geom_line(aes(x = timePoint_dodged, y = pctParent, group = connections), 
+            color = "black", size = 0.5, alpha = 0.4) + 
+  geom_point(aes(fill = condition, x = timePoint, y = pctParent), 
+              shape = 21, color = "black", size = 2, 
+              position = position_jitterdodge(dodge.width = 0.75)
+              ) + 
+  facet_grid(studyGroup ~ subset, scales = "fixed") +
+  theme_bw() +
+  scale_fill_manual(values = colors$condition) +
+  labs(x = "Time point", y = "Percent parent", fill = element_blank())
+
+ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_connections_between_DMSO_and_spike.pdf", width = 15, height = 7, units = "in")
+
+
+```
 ### Specific counts for Amber to spot check
 ```{r extract counts for amber}
 
@@ -1646,8 +1675,6 @@ ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_timePoi
 
 
 ```
-
-
 
 
 
