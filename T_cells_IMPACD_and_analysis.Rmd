@@ -1359,6 +1359,23 @@ ggplot(data = counts_AIM_) +
 ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_connections_between_DMSO_and_spike.pdf", width = 15, height = 7, units = "in")
 
 
+ggplot(data = dplyr::filter(counts_AIM_, subset %in% c("CD4_RO+/CD4_AIM++") )) +
+  geom_boxplot(aes(fill = condition, x = timePoint, y = pctParent),
+               color = "black", outlier.shape = NA, alpha = 0.5,
+               position = dodge) +
+  geom_line(aes(x = timePoint_dodged, y = pctParent, group = connections), 
+            color = "black", size = 0.5, alpha = 0.4) + 
+  geom_point(aes(fill = condition, x = timePoint, y = pctParent), 
+              shape = 21, color = "black", size = 3, 
+              position = position_jitterdodge(dodge.width = 0.75)
+              ) + 
+  facet_grid(studyGroup ~ subset, scales = "fixed") +
+  theme_bw() +
+  scale_fill_manual(values = colors$condition) +
+  labs(x = "Time point", y = "Percent parent", fill = element_blank())
+
+ggsave("plots/Tcells/AIM_analysis/RO_AIM_boxplot_connections_between_DMSO_and_spike.pdf", width = 5, height = 7, units = "in")
+
 ```
 ### Specific counts for Amber to spot check
 ```{r extract counts for amber}
