@@ -1348,7 +1348,7 @@ ggplot(data = counts_AIM_) +
   geom_line(aes(x = timePoint_dodged, y = pctParent, group = connections), 
             color = "black", size = 0.5, alpha = 0.4) + 
   geom_point(aes(fill = condition, x = timePoint, y = pctParent), 
-              shape = 21, color = "black", size = 2, 
+              shape = 21, color = "black", size = 3, 
               position = position_jitterdodge(dodge.width = 0.75)
               ) + 
   facet_grid(studyGroup ~ subset, scales = "fixed") +
