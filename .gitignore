@@ -5,6 +5,4 @@ fcs_files
 .Rproj.user
 .RData
 .Rhistory
-data/*.Rdata
-data/workspaces
-data/Tcells/*.Rdata
+data/**/*.Rdata
