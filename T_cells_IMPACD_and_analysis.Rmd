@@ -1853,7 +1853,7 @@ x = rownames(pctParent[[1]])
 y = rownames(pctParent[[2]])
 
 x[!(x %in% y)]
-
+# after fixing the subsets by cleanly extracting the leaf nodes before constructing the matrices, both x and y should be the same nodes
 
 # merge all pctParent by node, regardless of length of the list
 pctParent = Reduce(function(x, y) merge(x, y, by = "row.names", all = T), pctParent)
@@ -1865,11 +1865,26 @@ row.names(parentCounts) = parentCounts$Row.names
 pctParent = dplyr::select(pctParent, -Row.names)
 parentCounts = dplyr::select(parentCounts, -Row.names)
 
-# once again, ensure same order of rownames and colnames
-pctParent = pctParent[match(rownames(pctParent), rownames(pctParent)), match(colnames(pctParent), design$sampleNameRoot)]
+# ensure same order of rownames and colnames in the data matrices and the design
+subsets = dplyr::arrange(subsets, depth, leafNode)
+design = dplyr::arrange(design, ALId, condition, root)
+
+
+pctParent = pctParent[match(subsets$subset, rownames(pctParent)), match(design$sampleNameRoot, colnames(pctParent))]
 parentCounts = parentCounts[match(rownames(parentCounts), rownames(pctParent)), match(colnames(parentCounts), design$sampleNameRoot)]
 
-# should I convert these into data tables??
+# might make sense to turn this from data frame to data table
+# pctParent = as.data.table(pctParent)
+# parentCounts = as.data.table(parentCounts)
+# 
+# rownames(pctParent) = subsets$subset
+# rownames(parentCounts) = subsets$subset
+# 
+# x = colnames(pctParent)
+# y = colnames(parentCounts)
+# 
+# x[!(x %in% y)]
+
 ```
 
 # PREVIOUS BCELL ANALYSIS
