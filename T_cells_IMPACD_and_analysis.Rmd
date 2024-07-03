@@ -1768,7 +1768,7 @@ ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_timePoi
 
 ```
 
-# Analysis
+# Analysis of global and antigen specific memory T cells
 
 ## Setting up data matrices
 
@@ -1886,79 +1886,9 @@ parentCounts = parentCounts[match(rownames(parentCounts), rownames(pctParent)), 
 
 ```
 
-# PREVIOUS BCELL ANALYSIS
-# Analysis
-
-
-
-
-
-
-
-## GLM analysis
-```{r prep the matrices}
-# Prep percent parent
-cellSubsets = data.frame(subset = parentCounts$subset )
-cellSubsets$depth = str_count(cellSubsets$subset, "/") + 1
-
-nodes_mat = str_split(cellSubsets$subset, "/", simplify = T) 
-
-cellSubsets$leafNode = NA
-cellSubsets$modifier1 = NA
-cellSubsets$modifier2 = NA
-
-for (iSubset in 1:nrow(cellSubsets)) {
-  if (cellSubsets$depth[iSubset] == 1) {
-    cellSubsets$leafNode[iSubset] = nodes_mat[iSubset, 1]
-  } else if (cellSubsets$depth[iSubset] == 2){
-    cellSubsets$leafNode[iSubset] = nodes_mat[iSubset, 2]
-    cellSubsets$modifier1[iSubset] = nodes_mat[iSubset, 1]
-  } else if (cellSubsets$depth[iSubset] == 3){
-    cellSubsets$leafNode[iSubset] = nodes_mat[iSubset, 3]
-    cellSubsets$modifier1[iSubset] = nodes_mat[iSubset, 1]
-    cellSubsets$modifier2[iSubset] = nodes_mat[iSubset, 2]
-  }
-}
-
-
-rownames(pctParent) = pctParent$subset
-pctParent = dplyr::select(pctParent, -subset)
-pctParent = pctParent[match(cellSubsets$subset, rownames(pctParent)), 
-                      match(design$sampleName,  colnames(pctParent))]
-
-# Prep parentCount
-rownames(parentCounts) = parentCounts$subset
-parentCounts = dplyr::select(parentCounts, -subset)
-parentCounts = parentCounts[match(cellSubsets$subset, rownames(parentCounts)), 
-                            match(design$sampleName,  colnames(parentCounts))]
-
-# we also need to normalize the counts to CPM of compartment
-# not using the CPM for now, but keeping the code here for future reference
-# parentCount_CPM = parentCount[, dplyr::filter(design, compartment == "all Bcells")$sample_name]
-# parentCount_CPM = t(t(parentCount_CPM*10^6) / dplyr::filter(design, compartment == "all Bcells")$totalBcells)
-# 
-# parentCount_CPM_ag = parentCount[, dplyr::filter(design, compartment == "ag specific")$sample_name]
-# parentCount_CPM_ag = t(t(parentCount_CPM_ag*10^6) / dplyr::filter(design, compartment == "ag specific")$antigenSpecificCells)
-# 
-# parentCount_CPM = cbind(parentCount_CPM, parentCount_CPM_ag)
-# parentCount_CPM = data.frame(parentCount_CPM)
-# 
-# parentCount_CPM = parentCount_CPM[match(cellSubsets$cellSubset, rownames(parentCount_CPM)), 
-#                               match(design$sample_name,     colnames(parentCount_CPM))]
-# parentCount_CPM[is.na(parentCount_CPM)] = 0
-
-# Prep counts
-rownames(counts) = counts$subset
-counts = dplyr::select(counts, -subset)
-counts = counts[match(cellSubsets$subset, rownames(counts)), 
-                match(design$sampleName,     colnames(counts))]
-
-# check if there are any NAs in pctParent (there should)
+```{r setup up weights}
 sum(is.na(pctParent))
 
-```
-
-```{r setup up weights}
 weights = log10(parentCounts + 0.01)
 # everything that is negative had a parent count of zero, so let's set it zero
 weights[weights<0] = 0
@@ -1972,74 +1902,60 @@ pctParent[is.na(pctParent)] = 0
 sum(is.na(pctParent))
 ```
 
-```{r test on a subset}
-# I know from previous runs of this data, that this subset has a high logFC
-# Simple two group comparison across all time points ---------------------------
-# I have previously run analysis, and FCRL5+/IgD+/CD11c+ has shown some big changes 
-subset_ = "FCRL5+/IgD+/CD11c+"
-
-data = data.frame(sampleName = colnames(pctParent),
-                  # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
-                  pctParent = as.numeric(pctParent[subset_,]), # for other modeling
-                  weights = as.numeric(weights[subset_,])
-                  )
-
-data = merge(data, design, by = "sampleName")
-
-
-data$studyGroup = "TC"
-data$studyGroup[data$patientType == "Down Syndrome"] = "DS"
-data$studyGroup = factor(data$studyGroup, levels = c("TC", "DS"))
-
-hist(data$pctParent, breaks = 20)
-min(data$pctParent)
-max(data$pctParent)
-
-fit = glm(pctParent ~ studyGroup*timePoint*compartment, data = data, weights = data$weights)
-
-summary(fit)
-
-coef(fit)
-
-boxplot(resid(fit)~fitted(fit)) 
-plot(resid(fit)~fitted(fit)) 
-boxplot(resid(fit) ~ data$studyGroup)
-
-data$predicted <- predict(fit, newdata = data, type = "response")
-
-
-ggplot(dplyr::filter(data, weights>0), aes(x = studyGroup, y = pctParent)) + 
-  theme_bw() +
-  geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA) +
-  # geom_jitter(aes(fill = studyGroup, size = ageAtDraw), shape = 21, color = "black", size = 1, stroke = 0.5, position=position_jitterdodge(dodge.width = 0.9)) + 
-  geom_jitter(aes(fill = studyGroup, size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) + 
-  geom_point(aes(y = predicted), fill = "darkred", size = 3, shape = 21) +
-  scale_fill_manual(values = colors$studyGroupShort) +
-  scale_color_manual(values = colors$studyGroupShort) + 
-  facet_grid(compartment~timePoint) +
-  labs(x = "Study group", y = "Percent parent", title = "FCRL5+/IgD+/CD11c+ across both compartments", size = "log10(weights)") +
-  theme(legend.position = "right")
-
-# Looks good. Plots look very similar to what they looked like before. Some minor changes in the antigen specific cells. Seems like it is mostly weights.
-
-```
-
 ```{r prep the design}
-# add a new column
-design$studyGroup = "TC"
-design$studyGroup[design$patientType == "Down Syndrome"] = "DS"
-design$studyGroup = factor(design$studyGroup, levels = c("TC", "DS"))
+# add a new column for the compartment
+unique(design$root)
+# [1] "CD4_RO+/"           "CD4_RO+/CD4_AIM++/"
 
-design$compartment
-design$compartment = factor(design$compartment, levels = c("all_Bcells", "antigen_specific"))
+design$compartment = ifelse(str_equal("CD4_RO+/CD4_AIM++/", design$root), "antigen_specific", "global")
+design$compartment = factor(design$compartment, levels = c("global", "antigen_specific"))
 
-design$timePoint
-design$timePoint = factor(design$timePoint, levels = sort(unique(design$timePoint)))
+table(design$compartment)
+```
 
-design$sex
-design$sex = factor(design$sex, levels = sort(unique(design$sex)))
+
+```{r build the normalized matrices}
+# normalize the pctParent by the DMSO pctParent
+design$ALId_compartment = paste(design$ALId, design$compartment, sep = "_")
+
+# get the available samples by intersecting ALIds for SP and DM
+samplesAvailable = intersect(design$ALId[design$condition == "SP"], design$ALId[design$condition == "DM"])
+
+designSPNormalized = dplyr::filter(design, condition == "SP", ALId %in% samplesAvailable)
+designSPNormalized$sampleNameSPNormalized = paste(designSPNormalized$ALId_compartment, "SP", "normalized", sep = "_")
+
+pctParentNormalized = matrix(NA, 
+                             nrow = nrow(pctParent), 
+                             ncol = nrow(designSPNormalized))
+
+colnames(pctParentNormalized) = designSPNormalized$sampleNameSPNormalized
+rownames(pctParentNormalized) = rownames(pctParent)
+
+weightsNormalized = matrix(NA, 
+                             nrow = nrow(pctParent), 
+                             ncol = nrow(designSPNormalized))
+
+colnames(weightsNormalized) = designSPNormalized$sampleNameSPNormalized
+rownames(weightsNormalized) = rownames(pctParent)
+
+
+# loop and add
+for (iRow in 1:nrow(designSPNormalized)) {
+  ALId_compartment_ = designSPNormalized$ALId_compartment[iRow]
+  
+  ALId_root_SP = design$sampleNameRoot[design$ALId_compartment == ALId_compartment_ & design$condition == "SP"]
+  ALId_root_DM = design$sampleNameRoot[design$ALId_compartment == ALId_compartment_ & design$condition == "DM"]
+  
+  colname_ = designSPNormalized$sampleNameSPNormalized[iRow]
+  pctParentNormalized[ , colname_] = pctParent[ , ALId_root_SP] - pctParent[ , ALId_root_DM]
+  weightsNormalized[ , colname_] = pmin(weights[ , ALId_root_SP], weights[ , ALId_root_DM])
+  
+}
+
 
 ```
+
+## Modeling
 
 
 ```{r run the full analysis}
@@ -2051,30 +1967,42 @@ i = 0
 zeroCounts = c()
 # instead of checking this here, we should probably count the pct parents and parent and actual counts, add them as columns to the cellSubsets data frame and then loop over that
 
-for (subset_ in row.names(pctParent)) {
+for (subset_ in row.names(pctParentNormalized)) {
   # update the progress bar
   i = i + 1
   setTxtProgressBar(pb, i)
   
-  data = data.frame(sampleName = colnames(pctParent),
+  data = data.frame(sampleName = colnames(pctParentNormalized),
                     # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
-                    pctParent = as.numeric(pctParent[subset_,]), # for other modeling
-                    weights = as.numeric(weights[subset_,])
+                    pctParentNormalized = as.numeric(pctParentNormalized[subset_,]), # for other modeling
+                    weights = as.numeric(weightsNormalized[subset_,])
   )
   
-  if (sum(data$pctParent) == 0) {
+  
+  if (sum(data$pctParentNormalized) == 0) {
     zeroCounts = c(zeroCounts, subset_)
     next
   }
   
-  data = merge(data, design, by = "sampleName")
+  data = merge(data, designSPNormalized, by.x = "sampleName", by.y = "sampleNameSPNormalized")
   
-  fit = glm(pctParent ~ studyGroup*timePoint*compartment, data = data, weights = data$weights)
+  fit = glm(pctParentNormalized ~ compartment*timePoint, data = data, weights = data$weights)
+  
+  print(AIC(fit))
   
   models[[subset_]] = fit
 }
 # close the progress bar
 close(pb)
+
+
+ggplot(data = data, aes(x = timePoint, y = pctParentNormalized)) +
+  geom_point() +
+  # geom_smooth(method = "glm", method.args = list(family = "gaussian"), se = FALSE) +
+  facet_wrap(~compartment)
+)
+
+
 ```
 
 
