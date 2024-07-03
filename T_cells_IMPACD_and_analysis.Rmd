@@ -1974,7 +1974,7 @@ for (subset_ in row.names(pctParentNormalized)) {
   
   data = data.frame(sampleName = colnames(pctParentNormalized),
                     # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
-                    pctParentNormalized = as.numeric(pctParentNormalized[subset_,]), # for other modeling
+                    pctParentNormalized2 = as.numeric(pctParentNormalized[subset_,]), # for other modeling
                     weights = as.numeric(weightsNormalized[subset_,])
   )
   
@@ -1996,11 +1996,10 @@ for (subset_ in row.names(pctParentNormalized)) {
 close(pb)
 
 
-ggplot(data = data, aes(x = timePoint, y = pctParentNormalized)) +
-  geom_point() +
-  # geom_smooth(method = "glm", method.args = list(family = "gaussian"), se = FALSE) +
-  facet_wrap(~compartment)
-)
+# ggplot(data = dplyr::filter(data, weights > 0), aes(x = timePoint, y = pctParentNormalized)) +
+#   geom_jitter() +
+#   facet_wrap(~compartment)
+
 
 
 ```
