@@ -1054,17 +1054,18 @@ any(str_detect(populations, "LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Tr
 # looks like we are missing the first root path - did it not get saved??
 # gonna run it again
 # after rerunning, I got all the rootpaths, gonna save the counts
-save(counts, file = "data/counts_Tcells.Rdata")
+# save(counts, file = "data/counts_Tcells.Rdata")
 
 ``` 
 
 ```{r extract populations}
-
+load("data/counts_Tcells.Rdata")
 
 roots = c("/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/CD4_AIM\\+\\+/", 
           "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/CD4_AIM\\+/", 
           "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+\\+/", 
-          "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+/")
+          "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+/",
+          "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/")
 
 rootToRemove = "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/"
 
@@ -1768,7 +1769,108 @@ ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_timePoi
 
 ```
 
+# Analysis
 
+## Setting up data matrices
+
+```{r setup data}
+# generate pct parent and weight matrices for us to subset later
+# also add the antigen specific and global memory rows to the design
+
+# designBackup = design
+# save(design, file = "data/Tcells/Tcells_design.RData")
+
+
+unique(nodes$rootShort)
+
+roots = c("CD4_RO+/", "CD4_RO+/CD4_AIM++/")
+names(roots) = c("RO", "RO_AIMpp")
+
+designOriginal = design
+
+design = c()
+for (iRoot in 1:length(roots)) {
+  design_ = designOriginal
+  design_$sampleNameRoot = paste0(design_$sampleName, "_", names(roots)[iRoot])
+  design_$root = roots[iRoot]
+  design = rbind(design, design_)
+}
+
+
+pctParent = list()
+parentCounts = list()
+
+
+leaf_nodes
+
+# let's find all the subsets that are leaf nodes
+subsets = c()
+for (iRoot in 1:length(roots)) {
+  subsets = rbind(subsets, dplyr::filter(nodes, rootShort == roots[iRoot]))
+}
+# remove the ambiguous root paths
+subsets = dplyr::select(subsets, -node, -root, -rootShort)
+# subset to only the leaf nodes we want (remove paths that might make up other root paths)
+subsets = dplyr::filter(subsets, leafNode %in% leaf_nodes$node)
+subsets = distinct(subsets)
+
+
+for (iRoot in 1:length(roots)) {
+  # find the full subset paths within a given root
+  subsets_ = dplyr::filter(nodes, rootShort == roots[iRoot], subset %in% subsets$subset)
+  
+  counts_ = dplyr::filter(counts, Population %in% subsets_$node, name %in% design$fcsName)
+  counts_ = merge(counts_, dplyr::select(subsets_, node, subset), by.x = "Population", by.y = "node")
+  
+  pctParent_ = spread(dplyr::select(counts_, name, PercentParent, subset), key = name, value = PercentParent)
+  parentCounts_ = spread(dplyr::select(counts_, name, ParentCount, subset), key = name, value = ParentCount)
+  
+  rownames(pctParent_) = pctParent_$subset
+  rownames(parentCounts_) = parentCounts_$subset
+  
+  pctParent_ = dplyr::select(pctParent_, -subset)
+  parentCounts_ = dplyr::select(parentCounts_, -subset)
+  
+  # ensure rownames and colnames are in the same order
+  # parentCounts_ = parentCounts_[match(rownames(parentCounts_), rownames(pctParent_)), match(colnames(pctParent_), colnames(parentCounts_))]
+
+  
+  for (iCol in 1:ncol(pctParent_)) {
+    if (colnames(pctParent_)[iCol] %in% design$fcsName) {
+       colnames(pctParent_)[iCol] = design$sampleNameRoot[design$fcsName == colnames(pctParent_)[iCol] & design$root == roots[iRoot]]
+       colnames(parentCounts_)[iCol] = design$sampleNameRoot[design$fcsName == colnames(parentCounts_)[iCol] & design$root == roots[iRoot]]
+    }
+
+  }
+  
+  pctParent[[iRoot]] = pctParent_
+  parentCounts[[iRoot]] = parentCounts_
+  
+}
+
+
+x = rownames(pctParent[[1]])
+y = rownames(pctParent[[2]])
+
+x[!(x %in% y)]
+
+
+# merge all pctParent by node, regardless of length of the list
+pctParent = Reduce(function(x, y) merge(x, y, by = "row.names", all = T), pctParent)
+parentCounts = Reduce(function(x, y) merge(x, y, by = "row.names", all = T), parentCounts)
+
+row.names(pctParent) = pctParent$Row.names
+row.names(parentCounts) = parentCounts$Row.names
+
+pctParent = dplyr::select(pctParent, -Row.names)
+parentCounts = dplyr::select(parentCounts, -Row.names)
+
+# once again, ensure same order of rownames and colnames
+pctParent = pctParent[match(rownames(pctParent), rownames(pctParent)), match(colnames(pctParent), design$sampleNameRoot)]
+parentCounts = parentCounts[match(rownames(parentCounts), rownames(pctParent)), match(colnames(parentCounts), design$sampleNameRoot)]
+
+# should I convert these into data tables??
+```
 
 # PREVIOUS BCELL ANALYSIS
 # Analysis
