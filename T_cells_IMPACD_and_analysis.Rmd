@@ -1974,7 +1974,7 @@ for (subset_ in row.names(pctParentNormalized)) {
   
   data = data.frame(sampleName = colnames(pctParentNormalized),
                     # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
-                    pctParentNormalized2 = as.numeric(pctParentNormalized[subset_,]), # for other modeling
+                    pctParentNormalized = as.numeric(pctParentNormalized[subset_,]), # for other modeling
                     weights = as.numeric(weightsNormalized[subset_,])
   )
   
