@@ -1959,13 +1959,15 @@ for (iRow in 1:nrow(designSPNormalized)) {
 
 
 ```{r run the full analysis}
-models = list()
+models = list(model1 = list(), model2 = list(), model3 = list(), model4 = list())
 #initialize a progress bar
 pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
 i = 0
 
 zeroCounts = c()
 # instead of checking this here, we should probably count the pct parents and parent and actual counts, add them as columns to the cellSubsets data frame and then loop over that
+
+
 
 for (subset_ in row.names(pctParentNormalized)) {
   # update the progress bar
@@ -1978,6 +1980,8 @@ for (subset_ in row.names(pctParentNormalized)) {
                     weights = as.numeric(weightsNormalized[subset_,])
   )
   
+  data = dplyr::filter(data, weights != 0)
+  
   
   if (sum(data$pctParentNormalized) == 0) {
     zeroCounts = c(zeroCounts, subset_)
@@ -1986,21 +1990,82 @@ for (subset_ in row.names(pctParentNormalized)) {
   
   data = merge(data, designSPNormalized, by.x = "sampleName", by.y = "sampleNameSPNormalized")
   
-  fit = glm(pctParentNormalized ~ compartment*timePoint, data = data, weights = data$weights)
+  fit = glm(pctParentNormalized ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
   
-  print(AIC(fit))
+  fit1 = glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  fit2 = glm(pctParentNormalized ~ compartment*timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  fit3 = glm(pctParentNormalized ~ compartment*timePoint*studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
   
-  models[[subset_]] = fit
+  # print(AIC(fit))
+  
+  models[[1]][[subset_]] = fit1
+  models[[2]][[subset_]] = fit2
+  models[[3]][[subset_]] = fit3
+  models[[4]][[subset_]] = fit
 }
 # close the progress bar
 close(pb)
 
-
-# ggplot(data = dplyr::filter(data, weights > 0), aes(x = timePoint, y = pctParentNormalized)) +
-#   geom_jitter() +
-#   facet_wrap(~compartment)
+# trouble shooting goes here
 
 
+ggplot(data = dplyr::filter(data, weights > 0), aes(x = timePoint, y = pctParentNormalized, color = studyGroup)) +
+  geom_jitter() +
+  geom_boxplot(alpha = 0.5) +
+  facet_wrap(~compartment)
+log_likelihood <- logLik(fit)
+num_parameters <- length(coef(fit))
+aic_manual <- 2 * num_parameters - 2 * as.numeric(log_likelihood)
+print(aic_manual)
+
+
+ emm <- emmeans(fit, ~ timePoint * studyGroup * compartment, cov.reduce = mean)
+
+contrasts_timePoints <- as.data.frame(contrast(emm, 
+                                  method = "pairwise", 
+                                  by = c("timePoint", "compartment"))
+)
+
+data$weights2 <- data$weights / sum(data$weights) * nrow(data)
+fit_simple <- glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data)
+
+# Check log-likelihood
+log_likelihood_simple <- logLik(fit_simple)
+print(log_likelihood_simple)
+
+# Calculate AIC for the simple model
+num_parameters_simple <- length(coef(fit_simple))
+aic_simple <- 2 * num_parameters_simple - 2 * as.numeric(log_likelihood_simple)
+print(aic_simple)
+
+fit_simple <- glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights2)
+
+# Check log-likelihood
+log_likelihood_simple <- logLik(fit_simple)
+print(log_likelihood_simple)
+
+# Calculate AIC for the simple model
+num_parameters_simple <- length(coef(fit_simple))
+aic_simple <- 2 * num_parameters_simple - 2 * as.numeric(log_likelihood_simple)
+print(aic_simple)
+
+hist(data$weights2)
+hist(data$weights)
+
+data$weights3 = data$weights2
+data$weights3[data$weights3 == 0] = 0.01
+
+
+fit_simple <- glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights3)
+
+# Check log-likelihood
+log_likelihood_simple <- logLik(fit_simple)
+print(log_likelihood_simple)
+
+# Calculate AIC for the simple model
+num_parameters_simple <- length(coef(fit_simple))
+aic_simple <- 2 * num_parameters_simple - 2 * as.numeric(log_likelihood_simple)
+print(aic_simple)               
 
 ```
 
@@ -2014,8 +2079,8 @@ for (subset_ in names(models)) {
   setTxtProgressBar(pb, i)
   
   contrasts = contrast::contrast(models[[subset_]], 
-                                 list(studyGroup = "DS", timePoint = c("T1", "T2", "T3"), compartment = c("all_Bcells", "antigen_specific")),
-                                 list(studyGroup = "TC", timePoint = c("T1", "T2", "T3"), compartment = c("all_Bcells", "antigen_specific"))
+                                 list(studyGroup = "DS", timePoint = c("T1", "T2", "T3"), compartment = c("global", "antigen_specific")),
+                                 list(studyGroup = "TC", timePoint = c("T1", "T2", "T3"), compartment = c("global", "antigen_specific"))
   )
   FC = as.numeric(contrasts$foldChange)
   pval = contrasts$Pvalue
