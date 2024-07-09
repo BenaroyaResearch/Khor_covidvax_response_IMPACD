@@ -1980,8 +1980,8 @@ for (subset_ in row.names(pctParentNormalized)) {
                     weights = as.numeric(weightsNormalized[subset_,])
   )
   
-  data = dplyr::filter(data, weights != 0)
-  
+  # data = dplyr::filter(data, weights != 0)
+  data$weights[data$weights == 0] = 1e-10
   
   if (sum(data$pctParentNormalized) == 0) {
     zeroCounts = c(zeroCounts, subset_)
@@ -1990,13 +1990,11 @@ for (subset_ in row.names(pctParentNormalized)) {
   
   data = merge(data, designSPNormalized, by.x = "sampleName", by.y = "sampleNameSPNormalized")
   
-  fit = glm(pctParentNormalized ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
-  
-  fit1 = glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+    fit1 = glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
   fit2 = glm(pctParentNormalized ~ compartment*timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
   fit3 = glm(pctParentNormalized ~ compartment*timePoint*studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
   
-  # print(AIC(fit))
+  fit = glm(pctParentNormalized ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
   
   models[[1]][[subset_]] = fit1
   models[[2]][[subset_]] = fit2
@@ -2005,69 +2003,59 @@ for (subset_ in row.names(pctParentNormalized)) {
 }
 # close the progress bar
 close(pb)
-
-# trouble shooting goes here
-
-
-ggplot(data = dplyr::filter(data, weights > 0), aes(x = timePoint, y = pctParentNormalized, color = studyGroup)) +
-  geom_jitter() +
-  geom_boxplot(alpha = 0.5) +
-  facet_wrap(~compartment)
-log_likelihood <- logLik(fit)
-num_parameters <- length(coef(fit))
-aic_manual <- 2 * num_parameters - 2 * as.numeric(log_likelihood)
-print(aic_manual)
-
-
- emm <- emmeans(fit, ~ timePoint * studyGroup * compartment, cov.reduce = mean)
-
-contrasts_timePoints <- as.data.frame(contrast(emm, 
-                                  method = "pairwise", 
-                                  by = c("timePoint", "compartment"))
-)
-
-data$weights2 <- data$weights / sum(data$weights) * nrow(data)
-fit_simple <- glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data)
-
-# Check log-likelihood
-log_likelihood_simple <- logLik(fit_simple)
-print(log_likelihood_simple)
-
-# Calculate AIC for the simple model
-num_parameters_simple <- length(coef(fit_simple))
-aic_simple <- 2 * num_parameters_simple - 2 * as.numeric(log_likelihood_simple)
-print(aic_simple)
-
-fit_simple <- glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights2)
-
-# Check log-likelihood
-log_likelihood_simple <- logLik(fit_simple)
-print(log_likelihood_simple)
-
-# Calculate AIC for the simple model
-num_parameters_simple <- length(coef(fit_simple))
-aic_simple <- 2 * num_parameters_simple - 2 * as.numeric(log_likelihood_simple)
-print(aic_simple)
-
-hist(data$weights2)
-hist(data$weights)
-
-data$weights3 = data$weights2
-data$weights3[data$weights3 == 0] = 0.01
-
-
-fit_simple <- glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights3)
-
-# Check log-likelihood
-log_likelihood_simple <- logLik(fit_simple)
-print(log_likelihood_simple)
-
-# Calculate AIC for the simple model
-num_parameters_simple <- length(coef(fit_simple))
-aic_simple <- 2 * num_parameters_simple - 2 * as.numeric(log_likelihood_simple)
-print(aic_simple)               
-
 ```
+
+```{r explore model choices}
+# let's see which models are the best
+AICs = c()
+for (i in 1:4) {
+  AICs_ = sapply(models[[i]], AIC)
+  AICs_ = data.frame(model = i, subset = names(models[[i]]), AIC = AICs_)
+  
+  AICs = rbind(AICs, AICs_)
+}
+
+
+# make a density plot of the AIC values, color by model
+ggplot(AICs, aes(x = AIC, fill = factor(model))) + 
+  geom_density(alpha = 0.5) + 
+  # facet_wrap(~model) +
+  theme_minimal()
+
+
+winners = c()
+deltas = c()
+for (subset_ in names(models[[1]]) ) {
+  AICs_ = c( AIC(models[[1]][[subset_]]), AIC(models[[2]][[subset_]]), AIC(models[[3]][[subset_]]), AIC(models[[4]][[subset_]]) )
+
+  
+  winner = data.frame(subset = subset_ , model = which(AICs_ == min(AICs_)))
+  delta_ = data.frame(subset = subset_, model = c(1,2,3,4), delta = AICs_ - min(AICs_))
+  winners = rbind(winners, winner)
+  deltas = rbind(deltas, delta_)
+}
+
+table(winners$model)
+
+ggplot(deltas, aes(x = delta)) + 
+  geom_density(alpha = 0.5) + 
+  facet_wrap(~model, scales = "free") +
+  theme_minimal()
+
+sum(dplyr::filter(deltas, model == 4)$delta > 10)
+
+
+# conclusion:
+# - 2/3 of the times model 4 (the most complex one), is not the best model
+# - but, model 4 is the most consistent it seams, the max delta(AIC)s between the winning model and model 4 is 70
+# - the max delta(AIC)s between the winning model and the other models can easily go up to >1000
+# - I think for now, I will continue with model 4 and see how the results look like, maybe after a meeting with Bernard I will be able to justify using the "best" model
+
+# The Inf AICs were a result of the weighting - particular samples with weight 0.
+# - removing them was not a good idea, as they sometimes that would remove all samples from a condition (e.g. no antigen specific ones), and that would require a different model
+# - so I ended up setting them to very small
+```
+
 
 
 ```{r generate contrasts for the models}
