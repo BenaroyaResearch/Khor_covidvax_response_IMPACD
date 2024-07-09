@@ -1955,6 +1955,15 @@ for (iRow in 1:nrow(designSPNormalized)) {
 
 ```
 
+```{r setup matrices for modeling only spike}
+
+designSP = dplyr::filter(design, condition == "SP")
+
+pctParentSP = pctParent[ , designSP$sampleNameRoot]
+weightsSP = weights[ , designSP$sampleNameRoot]
+
+```
+
 ## Modeling
 
 
@@ -1969,32 +1978,45 @@ zeroCounts = c()
 
 
 
-for (subset_ in row.names(pctParentNormalized)) {
+for (subset_ in row.names(pctParentSP)) {
   # update the progress bar
   i = i + 1
   setTxtProgressBar(pb, i)
   
-  data = data.frame(sampleName = colnames(pctParentNormalized),
-                    # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
-                    pctParentNormalized = as.numeric(pctParentNormalized[subset_,]), # for other modeling
-                    weights = as.numeric(weightsNormalized[subset_,])
+  # using the spike normalization
+  # data = data.frame(sampleName = colnames(pctParentNormalized),
+  #                   # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+  #                   pctParentNormalized = as.numeric(pctParentNormalized[subset_,]), # for other modeling
+  #                   weights = as.numeric(weightsNormalized[subset_,])
+  # )
+  
+  data = data.frame(sampleName = colnames(pctParentSP),
+                    pctParent = as.numeric(pctParentSP[subset_,]),
+                    weights = as.numeric(weightsSP[subset_,])
   )
   
-  # data = dplyr::filter(data, weights != 0)
+  # # data = dplyr::filter(data, weights != 0)
   data$weights[data$weights == 0] = 1e-10
   
-  if (sum(data$pctParentNormalized) == 0) {
+  if (sum(data$pctParent) == 0) {
     zeroCounts = c(zeroCounts, subset_)
     next
   }
   
-  data = merge(data, designSPNormalized, by.x = "sampleName", by.y = "sampleNameSPNormalized")
+  # data = merge(data, designSPNormalized, by.x = "sampleName", by.y = "sampleNameSPNormalized")
+  data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
   
-    fit1 = glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
-  fit2 = glm(pctParentNormalized ~ compartment*timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
-  fit3 = glm(pctParentNormalized ~ compartment*timePoint*studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  # fit1 = glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  # fit2 = glm(pctParentNormalized ~ compartment*timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  # fit3 = glm(pctParentNormalized ~ compartment*timePoint*studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  # # this is the model that includes all the interactions
+  # fit = glm(pctParentNormalized ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
   
-  fit = glm(pctParentNormalized ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
+   fit1 = glm(pctParent ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  fit2 = glm(pctParent ~ compartment*timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  fit3 = glm(pctParent ~ compartment*timePoint*studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  
+  fit = glm(pctParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
   
   models[[1]][[subset_]] = fit1
   models[[2]][[subset_]] = fit2
@@ -2023,6 +2045,7 @@ ggplot(AICs, aes(x = AIC, fill = factor(model))) +
   theme_minimal()
 
 
+# find the winnig model for each subset
 winners = c()
 deltas = c()
 for (subset_ in names(models[[1]]) ) {
@@ -2054,101 +2077,99 @@ sum(dplyr::filter(deltas, model == 4)$delta > 10)
 # The Inf AICs were a result of the weighting - particular samples with weight 0.
 # - removing them was not a good idea, as they sometimes that would remove all samples from a condition (e.g. no antigen specific ones), and that would require a different model
 # - so I ended up setting them to very small
+
+selectedModel = 4
 ```
 
 
+## Contrasts DS vs TC
 
 ```{r generate contrasts for the models}
 stats = c()
 pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
 i = 0
-for (subset_ in names(models)) {
+for (subset_ in names(models[[selectedModel]])) {
   i = i + 1
   setTxtProgressBar(pb, i)
   
-  contrasts = contrast::contrast(models[[subset_]], 
-                                 list(studyGroup = "DS", timePoint = c("T1", "T2", "T3"), compartment = c("global", "antigen_specific")),
-                                 list(studyGroup = "TC", timePoint = c("T1", "T2", "T3"), compartment = c("global", "antigen_specific"))
-  )
-  FC = as.numeric(contrasts$foldChange)
-  pval = contrasts$Pvalue
+  emm <- emmeans(models[[selectedModel]][[subset_]], ~ timePoint * studyGroup * compartment, cov.reduce = mean)
+
+  contrasts_ <- contrast(emm, method = "pairwise", by = c("timePoint", "compartment"))
+  contrasts_ = as.data.frame(contrasts_)
   
-  contrasts_names = paste0(contrasts$compartment, "_", contrasts$timePoint, "_DS_vs_TC")
+  contrasts_$subset = subset_
   
-  stats_ = data.frame(subset = subset_,
-                      contrast = contrasts_names,
-                      FC = FC,
-                      pValue = pval
-                     )
-  
-  stats = rbind(stats, stats_)
+  stats = rbind(stats, contrasts_)
 }
 # close the progress bar
 close(pb)
 
+```
+
+```{r combine with modifier}
+
+stats = merge(stats, subsets, by = "subset")
 
 ```
 
-
-```{r run multiple test correction and add level 1 results}
+```{r run multiple test correction and split out level 1 results}
 level1Results = c()
 
+stats$comparison = paste(stats$timePoint, stats$compartment, sep = "_")
+
 # for each unique contrast run multiple test correction on the p-values
-for (contrast_ in unique(stats$contrast)) {
-  stats_ = dplyr::filter(stats, contrast == contrast_)
-  pvals = stats_$pValue
-  pvals_corrected = p.adjust(pvals, method = "BH")
-  stats$fdr[stats$contrast == contrast_] = pvals_corrected
-  
-  level1Results_ = dplyr::filter(stats, contrast == contrast_, subset %in% dplyr::filter(cellSubsets, depth == 1)$subset )
-  level1Results_$fdr = p.adjust(level1Results_$pValue, method = "BH")
-  level1Results = rbind(level1Results, level1Results_)
-  
+for (comparison_ in unique(stats$comparison)) {
+  stats$fdr[stats$comparison == comparison_] = p.adjust(stats$p.value[stats$comparison == comparison_], method = "BH")
 }
+
+for (comparison_ in unique(stats$comparison)) {
+  level1Results_ = dplyr::filter(stats, comparison == comparison_, depth == 1)
+  level1Results_$fdr = p.adjust(level1Results_$p.value, method = "BH")
+  level1Results = rbind(level1Results, level1Results_)
+}
+
 ```
+
+```{r make an "all stats structure"}
+allStats = list()
+
+allStats[["DS_vs_TC"]] = stats
+allStats[["DS_vs_TC_level1"]] = level1Results
+```
+
+
 ### Export to spreadsheets
 ```{r write results to excel files}
 
-
 wb <- createWorkbook()
-for (contrast_ in unique(level1Results$contrast)) {
-  
-  top.table = dplyr::filter(level1Results, contrast == contrast_) %>%
+for (comparison_ in unique(level1Results$comparison)) {
+  top.table = dplyr::filter(level1Results, comparison == comparison_) %>%
+    dplyr::select(-modifier1, -modifier2) %>%
     dplyr::arrange(fdr)
   
   # if (nrow(top.table) == 0) {
   #   next
   # }
-  
-  top.table$logFC = log2(top.table$FC)
 
-  
   # Write results to Excel file
-  addWorksheet(wb, sheetName = contrast_)
-  writeData(wb, sheet = contrast_, x = top.table[, c("subset", "logFC", "pValue", "fdr")])
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
   
 }
-saveWorkbook(wb, file = paste0("results/","Bcells_level1_stats.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_level1_stats.xlsx"), overwrite = TRUE)
 
 wb <- createWorkbook()
-for (contrast_ in unique(stats$contrast)) {
+for (comparison_ in unique(stats$comparison)) {
   
-  top.table = dplyr::filter(stats, contrast == contrast_, fdr <= 0.05) %>%
+  top.table = dplyr::filter(stats, comparison == comparison_) %>%
     dplyr::arrange(fdr)
   
-  # if (nrow(top.table) == 0) {
-  #   next
-  # }
-  
-  top.table$logFC = log2(top.table$FC)
-  
-  
   # Write results to Excel file
-  addWorksheet(wb, sheetName = contrast_)
-  writeData(wb, sheet = contrast_, x = top.table[, c("subset", "logFC", "pValue", "fdr")])
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
   
 }
-saveWorkbook(wb, file = paste0("results/","Bcells_full_stats.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = paste0("results/Tcells","Tcells_DS_vs_TC_all_stats.xlsx"), overwrite = TRUE)
 
 
 ```
