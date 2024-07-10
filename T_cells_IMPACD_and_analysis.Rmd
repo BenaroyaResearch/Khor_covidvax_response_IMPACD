@@ -1801,7 +1801,7 @@ for (iRoot in 1:length(roots)) {
 
 pctParent = list()
 parentCounts = list()
-
+popCounts = list()
 
 leaf_nodes
 
@@ -1826,12 +1826,15 @@ for (iRoot in 1:length(roots)) {
   
   pctParent_ = spread(dplyr::select(counts_, name, PercentParent, subset), key = name, value = PercentParent)
   parentCounts_ = spread(dplyr::select(counts_, name, ParentCount, subset), key = name, value = ParentCount)
+  popCounts_ = spread(dplyr::select(counts_, name, Count, subset), key = name, value = Count)
   
   rownames(pctParent_) = pctParent_$subset
   rownames(parentCounts_) = parentCounts_$subset
+  rownames(popCounts_) = popCounts_$subset
   
   pctParent_ = dplyr::select(pctParent_, -subset)
   parentCounts_ = dplyr::select(parentCounts_, -subset)
+  popCounts_ = dplyr::select(popCounts_, -subset)
   
   # ensure rownames and colnames are in the same order
   # parentCounts_ = parentCounts_[match(rownames(parentCounts_), rownames(pctParent_)), match(colnames(pctParent_), colnames(parentCounts_))]
@@ -1841,12 +1844,14 @@ for (iRoot in 1:length(roots)) {
     if (colnames(pctParent_)[iCol] %in% design$fcsName) {
        colnames(pctParent_)[iCol] = design$sampleNameRoot[design$fcsName == colnames(pctParent_)[iCol] & design$root == roots[iRoot]]
        colnames(parentCounts_)[iCol] = design$sampleNameRoot[design$fcsName == colnames(parentCounts_)[iCol] & design$root == roots[iRoot]]
+       colnames(popCounts_)[iCol] = design$sampleNameRoot[design$fcsName == colnames(popCounts_)[iCol] & design$root == roots[iRoot]]
     }
 
   }
   
   pctParent[[iRoot]] = pctParent_
   parentCounts[[iRoot]] = parentCounts_
+  popCounts[[iRoot]] = popCounts_
   
 }
 
@@ -1860,12 +1865,15 @@ x[!(x %in% y)]
 # merge all pctParent by node, regardless of length of the list
 pctParent = Reduce(function(x, y) merge(x, y, by = "row.names", all = T), pctParent)
 parentCounts = Reduce(function(x, y) merge(x, y, by = "row.names", all = T), parentCounts)
+popCounts = Reduce(function(x, y) merge(x, y, by = "row.names", all = T), popCounts)
 
 row.names(pctParent) = pctParent$Row.names
 row.names(parentCounts) = parentCounts$Row.names
+row.names(popCounts) = popCounts$Row.names
 
 pctParent = dplyr::select(pctParent, -Row.names)
 parentCounts = dplyr::select(parentCounts, -Row.names)
+popCounts = dplyr::select(popCounts, -Row.names)
 
 # ensure same order of rownames and colnames in the data matrices and the design
 subsets = dplyr::arrange(subsets, depth, leafNode)
@@ -1874,6 +1882,7 @@ design = dplyr::arrange(design, ALId, condition, root)
 
 pctParent = pctParent[match(subsets$subset, rownames(pctParent)), match(design$sampleNameRoot, colnames(pctParent))]
 parentCounts = parentCounts[match(rownames(parentCounts), rownames(pctParent)), match(colnames(parentCounts), design$sampleNameRoot)]
+popCounts = popCounts[match(rownames(popCounts), rownames(pctParent)), match(colnames(popCounts), design$sampleNameRoot)]
 
 # might make sense to turn this from data frame to data table
 # pctParent = as.data.table(pctParent)
@@ -2114,6 +2123,74 @@ close(pb)
 stats = merge(stats, subsets, by = "subset")
 
 ```
+
+```{r expand the stats}
+comparisons = unique(stats$comparison)
+
+summaryStats = c()
+for (comparison_ in comparisons) {
+  control_group_ = "TC"
+  study_group_ = "DS"
+  
+  stats_ = stats %>% 
+    dplyr::filter(comparison == comparison_) %>%
+    dplyr::select(comparison, subset, timePoint, compartment)
+  
+  compartment_ = unique(stats_$compartment)
+  timePoint_ = unique(stats_$timePoint)
+  
+  control_samples = dplyr::filter(designSP, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+  study_samples = dplyr::filter(designSP, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+  
+  
+  counts_control = popCounts[stats_$subset, control_samples]
+  counts_study = popCounts[stats_$subset , study_samples]
+  pctParent_control = pctParent[stats_$subset, control_samples]
+  pctParent_study = pctParent[stats_$subset, study_samples]
+
+  weights_control = weights[stats_$subset, control_samples]
+  weights_study = weights[stats_$subset, study_samples]
+  
+  # calculate the median and sd of the counts
+  # we have to make sure that we do this based on only the samples that had a 
+  # nonzero count in the parent population (which is what we use the weights for)
+  for (iSubset in 1:nrow(stats_) ) {
+    controls_idx = weights_control[iSubset, ] > 0
+    study_idx = weights_study[iSubset, ] > 0
+    
+    counts_control_subset = as.numeric(counts_control[iSubset, controls_idx])
+    counts_study_subset = as.numeric(counts_study[iSubset, study_idx])
+    
+    pctParent_control_subset = as.numeric(pctParent_control[iSubset, controls_idx])
+    pctParent_study_subset = as.numeric(pctParent_study[iSubset, study_idx])
+    
+    stats_$medianCountsControl[iSubset] = median(counts_control_subset)
+    stats_$meanCountsControl[iSubset] =   mean(counts_control_subset)
+    stats_$sdCountsControl[iSubset] =     sd(counts_control_subset)
+    stats_$medianCountsStudy[iSubset] =   median(counts_study_subset)
+    stats_$meanCountsStudy[iSubset] =     mean(counts_study_subset)
+    stats_$sdCountsStudy[iSubset] =       sd(counts_study_subset)
+  
+    stats_$medianPctParentControl[iSubset] = median(pctParent_control_subset)
+    stats_$meanPctParentControl[iSubset] =   mean(pctParent_control_subset)
+    stats_$sdPctParentControl[iSubset] =     sd(pctParent_control_subset)
+    stats_$medianPctParentStudy[iSubset] =   median(pctParent_study_subset)
+    stats_$meanPctParentStudy[iSubset] =   mean(pctParent_study_subset)
+    stats_$sdPctParentStudy[iSubset] =       sd(pctParent_study_subset)
+    
+  }
+
+  #merge into stats
+  summaryStats = rbind(summaryStats, stats_)
+}
+
+summaryStats = dplyr::select(summaryStats, -timePoint, -compartment)
+
+stats = merge(stats, summaryStats, by = c("comparison", "subset"))
+
+```
+
+
 
 ```{r run multiple test correction and split out level 1 results}
 level1Results = c()
@@ -2448,612 +2525,16 @@ for (subset_ in unique(data$subset)) {
 
 ```
 
-
-
-### Heatmaps for each contrast
-```{r heat maps for each contrast }
-for (contrast_ in unique(stats$contrast)) {
-  contrast_
-  study_group = strsplit(contrast_, "_")[[1]][4]
-  ref_group = strsplit(contrast_, "_")[[1]][6]
-  
-  
-  time_point = strsplit(contrast_, "_")[[1]][3]
-  compartment_ = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = "_")
-  compartment_name = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = " ")
-  
-  
-  
-  top.table = dplyr::filter(stats, contrast == contrast_, fdr <= 0.05) %>%
-    dplyr::arrange(desc(abs(FC)))
-  
-  top.table$logFC = log2(top.table$FC)
-  
-  design_ = dplyr::filter(design, studyGroup %in% c(study_group, ref_group), 
-                          timePoint == time_point,
-                          compartment == compartment_)
-  
-  reorder = order(design_$studyGroup, design_$ageAtDraw, design_$sex)
-  design_ = design_[reorder, ]
-  
-  pctParent_ = pctParent[match(top.table$subset, rownames(pctParent)), 
-                         match(design_$sampleName, colnames(pctParent))]
-  
-    
-  labels = row.names(pctParent_)
-    
-  tp = t(scale(t(pctParent_)))
-    
-  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
-                                    timePoint = design_$timePoint,
-                                    compartment = design_$compartment,
-                                    sex = design_$sex,
-                                    age = design_$ageAtDraw), 
-                          col = list(patientType = colors$studyGroup,
-                                     timePoint = colors$timePoint,
-                                     compartment = colors$compartment,
-                                     sex = colors$sex,
-                                     age = colors$ageAtDraw)
-  )
-  
-  showRowNames = length(labels) < 20
-  
-  hm = Heatmap(tp, 
-               show_column_names = FALSE, 
-               show_row_names = showRowNames, 
-               cluster_columns = FALSE, 
-               name = "z scaled pct parent", # legend 
-               top_annotation = ha, 
-               col = colors$heatmap, 
-               cluster_rows = TRUE, 
-               column_title = paste0("significant populations from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_name), # title
-               show_row_dend = FALSE,
-               na_col = "grey")
-    
-  # plot(hm)
-    
-png(file.path("plots/Bcells/", paste0("hm_", contrast_, ".png")), height= 6, width = 9, units = "in", res = 300)
-  print(hm)
-  invisible(dev.off())
-  
-}
-```
-
-### Contrast heatmaps across all samples
-
-```{r heat maps for each contrast }
-for (contrast_ in unique(stats$contrast)) {
-  contrast_
-  study_group = strsplit(contrast_, "_")[[1]][4]
-  ref_group = strsplit(contrast_, "_")[[1]][6]
-  
-  
-  time_point = strsplit(contrast_, "_")[[1]][3]
-  compartment_ = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = "_")
-  compartment_name = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = " ")
-  
-  
-  
-  top.table = dplyr::filter(stats, contrast == contrast_, fdr <= 0.05) %>%
-    dplyr::arrange(desc(abs(FC)))
-  
-  top.table$logFC = log2(top.table$FC)
-  
-  design_ = dplyr::filter(design, studyGroup %in% c(study_group, ref_group), 
-                          compartment == compartment_)
-  
-  reorder = order(design_$timePoint, design_$studyGroup, design_$ageAtDraw, design_$sex)
-  design_ = design_[reorder, ]
-  
-  pctParent_ = pctParent[match(top.table$subset, rownames(pctParent)), 
-                         match(design_$sampleName, colnames(pctParent))]
-  
-    
-  labels = row.names(pctParent_)
-    
-  tp = t(scale(t(pctParent_)))
-    
-  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
-                                    timePoint = design_$timePoint,
-                                    compartment = design_$compartment,
-                                    sex = design_$sex,
-                                    age = design_$ageAtDraw), 
-                          col = list(patientType = colors$studyGroup,
-                                     timePoint = colors$timePoint,
-                                     compartment = colors$compartment,
-                                     sex = colors$sex,
-                                     age = colors$ageAtDraw)
-  )
-  
-  showRowNames = length(labels) < 20
-  
-  hm = Heatmap(tp, 
-               show_column_names = FALSE, 
-               show_row_names = showRowNames, 
-               cluster_columns = FALSE, 
-               name = "z scaled pct parent", # legend 
-               top_annotation = ha, 
-               col = colors$heatmap, 
-               cluster_rows = TRUE, 
-               column_title = paste0("significant populations from  ", study_group, " vs ", ref_group, " in " , compartment_name), # title
-               show_row_dend = FALSE,
-               na_col = "grey")
-    
-  # plot(hm)
-    
-png(file.path("plots/Bcells/", paste0("hm_", contrast_, "_all_timepoints.png")), height= 6, width = 15, units = "in", res = 300)
-  print(hm)
-  invisible(dev.off())
-  
-}
-```
-
-## IgG+ and IgD+ highlights
-
-
-```{r IgG spreadsheets}
-# start with IgG+
-subsetsIgG = dplyr::filter(cellSubsets, str_detect(modifier1, "IgG"), depth == 2)
-
-wb <- createWorkbook()
-for (contrast_ in unique(stats$contrast)) {
-  
-  top.table = dplyr::filter(stats, contrast == contrast_, subset %in% subsetsIgG$subset) %>%
-    dplyr::arrange(fdr)
-  
-  # if (nrow(top.table) == 0) {
-  #   next
-  # }
-  
-  top.table$logFC = log2(top.table$FC)
-  
-  
-  # Write results to Excel file
-  addWorksheet(wb, sheetName = contrast_)
-  writeData(wb, sheet = contrast_, x = top.table[, c("subset", "logFC", "pValue", "fdr")])
-  
-}
-saveWorkbook(wb, file = paste0("results/","Bcells_IgG+_subsets.xlsx"), overwrite = TRUE)
-
-# next IgD+
-subsetsIgD = dplyr::filter(cellSubsets, str_detect(modifier1, "IgD"), depth == 2)
-
-wb <- createWorkbook()
-for (contrast_ in unique(stats$contrast)) {
-  
-  top.table = dplyr::filter(stats, contrast == contrast_, subset %in% subsetsIgD$subset) %>%
-    dplyr::arrange(fdr)
-  
-  # if (nrow(top.table) == 0) {
-  #   next
-  # }
-  
-  top.table$logFC = log2(top.table$FC)
-  
-  
-  # Write results to Excel file
-  addWorksheet(wb, sheetName = contrast_)
-  writeData(wb, sheet = contrast_, x = top.table[, c("subset", "logFC", "pValue", "fdr")])
-  
-}
-saveWorkbook(wb, file = paste0("results/","Bcells_IgD+_subsets.xlsx"), overwrite = TRUE)
-
-```
-
-### Heatmaps
-```{r make heatmaps for IgG+ and IgD+}
-
-for (contrast_ in unique(level1Results$contrast)) {
-  contrast_
-  study_group = strsplit(contrast_, "_")[[1]][4]
-  ref_group = strsplit(contrast_, "_")[[1]][6]
-  
-  
-  time_point = strsplit(contrast_, "_")[[1]][3]
-  compartment_ = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = "_")
-  compartment_name = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = " ")
-  
-  top.table = dplyr::filter(stats, contrast == contrast_, subset %in% subsetsIgG$subset) %>%
-    dplyr::arrange(fdr)
-  
-  if (nrow(top.table) == 0) {
-    next
-  }
-  
-  top.table$logFC = log2(top.table$FC)
-  
-  design_ = dplyr::filter(design, studyGroup %in% c(study_group, ref_group), 
-                          timePoint == time_point,
-                          compartment == compartment_)
-  
-  reorder = order(design_$studyGroup, design_$ageAtDraw, design_$sex)
-  design_ = design_[reorder, ]
-
-  
-  pctParent_ = pctParent[match(top.table$subset, rownames(pctParent)), 
-                         match(design_$sampleName, colnames(pctParent))]
-  
-  
-  labels = row.names(pctParent_)
-  
-  tp = t(scale(t(pctParent_)))
-  
-  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
-                                    timePoint = design_$timePoint,
-                                    compartment = design_$compartment,
-                                    sex = design_$sex,
-                                    age = design_$ageAtDraw), 
-                          col = list(patientType = colors$studyGroup,
-                                     timePoint = colors$timePoint,
-                                     compartment = colors$compartment,
-                                     sex = colors$sex,
-                                     age = colors$ageAtDraw)
-  )
-  
-  showRowNames = length(labels) < 20
-  
-  hm = Heatmap(tp, 
-               show_column_names = FALSE, 
-               show_row_names = TRUE, 
-               cluster_columns = FALSE, 
-               name = "z scaled pct parent", # legend 
-               top_annotation = ha, 
-               col = colors$heatmap, 
-               cluster_rows = TRUE, 
-               column_title = paste0("All IgG+ nodes from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_name), # title
-               show_row_dend = FALSE,
-               na_col = "grey")
-  
-  # plot(hm)
-  
-  png(file.path("plots/Bcells/", paste0("hm_IgG_", contrast_, ".png")), height= 6, width = 9, units = "in", res = 300)
-  print(hm)
-  invisible(dev.off())
-  
-}
-
-for (contrast_ in unique(level1Results$contrast)) {
-  contrast_
-  study_group = strsplit(contrast_, "_")[[1]][4]
-  ref_group = strsplit(contrast_, "_")[[1]][6]
-  
-  
-  time_point = strsplit(contrast_, "_")[[1]][3]
-  compartment_ = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = "_")
-  compartment_name = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = " ")
-  
-  top.table = dplyr::filter(stats, contrast == contrast_, subset %in% subsetsIgD$subset) %>%
-    dplyr::arrange(fdr)
-  
-  if (nrow(top.table) == 0) {
-    next
-  }
-  
-  top.table$logFC = log2(top.table$FC)
-  
-  design_ = dplyr::filter(design, studyGroup %in% c(study_group, ref_group), 
-                          timePoint == time_point,
-                          compartment == compartment_)
-  
-  reorder = order(design_$studyGroup, design_$ageAtDraw, design_$sex)
-  design_ = design_[reorder, ]
-
-  
-  pctParent_ = pctParent[match(top.table$subset, rownames(pctParent)), 
-                         match(design_$sampleName, colnames(pctParent))]
-  
-  
-  labels = row.names(pctParent_)
-  
-  tp = t(scale(t(pctParent_)))
-  
-  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
-                                    timePoint = design_$timePoint,
-                                    compartment = design_$compartment,
-                                    sex = design_$sex,
-                                    age = design_$ageAtDraw), 
-                          col = list(patientType = colors$studyGroup,
-                                     timePoint = colors$timePoint,
-                                     compartment = colors$compartment,
-                                     sex = colors$sex,
-                                     age = colors$ageAtDraw)
-  )
-  
-  showRowNames = length(labels) < 20
-  
-  hm = Heatmap(tp, 
-               show_column_names = FALSE, 
-               show_row_names = TRUE, 
-               cluster_columns = FALSE, 
-               name = "z scaled pct parent", # legend 
-               top_annotation = ha, 
-               col = colors$heatmap, 
-               cluster_rows = TRUE, 
-               column_title = paste0("All IgD+ nodes from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_name), # title
-               show_row_dend = FALSE,
-               na_col = "grey")
-  
-  # plot(hm)
-  
-  png(file.path("plots/Bcells/", paste0("hm_IgD_", contrast_, ".png")), height= 6, width = 9, units = "in", res = 300)
-  print(hm)
-  invisible(dev.off())
-  
-}
-
-
-```
-
-### Boxplots
-
-```{r boxplots for IgG+}
-
-# start with IgG+
-
-data = pctParent[match(subsetsIgG$subset, rownames(pctParent)), ]
-
-# convert data to long format, use column names as sample names, and row names as subset names
-data = data.frame(data)
-data$subset = rownames(data)
-data = tidyr::gather(data, key = "sampleName", value = "pctParent", -subset)
-
-
-data = merge(data, design, by = "sampleName")
-
-# predict the values using the correct model by using subset column to pull from the models list
-data$predicted = NA
-for (subset_ in unique(data$subset)) {
-  data$predicted[data$subset == subset_] = predict(models[[subset_]], newdata = data[data$subset == subset_, ], type = "response")
-}
-
-data$weights = NA
-
-# get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
-for (subset_ in unique(data$subset)) {
-  data$weights[data$subset == subset_] = unlist(weights[subset_, match(data$sampleName[data$subset == subset_], colnames(weights))])
-}
-
-hist(data$weights)
-
-
-# add the stats for adding signficance symbols
-stats_ = dplyr::filter(stats, subset %in% subsetsIgG$subset)
-# grep the time point from the contrast column
-stats_$timePoint = gsub(".*_(T[0-9])_.*", "\\1", stats_$contrast)
-# add the compartment
-stats_$compartment = if_else(str_detect(stats_$contrast, "all"), "all_Bcells", "antigen_specific")
-stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
-stats_ = dplyr::filter(stats_, label != "")
-
-# summarize data, calculate the median for each subset, timepoint compartment and study group
-data_summary = data %>%
-  dplyr::filter(weights > 0) %>%
-  dplyr::group_by(subset, timePoint, compartment, studyGroup) %>%
-  dplyr::summarize(group_median_pct_parent = median(pctParent))
-
-stats_$group_1_median_pct_parent = stats_$group_2_median_pct_parent = NA
-for (i in 1:nrow(stats_)) {
-  stats_$group_1_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
-                                                                          data_summary$timePoint == stats_$timePoint[i] & 
-                                                                          data_summary$compartment == stats_$compartment[i] & 
-                                                                          data_summary$studyGroup == "DS"]
-  stats_$group_2_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
-                                                                          data_summary$timePoint == stats_$timePoint[i] & 
-                                                                          data_summary$compartment == stats_$compartment[i] & 
-                                                                          data_summary$studyGroup == "TC"]
-}
-
-
-stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
-# stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
-stats_$signif_position = 105
-stats_$signif_symbol = 110
-stats_$studyGroup = NA
-
-bar_width <- 0.2
-
-# this is needed to convert the time points to numeric for ggplot for plotting it all in the same plot
-data$timePoint = as.numeric(gsub("T", "", data$timePoint))
-stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
-
-ggplot(dplyr::filter(data, weights>0), 
-       aes(x = as.factor(timePoint), y = pctParent, fill = studyGroup)) + 
-  theme_bw() +
-  geom_boxplot(color = "black", outlier.shape = NA, alpha = 0.5) +
-  geom_jitter(shape = 21, size = 1, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
-  # geom_jitter(aes(size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) +
-  geom_point(aes(y = predicted), size = 1, shape = 15, color = "darkred", position=position_dodge(width=0.75)) +
-  scale_fill_manual(values = colors$studyGroupShort) +
-  scale_color_manual(values = colors$studyGroupShort) +
-  facet_grid(subset~compartment) +
-  labs(x = "Time point", y = "Percent parent", title = "All IgG+ subsets with predictors", size = "log10(weights)") +
-  theme(legend.position = "right")  +
-  geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 3, vjust = 0.5) +
-  geom_segment(data = stats_, aes(x = timePoint - bar_width,
-                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
-  scale_y_continuous(expand = c(0.05, 0.2)) +
-  scale_x_discrete(labels = timepoint_labels)
-
-ggsave(file = "plots/Bcells/boxplot_IgG.png", width = 8, height = 30, units = "in", dpi = 300)
-```
-
-```{r boxplots for IgG+ and IgD+}
-
-# start with IgD+
-
-data = pctParent[match(subsetsIgD$subset, rownames(pctParent)), ]
-
-# convert data to long format, use column names as sample names, and row names as subset names
-data = data.frame(data)
-data$subset = rownames(data)
-data = tidyr::gather(data, key = "sampleName", value = "pctParent", -subset)
-
-
-data = merge(data, design, by = "sampleName")
-
-# predict the values using the correct model by using subset column to pull from the models list
-data$predicted = NA
-for (subset_ in unique(data$subset)) {
-  data$predicted[data$subset == subset_] = predict(models[[subset_]], newdata = data[data$subset == subset_, ], type = "response")
-}
-
-data$weights = NA
-
-# get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
-for (subset_ in unique(data$subset)) {
-  data$weights[data$subset == subset_] = unlist(weights[subset_, match(data$sampleName[data$subset == subset_], colnames(weights))])
-}
-
-hist(data$weights)
-
-
-# add the stats for adding signficance symbols
-stats_ = dplyr::filter(stats, subset %in% subsetsIgD$subset)
-# grep the time point from the contrast column
-stats_$timePoint = gsub(".*_(T[0-9])_.*", "\\1", stats_$contrast)
-# add the compartment
-stats_$compartment = if_else(str_detect(stats_$contrast, "all"), "all_Bcells", "antigen_specific")
-stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
-stats_ = dplyr::filter(stats_, label != "")
-
-# summarize data, calculate the median for each subset, timepoint compartment and study group
-data_summary = data %>%
-  dplyr::filter(weights > 0) %>%
-  dplyr::group_by(subset, timePoint, compartment, studyGroup) %>%
-  dplyr::summarize(group_median_pct_parent = median(pctParent))
-
-stats_$group_1_median_pct_parent = stats_$group_2_median_pct_parent = NA
-for (i in 1:nrow(stats_)) {
-  stats_$group_1_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
-                                                                          data_summary$timePoint == stats_$timePoint[i] & 
-                                                                          data_summary$compartment == stats_$compartment[i] & 
-                                                                          data_summary$studyGroup == "DS"]
-  stats_$group_2_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
-                                                                          data_summary$timePoint == stats_$timePoint[i] & 
-                                                                          data_summary$compartment == stats_$compartment[i] & 
-                                                                          data_summary$studyGroup == "TC"]
-}
-
-
-stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
-# stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
-stats_$signif_position = 105
-stats_$signif_symbol = 110
-stats_$studyGroup = NA
-
-bar_width <- 0.2
-
-# this is needed to convert the time points to numeric for ggplot for plotting it all in the same plot
-data$timePoint = as.numeric(gsub("T", "", data$timePoint))
-stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
-
-ggplot(dplyr::filter(data, weights>0), 
-       aes(x = as.factor(timePoint), y = pctParent, fill = studyGroup)) + 
-  theme_bw() +
-  geom_boxplot(color = "black", outlier.shape = NA) +
-  geom_jitter(shape = 21, size = 1, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
-  # geom_jitter(aes(size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) +
-  geom_point(aes(y = predicted), size = 1, shape = 15, color = "darkred", position=position_dodge(width=0.75)) +
-  scale_fill_manual(values = colors$studyGroupShort) +
-  scale_color_manual(values = colors$studyGroupShort) +
-  facet_grid(subset~compartment) +
-  labs(x = "Time point", y = "Percent parent", title = "All IgD+ subsets with predictors", size = "log10(weights)") +
-  theme(legend.position = "right")  +
-  geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 3, vjust = 0.5) +
-  geom_segment(data = stats_, aes(x = timePoint - bar_width,
-                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
-  scale_y_continuous(expand = c(0.05, 0.2)) +
-  scale_x_discrete(labels = timepoint_labels)
-
-ggsave(file = "plots/Bcells/boxplot_IgD.png", width = 8, height = 30, units = "in", dpi = 300)
-
-```
-
-# Modifier analysis
+## Modifier analysis
 ```{r extend stats structure}
 # since the contrasts are all about time points and compartments, I am going to add that information here to make my life easier later
-stats$compartment = if_else(str_detect(stats$contrast, "all"), "all_Bcells", "antigen_specific")
-# extract time point by maching TX where x is a digit
-stats$timePoint = gsub(".*_(T[0-9])_.*", "\\1", stats$contrast)
+
+stats = allStats[["DS_vs_TC"]]
+
 stats$control_group = "TC"
 stats$study_group = "DS"
-stats$depth = str_count(stats$subset, "/") + 1
 
-stats = merge(stats, dplyr::select(cellSubsets, subset, leafNode, modifier1, modifier2), by = "subset")
-
-# I also noticed that we have a bunch of cell subsets that are not in the stats - this happens when across ALL samples, the counts are 0
-symdiff(cellSubsets$subset, stats$subset)
-# this is probably a good opportunity to clean up the cellSubsets structure
-# we should also add additional information (like median counts and sd of counts) to the stats structure
-```
-
-
-```{r expand on the stats}
-contrasts = distinct(dplyr::select(stats, contrast, compartment, timePoint, control_group, study_group))
-
-
-# save(stats, file = "results/Bcells_stats.RData")
-load(file = "results/Bcells_stats.RData")
-# loop over the contrasts and print out the contrast
-summary_stats = c()
-for (iContrast in 1:nrow(contrasts)) {
-  contrast_ = contrasts$contrast[iContrast]
-  compartment_ = contrasts$compartment[iContrast]
-  timePoint_ = contrasts$timePoint[iContrast]
-  control_group_ = contrasts$control_group[iContrast]
-  study_group_ = contrasts$study_group[iContrast]
-  
-  stats_ = stats %>% 
-    dplyr::filter(contrast == contrast_) %>%
-    dplyr::select(contrast, subset)
-  
-  control_samples = dplyr::filter(design, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleName
-  study_samples = dplyr::filter(design, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)$sampleName
-  
-  
-  counts_control = counts[stats_$subset, control_samples]
-  counts_study = counts[stats_$subset , study_samples]
-  pctParent_control = pctParent[stats_$subset, control_samples]
-  pctParent_study = pctParent[stats_$subset, study_samples]
-
-  weights_control = weights[stats_$subset, control_samples]
-  weights_study = weights[stats_$subset, study_samples]
-  
-  # calculate the median and sd of the counts
-  # we have to make sure that we do this based on only the samples that had a 
-  # nonzero count in the parent population (which is what we use the weights for)
-  for (iSubset in 1:nrow(stats_) ) {
-    controls_idx = weights_control[iSubset, ] > 0
-    study_idx = weights_study[iSubset, ] > 0
-    
-    counts_control_subset = as.numeric(counts_control[iSubset, controls_idx])
-    counts_study_subset = as.numeric(counts_study[iSubset, study_idx])
-    
-    pctParent_control_subset = as.numeric(pctParent_control[iSubset, controls_idx])
-    pctParent_study_subset = as.numeric(pctParent_study[iSubset, study_idx])
-    
-    stats_$medianCountsControl[iSubset] = median(counts_control_subset)
-    stats_$meanCountsControl[iSubset] =   mean(counts_control_subset)
-    stats_$sdCountsControl[iSubset] =     sd(counts_control_subset)
-    stats_$medianCountsStudy[iSubset] =   median(counts_study_subset)
-    stats_$meanCountsStudy[iSubset] =     mean(counts_study_subset)
-    stats_$sdCountsStudy[iSubset] =       sd(counts_study_subset)
-  
-    stats_$medianPctParentControl[iSubset] = median(pctParent_control_subset)
-    stats_$meanPctParentControl[iSubset] =   mean(pctParent_control_subset)
-    stats_$sdPctParentControl[iSubset] =     sd(pctParent_control_subset)
-    stats_$medianPctParentStudy[iSubset] =   median(pctParent_study_subset)
-    stats_$meanPctParentControl[iSubset] =   median(pctParent_study_subset)
-    stats_$sdPctParentStudy[iSubset] =       sd(pctParent_study_subset)
-    
-  }
-
-  #merge into stats
-  summary_stats = rbind(summary_stats, stats_)
-}
-
-stats = merge(stats, summary_stats, by = c("contrast", "subset"))
-
+symdiff(subsets$subset, stats$subset)
 ```
 
 
