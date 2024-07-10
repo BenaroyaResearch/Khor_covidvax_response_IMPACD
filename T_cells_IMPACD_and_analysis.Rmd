@@ -2309,7 +2309,7 @@ dataSummary = data %>%
 
 stats = merge(stats, dataSummary, by = c("subset", "timePoint", "compartment"))
 
-stats$signif_position = 105
+stats$signif_position = stats$group_median_pct_parent + 2*stats$group_sd_pct_parent
 
 # stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
 stats$signif_symbol = stats$signif_position + 5
@@ -2366,9 +2366,9 @@ ggplot(data) +
   scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit)) +
   labs(x = "Time point", y = "percent parent", fill = "study group", color = "fit") +
   scale_x_discrete(labels = timepoint_labels) +
-  expand_limits(y = c(0, max(stats$signif_symbol)*1.1))
+  scale_y_continuous(expand = c(0.3, 0.3))
 
-ggsave("plots/Tcells/DS_vs_TC/boxplot_level1.png", width = 7, height = 20, units = "in", dpi = 300)
+ggsave("plots/Tcells/DS_vs_TC/boxplot_level1.png", width = 7, height = 30, units = "in", dpi = 300)
 
 ```
 
@@ -2396,14 +2396,52 @@ for (subset_ in unique(data$subset)) {
                    xend = timePoint + bar_width, y = signif_position, 
                    yend = signif_position), size = 0.8) +
   # additional settings
-  facet_grid(subset~compartment , scales = "free") +
+  # facet_grid(subset~compartment , scales = "free") +
   theme_bw() +
   scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
   # trick R to color the predictions in a different color than the data points so that we can see it
   scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit)) +
-  labs(x = "Time point", y = "percent parent", fill = "study group", color = "fit") +
-  scale_x_discrete(labels = timepoint_labels)
+  labs(x = "Time point", y = "percent parent", fill = "study group", color = "fit",
+       title = paste0("Level 1 for ", subset_, " in global compartment") ) +
+  scale_x_discrete(labels = timepoint_labels) +
+  scale_y_continuous(expand = c(0.3, 0.3))
   
+  fname = paste0("plots/Tcells/DS_vs_TC/level1_by_subsets/", subset_, "_global.png")
+  
+  ggsave(fname, width = 7, height = 5, units = "in", dpi = 300)
+  
+  ggplot(dplyr::filter(data, subset == subset_, compartment == "antigen_specific") )+ 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # add data points
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  # add the prediction data
+  # geom_errorbar(data = prediction_data,
+  #               aes(x = as.factor(timePoint), ymin = lower.CL, ymax = upper.CL, color = studyGroup),
+  #               width = 0.1, linewidth = 1, position = dodge, alpha = 1) +
+  # geom_point(data = prediction_data,
+  #            aes(x = as.factor(timePoint), y = emmean, color = studyGroup),
+  #            shape = 23, size = 1, position = dodge, alpha = 1, fill = "white") +
+  # add the significance bars
+  geom_text(data = dplyr::filter(stats, subset == subset_, compartment == "antigen_specific"), 
+            aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+  geom_segment(data = dplyr::filter(stats, subset == subset_, compartment == "antigen_specific"),
+               aes(x = timePoint - bar_width, 
+                   xend = timePoint + bar_width, y = signif_position, 
+                   yend = signif_position), size = 0.8) +
+  # additional settings
+  # facet_grid(subset~compartment , scales = "free") +
+  theme_bw() +
+  scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+  # trick R to color the predictions in a different color than the data points so that we can see it
+  scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit)) +
+  labs(x = "Time point", y = "percent parent", fill = "study group", color = "fit",
+       title = paste0("Level 1 for ", subset_, " in antigen specific compartment") ) +
+  scale_x_discrete(labels = timepoint_labels) +
+  scale_y_continuous(expand = c(0.3, 0.3))
+  
+  fname = paste0("plots/Tcells/DS_vs_TC/level1_by_subsets/", subset_, "_antigen_specific.png")
+  ggsave(fname, width = 7, height = 5, units = "in", dpi = 300)
 }
 
 ```
