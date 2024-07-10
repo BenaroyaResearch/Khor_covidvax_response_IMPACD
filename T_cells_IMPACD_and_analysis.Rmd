@@ -1199,6 +1199,9 @@ names(colors$timePoint) = sort(unique(design$timePoint))
 colors$sex = c("#F0A8A8", "#D5EFD3")
 names(colors$sex) = sort(unique(design$sex))
 
+colors$compartment = c("#60B1F5", "#EFD2B9")
+names(colors$compartment) = c("global", "antigen_specific")
+
 # make a color map ageAtDraw
 colors$ageAtDraw = colorRamp2(c(min(design$ageAtDraw), max(design$ageAtDraw)), c("#E7E7E7", "#818181")) # colors for the heatmap
 
@@ -2169,34 +2172,36 @@ for (comparison_ in unique(stats$comparison)) {
   writeData(wb, sheet = comparison_, x = top.table)
   
 }
-saveWorkbook(wb, file = paste0("results/Tcells","Tcells_DS_vs_TC_all_stats.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_DS_vs_TC_all_stats.xlsx"), overwrite = TRUE)
 
 
 ```
-### Level 1 heatmaps
+## Level 1 
+### Heatmaps
 ```{r level 1 heatmaps}
 ## level1 heatmaps --------------------------------
 
-for (contrast_ in unique(level1Results$contrast)) {
-  contrast_
-  study_group = strsplit(contrast_, "_")[[1]][4]
-  ref_group = strsplit(contrast_, "_")[[1]][6]
+heightPerSubset = 0.2
+
+plotDir_ = "plots/Tcells/DS_vs_TC/"
+
+dir.create(plotDir_, showWarnings = FALSE, recursive = TRUE)
+
+for (comparison_ in unique(level1Results$comparison)) {
+  comparison_
+  study_group = "DS"
+  ref_group = "TS"
   
-  
-  time_point = strsplit(contrast_, "_")[[1]][3]
-  compartment_ = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = "_")
-  compartment_name = paste0(strsplit(contrast_, "_")[[1]][c(1,2)], collapse = " ")
-  
-  top.table = dplyr::filter(level1Results, contrast == contrast_, fdr <= 0.05) %>%
-    dplyr::arrange(desc(abs(FC)))
+  top.table = dplyr::filter(level1Results, comparison == comparison_, fdr <= 0.05)
   
   if (nrow(top.table) == 0) {
     next
   }
   
-  top.table$logFC = log2(top.table$FC)
-  
-  design_ = dplyr::filter(design, studyGroup %in% c(study_group, ref_group), 
+  time_point = unique(top.table$timePoint)
+  compartment_ = unique(top.table$compartment)
+
+  design_ = dplyr::filter(designSP, studyGroup %in% c(study_group, ref_group), 
                           timePoint == time_point,
                           compartment == compartment_)
   
@@ -2204,8 +2209,8 @@ for (contrast_ in unique(level1Results$contrast)) {
   design_ = design_[reorder, ]
 
   
-  pctParent_ = pctParent[match(top.table$subset, rownames(pctParent)), 
-                         match(design_$sampleName, colnames(pctParent))]
+  pctParent_ = pctParentSP[match(top.table$subset, rownames(pctParentSP)), 
+                         match(design_$sampleNameRoot, colnames(pctParentSP))]
   
   
   labels = row.names(pctParent_)
@@ -2234,13 +2239,15 @@ for (contrast_ in unique(level1Results$contrast)) {
                top_annotation = ha, 
                col = colors$heatmap, 
                cluster_rows = TRUE, 
-               column_title = paste0("significant level 1 populations from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_name), # title
+               column_title = paste0("significant level 1 subsets at ", time_point, " in " , str_replace_all(compartment_, "_", " "), " compartment"), # title
                show_row_dend = FALSE,
                na_col = "grey")
   
   # plot(hm)
   
-  png(file.path("plots/Bcells/", paste0("hm_level1_", contrast_, ".png")), height= 6, width = 9, units = "in", res = 300)
+  height_ = 2 + heightPerSubset * nrow(top.table)
+  
+  png(file.path(plotDir_, paste0("hm_level1_", comparison_, ".png")), height= height_, width = 9, units = "in", res = 300)
   print(hm)
   invisible(dev.off())
   
@@ -2248,11 +2255,10 @@ for (contrast_ in unique(level1Results$contrast)) {
 
 ```
 
-### level1 boxplots
+### Boxplots
 
 ```{r boxplots for IgG+ and IgD+}
-
-data = pctParent[match(unique(level1Results$subset), rownames(pctParent)), ]
+data = pctParentSP[match(unique(level1Results$subset), rownames(pctParentSP)), ]
 
 # convert data to long format, use column names as sample names, and row names as subset names
 data = data.frame(data)
@@ -2260,13 +2266,7 @@ data$subset = rownames(data)
 data = tidyr::gather(data, key = "sampleName", value = "pctParent", -subset)
 
 
-data = merge(data, design, by = "sampleName")
-
-# predict the values using the correct model by using subset column to pull from the models list
-data$predicted = NA
-for (subset_ in unique(data$subset)) {
-  data$predicted[data$subset == subset_] = predict(models[[subset_]], newdata = data[data$subset == subset_, ], type = "response")
-}
+data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
 
 data$weights = NA
 
@@ -2276,41 +2276,164 @@ for (subset_ in unique(data$subset)) {
 }
 
 hist(data$weights)
+```
 
+```{r make model predictions}
+# predict the values using the correct model by using subset column to pull from the models list
 
-# add the stats for adding signficance symbols
-stats_ = level1Results
-# grep the time point from the contrast column
-stats_$timePoint = gsub(".*_(T[0-9])_.*", "\\1", stats_$contrast)
-# add the compartment
-stats_$compartment = if_else(str_detect(stats_$contrast, "all"), "all_Bcells", "antigen_specific")
-stats_$label = if_else(stats_$fdr < 0.005, "**", if_else(stats_$fdr < 0.05, "*", ""))
-stats_ = dplyr::filter(stats_, label != "")
+predictionGrid = dplyr::select(data, compartment, studyGroup, timePoint) %>%
+  distinct()
 
-# summarize data, calculate the median for each subset, timepoint compartment and study group
-data_summary = data %>%
-  dplyr::filter(weights > 0) %>%
-  dplyr::group_by(subset, timePoint, compartment, studyGroup) %>%
-  dplyr::summarize(group_median_pct_parent = median(pctParent))
-
-stats_$group_1_median_pct_parent = stats_$group_2_median_pct_parent = NA
-for (i in 1:nrow(stats_)) {
-  stats_$group_1_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
-                                                                          data_summary$timePoint == stats_$timePoint[i] & 
-                                                                          data_summary$compartment == stats_$compartment[i] & 
-                                                                          data_summary$studyGroup == "DS"]
-  stats_$group_2_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
-                                                                          data_summary$timePoint == stats_$timePoint[i] & 
-                                                                          data_summary$compartment == stats_$compartment[i] & 
-                                                                          data_summary$studyGroup == "TC"]
+predictionData = c()
+for (subset_ in unique(data$subset)) {
+  emm = emmeans(models[[selectedModel]][[subset_]], ~ studyGroup*timePoint*compartment, cov.reduce = mean)
+  
+  predictionData_ = merge(predictionGrid, emm, by = c("timePoint", "studyGroup", "compartment"))
+  predictionData_$subset = subset_
+  
+  predictionData = rbind(predictionData, predictionData_)
 }
 
+```
 
-stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
-# stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
-stats_$signif_position = 105
-stats_$signif_symbol = 110
-stats_$studyGroup = NA
+```{r setup the level1 stats for plotting}
+# add the stats for adding signficance symbols
+stats = level1Results
+
+dataSummary = data %>%
+  dplyr::filter(weights > 0) %>%
+  dplyr::group_by(subset, timePoint, compartment) %>%
+  dplyr::summarize(group_median_pct_parent = median(pctParent), 
+                   group_sd_pct_parent = sd(pctParent))
+
+
+stats = merge(stats, dataSummary, by = c("subset", "timePoint", "compartment"))
+
+stats$signif_position = 105
+
+# stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
+stats$signif_symbol = stats$signif_position + 5
+stats$label = if_else(stats$fdr < 0.005, "**", if_else(stats$fdr < 0.05, "*", ""))
+
+stats = dplyr::filter(stats, label != "")
+
+
+```
+
+```{r now plot}
+bar_width <- 0.2
+# Define the dodge position
+dodge <- position_dodge(width = 0.75)
+
+# convert time points to numeric
+data$timePoint = as.numeric(gsub("T", "", data$timePoint))
+stats$timePoint = as.numeric(gsub("T", "", stats$timePoint))
+predictionData$timePoint = as.numeric(gsub("T", "", predictionData$timePoint)) 
+
+timepoint_labels = c("T1", "T2", "T3")
+
+predictionData$studyGroupFit = paste0(predictionData$studyGroup, " fit")
+predictionData$studyGroupFit = factor(predictionData$studyGroup, levels = c("TC fit", "DS fit"))
+
+colors$studyGroupFit = colors$studyGroupShort
+colors$studyGroupFit = c("grey", "grey")
+names(colors$studyGroupFit) = c("TC fit", "DS fit")
+
+# data = dplyr::filter(data, subset == "CD127+")
+# stats = dplyr::filter(stats, subset == "CD127+")
+
+ggplot(data) + 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # add data points
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  # add the prediction data
+  # geom_errorbar(data = prediction_data,
+  #               aes(x = as.factor(timePoint), ymin = lower.CL, ymax = upper.CL, color = studyGroup),
+  #               width = 0.1, linewidth = 1, position = dodge, alpha = 1) +
+  # geom_point(data = prediction_data,
+  #            aes(x = as.factor(timePoint), y = emmean, color = studyGroup),
+  #            shape = 23, size = 1, position = dodge, alpha = 1, fill = "white") +
+  # add the significance bars
+  geom_text(data = stats, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+  geom_segment(data = stats, aes(x = timePoint - bar_width,
+                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
+  # additional settings
+  facet_grid(subset~compartment , scales = "free") +
+  theme_bw() +
+  scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+  # trick R to color the predictions in a different color than the data points so that we can see it
+  scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit)) +
+  labs(x = "Time point", y = "percent parent", fill = "study group", color = "fit") +
+  scale_x_discrete(labels = timepoint_labels) +
+  expand_limits(y = c(0, max(stats$signif_symbol)*1.1))
+
+ggsave("plots/Tcells/DS_vs_TC/boxplot_level1.png", width = 7, height = 20, units = "in", dpi = 300)
+
+```
+
+
+```{r make individual plots}
+for (subset_ in unique(data$subset)) {
+  
+  ggplot(dplyr::filter(data, subset == subset_, compartment == "global") )+ 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # add data points
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  # add the prediction data
+  # geom_errorbar(data = prediction_data,
+  #               aes(x = as.factor(timePoint), ymin = lower.CL, ymax = upper.CL, color = studyGroup),
+  #               width = 0.1, linewidth = 1, position = dodge, alpha = 1) +
+  # geom_point(data = prediction_data,
+  #            aes(x = as.factor(timePoint), y = emmean, color = studyGroup),
+  #            shape = 23, size = 1, position = dodge, alpha = 1, fill = "white") +
+  # add the significance bars
+  geom_text(data = dplyr::filter(stats, subset == subset_, compartment == "global"), 
+            aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+  geom_segment(data = dplyr::filter(stats, subset == subset_, compartment == "global"),
+               aes(x = timePoint - bar_width, 
+                   xend = timePoint + bar_width, y = signif_position, 
+                   yend = signif_position), size = 0.8) +
+  # additional settings
+  facet_grid(subset~compartment , scales = "free") +
+  theme_bw() +
+  scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+  # trick R to color the predictions in a different color than the data points so that we can see it
+  scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit)) +
+  labs(x = "Time point", y = "percent parent", fill = "study group", color = "fit") +
+  scale_x_discrete(labels = timepoint_labels)
+  
+}
+
+```
+
+
+```{r make the plot}
+# summarize data, calculate the median for each subset, timepoint compartment and study group
+# data_summary = data %>%
+#   dplyr::filter(weights > 0) %>%
+#   dplyr::group_by(subset, timePoint, compartment, studyGroup) %>%
+#   dplyr::summarize(group_median_pct_parent = median(pctParent))
+# 
+# stats_$group_1_median_pct_parent = stats_$group_2_median_pct_parent = NA
+# for (i in 1:nrow(stats_)) {
+#   stats_$group_1_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
+#                                                                           data_summary$timePoint == stats_$timePoint[i] & 
+#                                                                           data_summary$compartment == stats_$compartment[i] & 
+#                                                                           data_summary$studyGroup == "DS"]
+#   stats_$group_2_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
+#                                                                           data_summary$timePoint == stats_$timePoint[i] & 
+#                                                                           data_summary$compartment == stats_$compartment[i] & 
+#                                                                           data_summary$studyGroup == "TC"]
+# }
+# 
+# 
+# stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
+# # stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
+# stats_$signif_position = 105
+# stats_$signif_symbol = 110
+# stats_$studyGroup = NA
 
 bar_width <- 0.2
 
