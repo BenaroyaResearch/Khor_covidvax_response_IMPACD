@@ -2276,6 +2276,8 @@ for (subset_ in unique(data$subset)) {
 }
 
 hist(data$weights)
+
+data = dplyr::filter(data, weights > 0)
 ```
 
 ```{r make model predictions}
@@ -2446,63 +2448,6 @@ for (subset_ in unique(data$subset)) {
 
 ```
 
-
-```{r make the plot}
-# summarize data, calculate the median for each subset, timepoint compartment and study group
-# data_summary = data %>%
-#   dplyr::filter(weights > 0) %>%
-#   dplyr::group_by(subset, timePoint, compartment, studyGroup) %>%
-#   dplyr::summarize(group_median_pct_parent = median(pctParent))
-# 
-# stats_$group_1_median_pct_parent = stats_$group_2_median_pct_parent = NA
-# for (i in 1:nrow(stats_)) {
-#   stats_$group_1_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
-#                                                                           data_summary$timePoint == stats_$timePoint[i] & 
-#                                                                           data_summary$compartment == stats_$compartment[i] & 
-#                                                                           data_summary$studyGroup == "DS"]
-#   stats_$group_2_median_pct_parent[i] = data_summary$group_median_pct_parent[data_summary$subset == stats_$subset[i] & 
-#                                                                           data_summary$timePoint == stats_$timePoint[i] & 
-#                                                                           data_summary$compartment == stats_$compartment[i] & 
-#                                                                           data_summary$studyGroup == "TC"]
-# }
-# 
-# 
-# stats_$signif_position = stats_$group_1_median_pct_parent + stats_$group_1_median_pct_parent / 2 + 20
-# # stats_$signif_position = if_else(stats_$signif_position > 100, 100, stats_$signif_position)
-# stats_$signif_position = 105
-# stats_$signif_symbol = 110
-# stats_$studyGroup = NA
-
-bar_width <- 0.2
-
-# this is needed to convert the time points to numeric for ggplot for plotting it all in the same plot
-data$timePoint = as.numeric(gsub("T", "", data$timePoint))
-stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
-
-timepoint_labels = c("T1", "T2", "T3")
-
-ggplot(dplyr::filter(data, weights>0), 
-       aes(x = as.factor(timePoint), y = pctParent, fill = studyGroup)) + 
-  theme_bw() +
-  geom_boxplot(color = "black", outlier.shape = NA, alpha = 0.5) +
-  geom_jitter(shape = 21, size = 1, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75)) +
-  # geom_jitter(aes(size = weights), shape = 21, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 1)) +
-  geom_point(aes(y = predicted), size = 1, shape = 15, color = "darkred", position=position_dodge(width=0.75)) +
-  scale_fill_manual(values = colors$studyGroupShort) +
-  scale_color_manual(values = colors$studyGroupShort) +
-  facet_grid(subset~compartment) +
-  labs(x = "Time point", y = "Percent parent", title = "All level 1 subsets with predictors", size = "log10(weights)") +
-  theme(legend.position = "right")  +
-  geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 3, vjust = 0.5) +
-  geom_segment(data = stats_, aes(x = timePoint - bar_width,
-                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
-  scale_y_continuous(expand = c(0.05, 0.2)) +
-  scale_x_discrete(labels = timepoint_labels)
-  
-
-ggsave(file = "plots/Bcells/boxplot_level1.png", width = 8, height = 30, units = "in", dpi = 300)
-
-```
 
 
 ### Heatmaps for each contrast
