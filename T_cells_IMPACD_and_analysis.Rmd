@@ -2024,7 +2024,7 @@ for (subset_ in row.names(pctParentSP)) {
   # # this is the model that includes all the interactions
   # fit = glm(pctParentNormalized ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
   
-   fit1 = glm(pctParent ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  fit1 = glm(pctParent ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
   fit2 = glm(pctParent ~ compartment*timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
   fit3 = glm(pctParent ~ compartment*timePoint*studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
   
@@ -2053,7 +2053,7 @@ for (i in 1:4) {
 # make a density plot of the AIC values, color by model
 ggplot(AICs, aes(x = AIC, fill = factor(model))) + 
   geom_density(alpha = 0.5) + 
-  # facet_wrap(~model) +
+  facet_wrap(~model) +
   theme_minimal()
 
 
@@ -2105,9 +2105,19 @@ for (subset_ in names(models[[selectedModel]])) {
   setTxtProgressBar(pb, i)
   
   emm <- emmeans(models[[selectedModel]][[subset_]], ~ timePoint * studyGroup * compartment, cov.reduce = mean)
+  coefs = as.data.frame(emmeans(models[[selectedModel]][[subset_]], ~ studyGroup | timePoint * compartment, cov.reduce = mean))
 
   contrasts_ <- contrast(emm, method = "pairwise", by = c("timePoint", "compartment"))
   contrasts_ = as.data.frame(contrasts_)
+  
+  contrasts_$foldChange = exp(contrasts_$estimate)
+  
+  contrasts_$foldChange = NA
+  for (j in 1:nrow(contrasts_)) {
+    timePoint_ = contrasts_$timePoint[j]
+    compartment_ = contrasts_$compartment[j]
+    contrasts_$foldChange[j] = dplyr::filter(coefs, timePoint == timePoint_, compartment == compartment_, studyGroup == "DS")$emmean / dplyr::filter(coefs, timePoint == timePoint_, compartment == compartment_, studyGroup == "TC")$emmean
+  }
   
   contrasts_$subset = subset_
   
@@ -2531,9 +2541,6 @@ for (subset_ in unique(data$subset)) {
 
 stats = allStats[["DS_vs_TC"]]
 
-stats$control_group = "TC"
-stats$study_group = "DS"
-
 symdiff(subsets$subset, stats$subset)
 ```
 
@@ -2547,23 +2554,32 @@ full_report = c()
 removed_from_report = c()
 modifierComparisons = c()
 
-  for (iContrast in 1:nrow(contrasts)) {
+contrasts = dplyr::select(stats, contrast, timePoint, compartment, control_group, study_group) %>% unique()
+contrasts$name = paste0(contrasts$timePoint, "_", contrasts$compartment)
+
+row.names(contrasts) = NULL
+
+print(contrasts)
+
+verbose = T
+
+for (iContrast in 1:nrow(contrasts)) {
     
-    contrast_ = contrasts$contrast[iContrast]
+    contrast_ = contrasts$name[iContrast]
     timePoint_ = contrasts$timePoint[iContrast]
     compartment_ = contrasts$compartment[iContrast]
     control_group_ = contrasts$control_group[iContrast]
     study_group_ = contrasts$study_group[iContrast]
     
-    if (verbose) message(paste0("Starting modifier analysis of ", control_group_, " vs ", study_group_, " for compartment ", compartment_, " at time point ", timePoint_, "."))
+    message(paste0("Starting modifier analysis of ", control_group_, " vs ", study_group_, " for compartment ", compartment_, " at time point ", timePoint_, "."))
 
     stats_ = dplyr::filter(stats, 
-                           contrast == contrast_, 
+                           comparison == contrast_, 
                            (medianCountsControl > 10 |  medianCountsStudy > 10))
     
     # background correct counts
-    control_samples = dplyr::filter(design, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleName
-  study_samples = dplyr::filter(design, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)$sampleName
+    control_samples = dplyr::filter(designSP, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+    study_samples = dplyr::filter(designSP, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
     
     pctParent_control = pctParent[stats_$subset, control_samples]
     pctParent_study = pctParent[stats_$subset , study_samples]
@@ -2602,7 +2618,7 @@ modifierComparisons = c()
 
     subpopulations = list()
     for (depth_ in max_depth:1) {
-      subpopulations[[depth_]] = dplyr::filter(stats_, depth == depth_, pValue < pCutoff)
+      subpopulations[[depth_]] = dplyr::filter(stats_, depth == depth_, p.value < pCutoff)
     }
 
     for (depth_ in max_depth:1) {
@@ -2672,7 +2688,7 @@ modifierComparisons = c()
             geom_jitter(position=position_jitterdodge(dodge.width = 0.75)) +
             labs(title = paste0("Node: ", population_$subset, " vs Parent: ", parent_$subset, "\nEach distribution is centered correct by median of ref group (0)"))
           
-          ggsave(diagnosticplot, file = paste0("plots/Bcells/modifierAnalysis/", contrast_,  "/", str_replace_all(population_$subset, "/", "-"), "_vs_", str_replace_all(parent_$subset, "/", "-"), ".png"), width = 8, height = 6, units = "in", dpi = 300)
+          ggsave(diagnosticplot, file = paste0("plots/Tcells/DS_vs_TC/modifierAnalysis/", contrast_,  "/", str_replace_all(population_$subset, "/", "-"), "_vs_", str_replace_all(parent_$subset, "/", "-"), ".png"), width = 8, height = 6, units = "in", dpi = 300)
           }
           
           p_value_node_vs_parent = wilcox.test(background_corrected_x, background_corrected_y, exact = FALSE)$p.value
