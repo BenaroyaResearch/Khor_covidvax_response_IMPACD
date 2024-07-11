@@ -2848,37 +2848,42 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_modifier_comparisons.xl
 
 ### Heatmaps
 ```{r modifier results heatmaps}
-for (contrast_ in unique(modifierResults$contrast)) {
+heightPerSubset = 0.2
+
+plotDir_ = "plots/Tcells/DS_vs_TC/"
+
+for (contrast_ in unique(modifierResults$comparison)) {
   contrast_
-  top.table = dplyr::filter(modifierResults, contrast == contrast_, fdr <= 0.05)
+  top.table = dplyr::filter(modifierResults, comparison == contrast_, fdr <= 0.05)
   
   if (nrow(top.table) == 0) {
     next
     }
   
-  study_group = top.table$study_group[1]
-  ref_group =  top.table$control_group[1]
+  study_group = "DS"
+  control_group =  "TC"
   
   
-  time_point = top.table$timePoint[1]
+  timePoint_ = top.table$timePoint[1]
   compartment_ = top.table$compartment[1]
-  compartment_name = str_replace(compartment_, "_", " ")
+  compartmentName = str_replace(compartment_, "_", " ")
   
-  top.table = dplyr::select(top.table, subset, FC, pValue, fdr) %>%
+  top.table = dplyr::select(top.table, subset, foldChange, p.value, fdr) %>%
     distinct()
   
-  top.table$logFC = log2(top.table$FC)
+  top.table$logFC = log2(top.table$foldChange)
   
-  design_ = dplyr::filter(design, studyGroup %in% c(study_group, ref_group), 
-                          timePoint == time_point,
+  design_ = dplyr::filter(designSP, studyGroup %in% c(study_group, control_group), 
+                          timePoint == timePoint_,
                           compartment == compartment_)
+  
   
   reorder = order(design_$studyGroup, design_$ageAtDraw, design_$sex)
   design_ = design_[reorder, ]
 
   
-  pctParent_ = pctParent[match(top.table$subset, rownames(pctParent)), 
-                         match(design_$sampleName, colnames(pctParent))]
+  pctParent_ = pctParentSP[match(top.table$subset, rownames(pctParentSP)), 
+                         match(design_$sampleNameRoot, colnames(pctParentSP))]
   
   
   labels = row.names(pctParent_)
@@ -2897,7 +2902,7 @@ for (contrast_ in unique(modifierResults$contrast)) {
                                      age = colors$ageAtDraw)
   )
   
-  showRowNames = length(labels) < 30
+  showRowNames = length(labels) < 20
   
   hm = Heatmap(tp, 
                show_column_names = FALSE, 
@@ -2907,19 +2912,44 @@ for (contrast_ in unique(modifierResults$contrast)) {
                top_annotation = ha, 
                col = colors$heatmap, 
                cluster_rows = TRUE, 
-               column_title = paste0("modifier results from  ", study_group, " vs ", ref_group, " at ", time_point, " in " , compartment_name), # title
+               column_title = paste0("modifier analysis results of \n", timePoint_, " in " , compartmentName, " compartment"), # title
                show_row_dend = FALSE,
                na_col = "grey")
   
   # plot(hm)
   
-  png(file.path("plots/Bcells/", paste0("hm_modifier_results_", contrast_, ".png")), height= 6, width = 9, units = "in", res = 300)
+  height_ = 2 + heightPerSubset * nrow(top.table)
+  
+  png(file.path(plotDir_, paste0("hm_modifier_analysis_", contrast_, ".png")), height= height_, width = 9, units = "in", res = 600)
   print(hm)
   invisible(dev.off())
   
+  
+  hm = Heatmap(tp, 
+             show_column_names = FALSE, 
+             show_row_names = TRUE, 
+             cluster_columns = FALSE, 
+             name = "z scaled pct parent", # legend 
+             top_annotation = ha, 
+             col = colors$heatmap, 
+             cluster_rows = TRUE, 
+             column_title = paste0("modifier analysis results of \n", timePoint_, " in " , compartmentName, " compartment"), # title
+             show_row_dend = FALSE,
+             na_col = "grey")
+  
+  png(file.path(plotDir_, paste0("hm_modifier_analysis_", contrast_, "_annotated.png")), height= height_, width = 9, units = "in", res = 600)
+  print(hm)
+  invisible(dev.off())
+    
 }
 
 ```
+
+
+## Contrasts F vs M
+
+```
+
 
 # How does number of Ag-specific B cell differ TC vs DS @ T2? T3?
 ```{r setup for rbd analsyis}
