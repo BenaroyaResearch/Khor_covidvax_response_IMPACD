@@ -2110,8 +2110,6 @@ for (subset_ in names(models[[selectedModel]])) {
   contrasts_ <- contrast(emm, method = "pairwise", by = c("timePoint", "compartment"))
   contrasts_ = as.data.frame(contrasts_)
   
-  contrasts_$foldChange = exp(contrasts_$estimate)
-  
   contrasts_$foldChange = NA
   for (j in 1:nrow(contrasts_)) {
     timePoint_ = contrasts_$timePoint[j]
@@ -2947,6 +2945,262 @@ for (contrast_ in unique(modifierResults$comparison)) {
 
 
 ## Contrasts F vs M
+
+```{r run the contrasts for F vs M}
+stats = c()
+pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+i = 0
+
+#suppress emmeans options
+emm_options("msg.interaction" = FALSE)
+
+for (subset_ in names(models[[selectedModel]])) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  emm <- emmeans(models[[selectedModel]][[subset_]], ~ timePoint * studyGroup * compartment * sex, cov.reduce = mean)
+  coefs = as.data.frame(emmeans(models[[selectedModel]][[subset_]], ~ sex | timePoint * compartment * studyGroup, cov.reduce = mean))
+
+  contrasts_ <- contrast(emm, method = "pairwise", by = c("timePoint", "compartment", "studyGroup"))
+  contrasts_ = as.data.frame(contrasts_)
+  
+  contrasts_$foldChange = NA
+  for (j in 1:nrow(contrasts_)) {
+    timePoint_ = contrasts_$timePoint[j]
+    compartment_ = contrasts_$compartment[j]
+    studyGroup_ = contrasts_$studyGroup[j]
+    contrasts_$foldChange[j] = dplyr::filter(coefs, timePoint == timePoint_, compartment == compartment_, studyGroup == studyGroup_, sex == "female")$emmean / dplyr::filter(coefs, timePoint == timePoint_, compartment == compartment_, studyGroup == studyGroup_, sex == "male")$emmean
+  }
+  
+  contrasts_$subset = subset_
+  
+  stats = rbind(stats, contrasts_)
+}
+# close the progress bar
+close(pb)
+
+emm_options("msg.interaction" = TRUE)
+
+```
+
+```{r run multiple test correction}
+stats$comparison = paste(stats$studyGroup, stats$timePoint, stats$compartment, sep = "_")
+
+# for each unique contrast run multiple test correction on the p-values
+for (comparison_ in unique(stats$comparison)) {
+  stats$fdr[stats$comparison == comparison_] = p.adjust(stats$p.value[stats$comparison == comparison_], method = "BH")
+}
+
+stats = dplyr::relocate(stats, foldChange, p.value, fdr, .before = estimate)
+
+```
+
+```{r combine with modifier}
+stats = merge(stats, subsets, by = "subset")
+```
+
+```{r expand the stats}
+comparisons = dplyr::select(stats, comparison, studyGroup, timePoint, compartment, contrast) %>% distinct()
+
+summaryStats = c()
+
+pb <- txtProgressBar(min = 0, max = nrow(comparisons), style = 3)
+i = 0
+
+for (comparison_ in comparisons$comparison ) {
+  control_group = "male"
+  study_group = "female"
+  
+  compartment_ = comparisons$compartment[comparisons$comparison == comparison_]
+  timePoint_ = comparisons$timePoint[comparisons$comparison == comparison_]
+  studyGroup_ = comparisons$studyGroup[comparisons$comparison == comparison_]
+  
+  stats_ = stats %>% 
+    dplyr::filter(comparison == comparison_) %>%
+    dplyr::select(comparison, subset, timePoint, compartment, studyGroup)
+  
+  control_samples = dplyr::filter(designSP, sex == control_group, studyGroup == studyGroup_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+  study_samples   = dplyr::filter(designSP, sex == study_group,   studyGroup == studyGroup_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+  
+  counts_control = popCounts[stats_$subset, control_samples]
+  counts_study = popCounts[stats_$subset , study_samples]
+  pctParent_control = pctParent[stats_$subset, control_samples]
+  pctParent_study = pctParent[stats_$subset, study_samples]
+
+  weights_control = weights[stats_$subset, control_samples]
+  weights_study = weights[stats_$subset, study_samples]
+  
+  # calculate the median and sd of the counts
+  # we have to make sure that we do this based on only the samples that had a 
+  # nonzero count in the parent population (which is what we use the weights for)
+  for (iSubset in 1:nrow(stats_) ) {
+    controls_idx = weights_control[iSubset, ] > 0
+    study_idx = weights_study[iSubset, ] > 0
+    
+    counts_control_subset = as.numeric(counts_control[iSubset, controls_idx])
+    counts_study_subset = as.numeric(counts_study[iSubset, study_idx])
+    
+    pctParent_control_subset = as.numeric(pctParent_control[iSubset, controls_idx])
+    pctParent_study_subset = as.numeric(pctParent_study[iSubset, study_idx])
+    
+    stats_$medianCountsControl[iSubset] = median(counts_control_subset)
+    stats_$meanCountsControl[iSubset] =   mean(counts_control_subset)
+    stats_$sdCountsControl[iSubset] =     sd(counts_control_subset)
+    stats_$medianCountsStudy[iSubset] =   median(counts_study_subset)
+    stats_$meanCountsStudy[iSubset] =     mean(counts_study_subset)
+    stats_$sdCountsStudy[iSubset] =       sd(counts_study_subset)
+  
+    stats_$medianPctParentControl[iSubset] = median(pctParent_control_subset)
+    stats_$meanPctParentControl[iSubset] =   mean(pctParent_control_subset)
+    stats_$sdPctParentControl[iSubset] =     sd(pctParent_control_subset)
+    stats_$medianPctParentStudy[iSubset] =   median(pctParent_study_subset)
+    stats_$meanPctParentStudy[iSubset] =   mean(pctParent_study_subset)
+    stats_$sdPctParentStudy[iSubset] =       sd(pctParent_study_subset)
+    
+  }
+
+  #merge into stats
+  summaryStats = rbind(summaryStats, stats_)
+  i = i + 1
+  setTxtProgressBar(pb, i)
+}
+close(pb)
+
+summaryStats = dplyr::select(summaryStats, -timePoint, -compartment, -studyGroup)
+
+stats = merge(stats, summaryStats, by = c("comparison", "subset"))
+
+```
+
+```{r split out level1 results}
+level1Results = c()
+
+for (comparison_ in unique(stats$comparison)) {
+  level1Results_ = dplyr::filter(stats, comparison == comparison_, depth == 1)
+  level1Results_$fdr = p.adjust(level1Results_$p.value, method = "BH")
+  level1Results = rbind(level1Results, level1Results_)
+}
+```
+
+
+```{r make an "all stats structure"}
+allStats = list()
+
+allStats[["female_vs_male"]] = stats
+allStats[["female_vs_male_level1"]] = level1Results
+```
+
+### Export to spreadsheets
+```{r write results to excel files}
+
+wb <- createWorkbook()
+for (comparison_ in unique(level1Results$comparison)) {
+  top.table = dplyr::filter(level1Results, comparison == comparison_) %>%
+    dplyr::select(-modifier1, -modifier2) %>%
+    dplyr::arrange(fdr)
+  
+  # if (nrow(top.table) == 0) {
+  #   next
+  # }
+
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_female_vs_male_level1_stats.xlsx"), overwrite = TRUE)
+
+wb <- createWorkbook()
+for (comparison_ in unique(stats$comparison)) {
+  
+  top.table = dplyr::filter(stats, comparison == comparison_) %>%
+    dplyr::arrange(fdr)
+  
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_female_vs_male_all_stats.xlsx"), overwrite = TRUE)
+
+
+```
+
+### heatmaps
+```{r heatmaps}
+
+heightPerSubset = 0.2
+
+plotDir_ = "plots/Tcells/female_vs_male/"
+
+dir.create(plotDir_, showWarnings = FALSE, recursive = TRUE)
+
+for (comparison_ in unique(level1Results$comparison)) {
+  comparison_
+  study_group = "female"
+  ref_group = "male"
+  
+  top.table = dplyr::filter(stats, comparison == comparison_, fdr <= 0.05)
+  
+  if (nrow(top.table) == 0) {
+    next
+  }
+  
+  timePoint_ = unique(top.table$timePoint)
+  compartment_ = unique(top.table$compartment)
+  studyGroup_ = unique(top.table$studyGroup)
+
+  design_ = dplyr::filter(designSP, studyGroup == studyGroup_, 
+                          timePoint == timePoint_,
+                          compartment == compartment_)
+  
+  reorder = order(design_$sex, design_$ageAtDraw)
+  design_ = design_[reorder, ]
+
+  
+  pctParent_ = pctParentSP[match(top.table$subset, rownames(pctParentSP)), 
+                         match(design_$sampleNameRoot, colnames(pctParentSP))]
+  
+  
+  labels = row.names(pctParent_)
+  
+  tp = t(scale(t(pctParent_)))
+  
+  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
+                                    timePoint = design_$timePoint,
+                                    compartment = design_$compartment,
+                                    sex = design_$sex,
+                                    age = design_$ageAtDraw), 
+                          col = list(patientType = colors$studyGroup,
+                                     timePoint = colors$timePoint,
+                                     compartment = colors$compartment,
+                                     sex = colors$sex,
+                                     age = colors$ageAtDraw)
+  )
+  
+  # showRowNames = length(labels) < 20
+  
+  hm = Heatmap(tp, 
+               show_column_names = FALSE, 
+               show_row_names = TRUE, 
+               cluster_columns = FALSE, 
+               name = "z scaled pct parent", # legend 
+               top_annotation = ha, 
+               col = colors$heatmap, 
+               cluster_rows = TRUE, 
+               column_title = paste0("significant differences between F and M in ", studyGroup_, "\nat ", timePoint_, " in " , str_replace_all(compartment_, "_", " "), " compartment"), # title
+               show_row_dend = FALSE,
+               na_col = "grey")
+  
+  # plot(hm)
+  
+  height_ = 2 + heightPerSubset * nrow(top.table)
+  
+  png(file.path(plotDir_, paste0("hm_F_vs_M_", comparison_, ".png")), height= height_, width = 9, units = "in", res = 300)
+  print(hm)
+  invisible(dev.off())
+  
+}
 
 ```
 
