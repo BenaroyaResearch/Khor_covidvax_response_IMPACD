@@ -2727,7 +2727,7 @@ for (iContrast in 1:nrow(contrasts)) {
           population_$modifierAnalysisPvalue = paste0(signif(parents$modifierAnalysisPvalue, 3), collapse = ",")
           
           modifierComparisons_ = parents %>% 
-            dplyr::select(parent = subset, contrast = contrast, child = modifierAnalysisAgainst, pValueModifierAnalysis = modifierAnalysisPvalue, logFCParent = foldChange, fdrParent = fdr) %>% 
+            dplyr::select(parent = subset, comparison = comparison, child = modifierAnalysisAgainst, pValueModifierAnalysis = modifierAnalysisPvalue, logFCParent = foldChange, fdrParent = fdr) %>% 
             dplyr::mutate(
               logFCParent = log2(logFCParent),
               logFCChild = log2(population_$foldChange),
@@ -2738,7 +2738,7 @@ for (iContrast in 1:nrow(contrasts)) {
           population_$modifierAnalysisAgainst = "no significant parents"
           population_$modifierAnalysisPvalue = NA
           
-          modifierComparisons_ = data.frame(parent = "no significant parents", contrast = contrast_, child = population_$subset, pValueModifierAnalysis = NA, logFCParent = NA, fdrParent = NA, logFCChild = log2(population_$foldChange), fdrChild = population_$fdr)
+          modifierComparisons_ = data.frame(parent = "no significant parents", comparison = contrast_, child = population_$subset, pValueModifierAnalysis = NA, logFCParent = NA, fdrParent = NA, logFCChild = log2(population_$foldChange), fdrChild = population_$fdr)
           
           modifierComparisons = rbind(modifierComparisons, modifierComparisons_)
         }
@@ -2791,54 +2791,22 @@ modifierResults = full_report
 
 ```
 
-## save results
-```{r write updated stats to excel files}
-# add sheets to an already existing workbook
-wb <- loadWorkbook("results/Bcells_full_stats.xlsx")
-for (contrast_ in contrasts$contrast) {
-  print(contrast_)
-  
-  top.table = stats %>% 
-    dplyr::filter(contrast == contrast_, fdr <= 0.05) %>%
-    dplyr::mutate(log2FC = log2(FC) ) %>%
-    dplyr::select(subset, 
-                  leafNode, modifier1, modifier2, log2FC, pValue, fdr, 
-                  control_group, study_group, 
-                  medianCountsControl, medianCountsStudy, sdCountsControl, sdCountsStudy, 
-                  medianPctParentControl, medianPctParentStudy, sdPctParentControl, sdPctParentStudy) %>%
-    dplyr::arrange(fdr)
-    
-  if (nrow(top.table) == 0) {
-    next
-  }
+### save results
 
-  # Write results to Excel file
-  sheetName = paste0(contrast_, "_details")
-  # keep sheetName at max 31 characters
-  if (nchar(sheetName) > 31) {
-    sheetName = substr(sheetName, 1, 31)
-  }
-  addWorksheet(wb, sheetName = sheetName)
-  writeData(wb, sheet = sheetName, x = top.table)
-  
-}
-saveWorkbook(wb, file = paste0("results/","Bcells_full_stats.xlsx"), overwrite = TRUE)
-
-```
 
 
 ```{r write out the modifier analysis results}
 wb <- createWorkbook()
 
-for (contrast_ in unique(modifierResults$contrast) ) {
+for (contrast_ in unique(modifierResults$comparison) ) {
   print(contrast_)
   
   top.table = modifierResults %>% 
-    dplyr::filter(contrast == contrast_) %>%
-    dplyr::mutate(log2FC = log2(FC) ) %>%
+    dplyr::filter(comparison == contrast_) %>%
+    dplyr::mutate(log2FC = log2(foldChange) ) %>%
     dplyr::select(subset, 
                   leafNode, modifier1, modifier2,
-                  log2FC, pValue, fdr, 
+                  log2FC, p.value, fdr, 
                   modifierAnalysisAgainst,modifierAnalysisPvalue) %>%
     dplyr::arrange(fdr)
     
@@ -2850,18 +2818,18 @@ for (contrast_ in unique(modifierResults$contrast) ) {
   writeData(wb, sheet = contrast_, x = top.table)
   
 }
-saveWorkbook(wb, file = paste0("results/","Bcells_modifier_analysis_results.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_modifier_analysis_results.xlsx"), overwrite = TRUE)
 ```
 
 ```{r write out the modifier comparisons}
 wb <- createWorkbook()
 
-for (contrast_ in unique(modifierComparisons$contrast) ) {
+for (contrast_ in unique(modifierResults$comparison) ) {
   print(contrast_)
   
   top.table = modifierComparisons %>% 
-    dplyr::filter(contrast == contrast_) %>%
-    dplyr::select(-contrast)
+    dplyr::filter(comparison == contrast_) %>%
+    dplyr::select(-comparison)
     
   if (nrow(top.table) == 0) {
     next
@@ -2871,7 +2839,7 @@ for (contrast_ in unique(modifierComparisons$contrast) ) {
   writeData(wb, sheet = contrast_, x = top.table)
   
 }
-saveWorkbook(wb, file = paste0("results/","Bcells_modifier_comparisons.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = paste0("results/Tcells","Tcells_modifier_comparisons.xlsx"), overwrite = TRUE)
 ```
 
 
