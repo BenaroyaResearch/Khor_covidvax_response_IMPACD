@@ -2791,7 +2791,7 @@ modifierResults = full_report
 
 ```
 
-### save results
+### Save results
 
 
 
@@ -2813,9 +2813,12 @@ for (contrast_ in unique(modifierResults$comparison) ) {
   if (nrow(top.table) == 0) {
     next
   }
-
+  
   addWorksheet(wb, sheetName = contrast_)
-  writeData(wb, sheet = contrast_, x = top.table)
+  writeData(wb, sheet = contrast_, x = dplyr::select(top.table, -modifierAnalysisAgainst, -modifierAnalysisPvalue) %>% dplyr::distinct() )
+  
+  addWorksheet(wb, sheetName = paste0(contrast_, "_detailed") )
+  writeData(wb, sheet = paste0(contrast_, "_detailed"), x = top.table)
   
 }
 saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_modifier_analysis_results.xlsx"), overwrite = TRUE)
@@ -2839,7 +2842,7 @@ for (contrast_ in unique(modifierResults$comparison) ) {
   writeData(wb, sheet = contrast_, x = top.table)
   
 }
-saveWorkbook(wb, file = paste0("results/Tcells","Tcells_modifier_comparisons.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_modifier_comparisons.xlsx"), overwrite = TRUE)
 ```
 
 
