@@ -3126,7 +3126,7 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_female_vs_male_all_stat
 
 ```
 
-### heatmaps
+### Heatmaps
 ```{r heatmaps}
 
 heightPerSubset = 0.2
@@ -3203,6 +3203,174 @@ for (comparison_ in unique(level1Results$comparison)) {
 }
 
 ```
+
+### Boxplots
+
+```{r prep data for sex based boxplots}
+stats = allStats[["female_vs_male"]]
+
+data = pctParentSP[match(unique(stats$subset), rownames(pctParentSP)), ]
+
+# convert data to long format, use column names as sample names, and row names as subset names
+data = data.frame(data)
+data$subset = rownames(data)
+data = tidyr::gather(data, key = "sampleName", value = "pctParent", -subset)
+
+
+data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+
+data$weights = NA
+
+# get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
+for (subset_ in unique(data$subset)) {
+  data$weights[data$subset == subset_] = unlist(weights[subset_, match(data$sampleName[data$subset == subset_], colnames(weights))])
+}
+
+hist(data$weights)
+
+data = dplyr::filter(data, weights > 0)
+```
+
+```{r make model predictions}
+# predict the values using the correct model by using subset column to pull from the models list
+
+predictionGrid = dplyr::select(data, compartment, studyGroup, timePoint, sex) %>%
+  distinct()
+
+emm_options("msg.interaction" = FALSE)
+predictionData = c()
+
+pb <- txtProgressBar(min = 0, max = length(unique(data$subset)), style = 3)
+i = 0
+
+for (subset_ in unique(data$subset)) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  emm = emmeans(models[[selectedModel]][[subset_]], ~ studyGroup*timePoint*compartment*sex, cov.reduce = mean)
+  
+  predictionData_ = merge(predictionGrid, emm, by = c("timePoint", "studyGroup", "compartment", "sex"))
+  predictionData_$subset = subset_
+  
+  predictionData = rbind(predictionData, predictionData_)
+}
+emm_options("msg.interaction" = TRUE)
+close(pb)
+
+
+```
+
+```{r setup the level1 stats for plotting}
+# add the stats for adding signficance symbols
+dataSummary = data %>%
+  dplyr::filter(weights > 0) %>%
+  dplyr::group_by(subset, timePoint, compartment, studyGroup) %>%
+  dplyr::summarize(group_median_pct_parent = median(pctParent), 
+                   group_sd_pct_parent = sd(pctParent))
+
+stats = merge(stats, dataSummary, by = c("subset", "timePoint", "compartment", "studyGroup"))
+
+stats$signif_position = stats$group_median_pct_parent + 2*stats$group_sd_pct_parent
+
+# stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
+stats$signif_symbol = stats$signif_position + 2
+stats$label = if_else(stats$fdr < 0.005, "**", if_else(stats$fdr < 0.05, "*", ""))
+
+stats = dplyr::filter(stats, label != "")
+
+```
+
+```{r convert time points to numeric}
+# convert time points to numeric
+data$timePoint = as.numeric(gsub("T", "", data$timePoint))
+stats$timePoint = as.numeric(gsub("T", "", stats$timePoint))
+```
+
+```{r make level1 plots}
+plotDir_ = "plots/Tcells/female_vs_male/level1_boxplots/"
+dir.create(plotDir_, showWarnings = FALSE)
+
+for (subset_ in unique(dplyr::filter(stats, depth == 1)$subset)) {
+
+    ggplot(dplyr::filter(data, subset == subset_, weights > 0) )+ 
+    # most bottom layer is boxplot
+    geom_boxplot(aes(fill = sex, x = as.factor(timePoint), y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+    # add data points
+    geom_jitter(aes(fill = sex, x = timePoint, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+    # add the prediction data
+    # geom_errorbar(data = prediction_data,
+    #               aes(x = as.factor(timePoint), ymin = lower.CL, ymax = upper.CL, color = studyGroup),
+    #               width = 0.1, linewidth = 1, position = dodge, alpha = 1) +
+    # geom_point(data = prediction_data,
+    #            aes(x = as.factor(timePoint), y = emmean, color = studyGroup),
+    #            shape = 23, size = 1, position = dodge, alpha = 1, fill = "white") +
+    # add the significance bars
+    geom_text(data = dplyr::filter(stats, subset == subset_),
+              aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+    geom_segment(data = dplyr::filter(stats, subset == subset_),
+                 aes(x = timePoint - bar_width,
+                     xend = timePoint + bar_width, y = signif_position,
+                     yend = signif_position), size = 0.8) +
+    # additional settings
+    facet_grid(compartment~studyGroup , scales = "free") +
+    theme_bw() +
+    scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
+    # trick R to color the predictions in a different color than the data points so that we can see it
+    scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex)) +
+    labs(x = "Time point", y = "percent parent", fill = "study group", color = "fit",
+         title = paste0("Femalve vs male in ", subset_) ) +
+    scale_x_discrete(labels = timepoint_labels) +
+    scale_y_continuous(expand = c(0.05, 0.3))
+    
+    fname = paste0(plotDir_, str_replace_all(subset_, "/", "."), ".png")
+    
+    ggsave(fname, width = 7, height = 5, units = "in", dpi = 600)
+}
+
+```
+
+```{r make all individual plots}
+plotDir_ = "plots/Tcells/female_vs_male/boxplots/"
+dir.create(plotDir_, showWarnings = FALSE)
+
+for (subset_ in unique(stats$subset)) {
+
+    ggplot(dplyr::filter(data, subset == subset_, weights > 0) )+ 
+    # most bottom layer is boxplot
+    geom_boxplot(aes(fill = sex, x = as.factor(timePoint), y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+    # add data points
+    geom_jitter(aes(fill = sex, x = timePoint, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+    # add the prediction data
+    # geom_errorbar(data = prediction_data,
+    #               aes(x = as.factor(timePoint), ymin = lower.CL, ymax = upper.CL, color = studyGroup),
+    #               width = 0.1, linewidth = 1, position = dodge, alpha = 1) +
+    # geom_point(data = prediction_data,
+    #            aes(x = as.factor(timePoint), y = emmean, color = studyGroup),
+    #            shape = 23, size = 1, position = dodge, alpha = 1, fill = "white") +
+    # add the significance bars
+    geom_text(data = dplyr::filter(stats, subset == subset_),
+              aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+    geom_segment(data = dplyr::filter(stats, subset == subset_),
+                 aes(x = timePoint - bar_width,
+                     xend = timePoint + bar_width, y = signif_position,
+                     yend = signif_position), size = 0.8) +
+    # additional settings
+    facet_grid(compartment~studyGroup , scales = "free") +
+    theme_bw() +
+    scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
+    # trick R to color the predictions in a different color than the data points so that we can see it
+    scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex)) +
+    labs(x = "Time point", y = "percent parent", fill = "study group", color = "fit",
+         title = paste0("Femalve vs male in ", subset_) ) +
+    scale_x_discrete(labels = timepoint_labels) +
+    scale_y_continuous(expand = c(0.05, 0.3))
+    
+    fname = paste0(plotDir_, str_replace_all(subset_, "/", "."), ".png")
+    
+    ggsave(fname, width = 7, height = 5, units = "in", dpi = 600)
+}
+
+```
+
 
 
 # How does number of Ag-specific B cell differ TC vs DS @ T2? T3?
