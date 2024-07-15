@@ -2958,11 +2958,9 @@ for (contrast_ in unique(modifierResults$comparison)) {
 
 ```
 
-## Venn diagrams and upset plots
+## Venn diagrams
 
-```### Venn diagram that goes with the heatmap
-
-```{r make venn diagram for overlap between T2 and T3}
+```{r make venn diagram for overlap between compartments}
 
 for (timePoint_ in unique(stats$timePoint) ) {
   modifierResults_ = dplyr::filter(modifierResults, timePoint == timePoint_, fdr <= 0.05) %>%
@@ -3007,7 +3005,48 @@ for (timePoint_ in unique(stats$timePoint) ) {
 
 ```
 
+# Upset plots
+```{r make upset plot for overlap between compartments}
 
+modifierResults_ = dplyr::filter(modifierResults, fdr <= 0.05) %>%
+  dplyr::select(subset, comparison)
+level1Results_ = dplyr::filter(level1Results, fdr <= 0.05) %>%
+  dplyr::select(subset, comparison)
+hits = distinct(rbind(modifierResults_, level1Results_))
+
+colors$comparisons_DS_vs_TC = unique(hits$comparison)
+names(colors$comparisons_DS_vs_TC) = colors$comparisons_DS_vs_TC
+for (comparison_ in unique(hits$comparison)){
+  colors$comparisons_DS_vs_TC[comparison_] = ifelse(grepl("antigen_specific", comparison_), colors$compartment["antigen_specific"], colors$compartment["global"])
+}
+
+  
+uniqueSubsets_ = unique(hits$subset)
+  
+  # convert unique_leads_ into a data, make the first column lead_snp_hg38, then make a column for each entry in eQTL_cell_type. If a lead_snp_hg38 is in the eQTL_variants, put a 1, otherwise put a 0
+data_ = data.frame(subset = uniqueSubsets_)
+
+for (comparison_ in unique(hits$comparison)){
+  data_[comparison_] = ifelse(data$subset %in% hits[hits$comparison == comparison_, "subset"], 1, 0)
+}
+
+upset_ = upset(data_,
+      nsets = length(unique(hits$comparison)),
+      nintersects = 40,
+      # main.bar.color = colors$cellType[cellType_], 
+      sets.bar.color = colors$comparisons_DS_vs_TC,
+      order.by = "freq",
+      mb.ratio = c(0.6, 0.4),
+)
+
+upset_ 
+
+
+# png(file="plots/Tcells/DS_vs_TC/upset_significant_overlap.png", width = 5, height = 4, units = "in", res = 300) #
+pdf(file="plots/Tcells/DS_vs_TC/upset_significant_overlap.pdf", width = 6, height = 4) #
+upset_
+dev.off()
+```
 
 # Contrasts F vs M
 
