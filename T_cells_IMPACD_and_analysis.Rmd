@@ -2094,7 +2094,7 @@ selectedModel = 4
 ```
 
 # Analysis of global and antigen specific CD4 memory T cells
-## Contrasts DS vs TC
+# Contrasts DS vs TC
 
 ```{r generate contrasts for the models}
 stats = c()
@@ -2226,7 +2226,7 @@ allStats[["DS_vs_TC_level1"]] = level1Results
 ```
 
 
-### Export to spreadsheets
+## Export to spreadsheets
 ```{r write results to excel files}
 
 wb <- createWorkbook()
@@ -2794,6 +2794,16 @@ modifierResults = full_report
 
 ```
 
+
+```{r store modifier analysis results}
+allModifierResults = list()
+allModifierComparisons = list()
+
+allModifierResults[["DS_vs_TC"]] = modifierResults
+allModifierComparisons[["DS_vs_TC"]] = modifierComparisons
+
+```
+
 ### Save results
 
 
@@ -2947,6 +2957,56 @@ for (contrast_ in unique(modifierResults$comparison)) {
 }
 
 ```
+
+## Venn diagrams and upset plots
+
+```### Venn diagram that goes with the heatmap
+
+```{r make venn diagram for overlap between T2 and T3}
+
+for (timePoint_ in unique(stats$timePoint) ) {
+  modifierResults_ = dplyr::filter(modifierResults, timePoint == timePoint_, fdr <= 0.05) %>%
+    dplyr::select(subset, timePoint, compartment, fdr)
+  level1Results_ = dplyr::filter(level1Results, timePoint == timePoint_, fdr <= 0.05) %>%
+    dplyr::select(subset, timePoint, compartment, fdr)
+  hits = rbind(modifierResults_, level1Results_)
+  
+  x = unique(dplyr::filter(hits, compartment == "global")$subset)
+  y = unique(dplyr::filter(hits, compartment == "antigen_specific")$subset)
+  
+  venn_ = venn.diagram(
+    x = list(
+      global = x,
+      antigen_specific = y
+    ),
+    category.names = c("global", "antigen_specific"),
+    filename = NULL,
+    output = TRUE,
+    main = paste("Overlap of significant hits at", timePoint_),
+    fill = colors$compartment,
+    alpha = 0.5,
+    cex = 1,
+    cat.cex = 0.8,
+    cat.pos = 0,
+    cat.dist = 0.05,
+    main.cex = 1,
+    margin = 0.05,
+    disable.logging = TRUE
+  )
+  
+  # Draw the plot directly to the R plotting window
+  grid.newpage()
+  grid.draw(venn_)
+  
+  filename_ = paste0("plots/Tcells/DS_vs_TC/venn_", timePoint_, ".png")
+  
+  png(filename = filename_, width = 4, height = 4, units = "in", res = 600)
+  grid.draw(venn_)
+  dev.off()
+}
+
+```
+
 
 
 # Contrasts F vs M
