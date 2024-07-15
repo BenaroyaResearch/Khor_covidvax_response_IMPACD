@@ -2616,7 +2616,7 @@ for (iContrast in 1:nrow(contrasts)) {
 
     subpopulations = list()
     for (depth_ in max_depth:1) {
-      subpopulations[[depth_]] = dplyr::filter(stats_, depth == depth_, p.value < pCutoff)
+      subpopulations[[depth_]] = dplyr::filter(stats_, depth == depth_, fdr < pCutoff)
     }
 
     for (depth_ in max_depth:1) {
