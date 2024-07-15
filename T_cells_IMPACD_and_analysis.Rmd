@@ -1771,7 +1771,7 @@ ggsave("plots/Tcells/AIM_analysis/AIM_boxplot_DMSO-Spike_normalized_with_timePoi
 
 ```
 
-# Analysis of global and antigen specific memory T cells
+# Model fitting
 
 ## Setting up data matrices
 
@@ -2093,13 +2093,14 @@ sum(dplyr::filter(deltas, model == 4)$delta > 10)
 selectedModel = 4
 ```
 
-
+# Analysis of global and antigen specific CD4 memory T cells
 ## Contrasts DS vs TC
 
 ```{r generate contrasts for the models}
 stats = c()
 pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
 i = 0
+emm_options("msg.interaction" = FALSE)
 for (subset_ in names(models[[selectedModel]])) {
   i = i + 1
   setTxtProgressBar(pb, i)
@@ -2123,6 +2124,8 @@ for (subset_ in names(models[[selectedModel]])) {
 }
 # close the progress bar
 close(pb)
+
+emm_options("msg.interaction" = TRUE)
 
 ```
 
@@ -2216,7 +2219,7 @@ for (comparison_ in unique(stats$comparison)) {
 ```
 
 ```{r make an "all stats structure"}
-allStats = list()
+# allStats = list()
 
 allStats[["DS_vs_TC"]] = stats
 allStats[["DS_vs_TC_level1"]] = level1Results
@@ -2241,7 +2244,7 @@ for (comparison_ in unique(level1Results$comparison)) {
   writeData(wb, sheet = comparison_, x = top.table)
   
 }
-saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_level1_stats.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_DS_vs_TC_level1_stats.xlsx"), overwrite = TRUE)
 
 wb <- createWorkbook()
 for (comparison_ in unique(stats$comparison)) {
@@ -2742,11 +2745,13 @@ for (iContrast in 1:nrow(contrasts)) {
         }
         
 
-        if (sum(case_counter["significant_FDR_in_parent", ]) == 1 &
+        if (sum(case_counter["significant_FDR_in_parent", ]) <= 2 &
             case_counter["significant_FDR_in_parent", "no_significance_between_node_and_parent"] == 1 ) {
-          # This is the case where one parent has a significant FDR, and the select subpopulation compared to that parent has no significant difference
-          # In this case, we can assume that the observed difference in the node is driven by the parent.
-          # We need to make sure that a) there is ONLY ONE parent that is significant and b) that this parent shows no difference in the distribution of values between itself and the subpopulation
+          # This is the case where one or two parents parent have a significant FDR.
+          # One significant parent: The select subpopulation compared to the parent has no significant difference.
+          # Two significant parents: The select subpopulation compared to ONE of the parents has no significant difference, but is significant when compared to the other parent.
+          # In these cases, we can assume that the observed difference in the node is driven by the one parent that where there is no_significance_between_node_and_parent.
+          # We need to make sure that a) there is ONLY ONE/TWO parent that is significant and b) that this parent shows no difference in the distribution of values between itself and the subpopulation
           
           # We only want to report the parent, and remove the node from the report (in case it has been added previously by a deeper gating depth)
 
@@ -2819,7 +2824,7 @@ for (contrast_ in unique(modifierResults$comparison) ) {
   writeData(wb, sheet = paste0(contrast_, "_detailed"), x = top.table)
   
 }
-saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_modifier_analysis_results.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_DS_vs_TC_modifier_analysis_results.xlsx"), overwrite = TRUE)
 ```
 
 ```{r write out the modifier comparisons}
@@ -2840,7 +2845,7 @@ for (contrast_ in unique(modifierResults$comparison) ) {
   writeData(wb, sheet = contrast_, x = top.table)
   
 }
-saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_modifier_comparisons.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_DS_vs_TC_modifier_comparisons.xlsx"), overwrite = TRUE)
 ```
 
 
@@ -2944,7 +2949,7 @@ for (contrast_ in unique(modifierResults$comparison)) {
 ```
 
 
-## Contrasts F vs M
+# Contrasts F vs M
 
 ```{r run the contrasts for F vs M}
 stats = c()
@@ -3084,7 +3089,7 @@ for (comparison_ in unique(stats$comparison)) {
 
 
 ```{r make an "all stats structure"}
-allStats = list()
+# allStats = list()
 
 allStats[["female_vs_male"]] = stats
 allStats[["female_vs_male_level1"]] = level1Results
@@ -3129,13 +3134,15 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_female_vs_male_all_stat
 ### Heatmaps
 ```{r heatmaps}
 
+stats = allStats[["female_vs_male"]]
+
 heightPerSubset = 0.2
 
 plotDir_ = "plots/Tcells/female_vs_male/"
 
 dir.create(plotDir_, showWarnings = FALSE, recursive = TRUE)
 
-for (comparison_ in unique(level1Results$comparison)) {
+for (comparison_ in unique(stats$comparison)) {
   comparison_
   study_group = "female"
   ref_group = "male"
@@ -5079,6 +5086,8 @@ for (contrast_ in unique(statsDeltas$contrast)) {
   
 }
 saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
+fit = glm(formula, data, family)
+
 
 ```
 
