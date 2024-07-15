@@ -3516,11 +3516,18 @@ for (iContrast in 1:nrow(contrasts)) {
     study_group_ = "female"
     
     
+    stats_ = dplyr::filter(stats, 
+                       comparison == contrast_, 
+                       (medianCountsControl > 10 |  medianCountsStudy > 10))
+    
+    if (nrow(dplyr::filter(stats_, fdr <= fdrCutoff ) ) == 0) {
+        message(paste0("No significant differences in ", contrast_, ". Skipping."))
+        next
+    }
+    
     message(paste0("Starting modifier analysis of ", control_group_, " vs ", study_group_, " in ", studyGroup_, " for compartment ", compartment_, " at time point ", timePoint_, "."))
 
-    stats_ = dplyr::filter(stats, 
-                           comparison == contrast_, 
-                           (medianCountsControl > 10 |  medianCountsStudy > 10))
+
     
     # background correct counts
     control_samples = dplyr::filter(designSP, studyGroup == studyGroup_, timePoint == timePoint_, compartment == compartment_, sex == control_group_)$sampleNameRoot
@@ -3745,17 +3752,149 @@ modifierResults = full_report
 
 
 ```{r store modifier analysis results}
-allModifierResults = list()
-allModifierComparisons = list()
 
-allModifierResults[["DS_vs_TC"]] = modifierResults
-allModifierComparisons[["DS_vs_TC"]] = modifierComparisons
+allModifierResults[["female_vs_male"]] = modifierResults
+allModifierComparisons[["female_vs_male"]] = modifierComparisons
 
 ```
 
 
+### Save results
 
+```{r write out the modifier analysis results}
+wb <- createWorkbook()
 
+for (contrast_ in unique(modifierResults$comparison) ) {
+  print(contrast_)
+  
+  top.table = modifierResults %>% 
+    dplyr::filter(comparison == contrast_) %>%
+    dplyr::mutate(log2FC = log2(foldChange) ) %>%
+    dplyr::select(subset, 
+                  leafNode, modifier1, modifier2,
+                  log2FC, p.value, fdr, 
+                  modifierAnalysisAgainst,modifierAnalysisPvalue) %>%
+    dplyr::arrange(fdr)
+    
+  if (nrow(top.table) == 0) {
+    next
+  }
+  
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = dplyr::select(top.table, -modifierAnalysisAgainst, -modifierAnalysisPvalue) %>% dplyr::distinct() )
+  
+  addWorksheet(wb, sheetName = paste0(contrast_, "_detailed") )
+  writeData(wb, sheet = paste0(contrast_, "_detailed"), x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_female_vs_male_modifier_analysis_results.xlsx"), overwrite = TRUE)
+```
+
+```{r write out the modifier comparisons}
+wb <- createWorkbook()
+
+for (contrast_ in unique(modifierResults$comparison) ) {
+  print(contrast_)
+  
+  top.table = modifierComparisons %>% 
+    dplyr::filter(comparison == contrast_) %>%
+    dplyr::select(-comparison)
+    
+  if (nrow(top.table) == 0) {
+    next
+  }
+
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_female_vs_male_modifier_comparisons.xlsx"), overwrite = TRUE)
+```
+
+### Heatmaps
+```{r heatmaps}
+
+stats = allStats[["female_vs_male"]]
+
+heightPerSubset = 0.2
+
+plotDir_ = "plots/Tcells/female_vs_male/"
+
+dir.create(plotDir_, showWarnings = FALSE, recursive = TRUE)
+
+for (comparison_ in unique(modifierResults$comparison)) {
+  comparison_
+  study_group = "female"
+  ref_group = "male"
+  
+  top.table = dplyr::filter(modifierResults, comparison == comparison_, fdr <= 0.05)
+  
+  if (nrow(top.table) == 0) {
+    next
+  }
+  
+  timePoint_ = unique(top.table$timePoint)
+  compartment_ = unique(top.table$compartment)
+  studyGroup_ = unique(top.table$studyGroup)
+
+  top.table = dplyr::select(top.table, subset, foldChange, p.value, fdr) %>%
+    distinct()
+
+  top.table$logFC = log2(top.table$foldChange)
+  
+  design_ = dplyr::filter(designSP, studyGroup == studyGroup_, 
+                          timePoint == timePoint_,
+                          compartment == compartment_)
+  
+  reorder = order(design_$sex, design_$ageAtDraw)
+  design_ = design_[reorder, ]
+
+  
+  pctParent_ = pctParentSP[match(top.table$subset, rownames(pctParentSP)), 
+                         match(design_$sampleNameRoot, colnames(pctParentSP))]
+  
+  
+  labels = row.names(pctParent_)
+  
+  tp = t(scale(t(pctParent_)))
+  
+  ha <- HeatmapAnnotation(df = list(patientType = design_$patientType,
+                                    timePoint = design_$timePoint,
+                                    compartment = design_$compartment,
+                                    sex = design_$sex,
+                                    age = design_$ageAtDraw), 
+                          col = list(patientType = colors$studyGroup,
+                                     timePoint = colors$timePoint,
+                                     compartment = colors$compartment,
+                                     sex = colors$sex,
+                                     age = colors$ageAtDraw)
+  )
+  
+  # showRowNames = length(labels) < 20
+  
+  hm = Heatmap(tp, 
+               show_column_names = FALSE, 
+               show_row_names = TRUE, 
+               cluster_columns = FALSE, 
+               name = "z scaled pct parent", # legend 
+               top_annotation = ha, 
+               col = colors$heatmap, 
+               cluster_rows = TRUE, 
+               column_title = paste0("significant differences between F and M in ", studyGroup_, "\nat ", timePoint_, " in " , str_replace_all(compartment_, "_", " "), " compartment"), # title
+               show_row_dend = FALSE,
+               na_col = "grey")
+  
+  # plot(hm)
+  
+  height_ = 2 + heightPerSubset * nrow(top.table)
+  
+  png(file.path(plotDir_, paste0("hm_modifier_analysis_F_vs_M_", comparison_, ".png")), height= height_, width = 9, units = "in", res = 300)
+  print(hm)
+  invisible(dev.off())
+  
+}
+
+```
 
 
 
