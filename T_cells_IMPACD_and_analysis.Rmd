@@ -3672,7 +3672,7 @@ for (iContrast in 1:nrow(contrasts)) {
             row = "non_significant_FDR_in_parent"
           }
 
-          case_counter[row, col] =+ 1
+          case_counter[row, col] = case_counter[row, col] +  1
           
           parents = rbind(parents, parent_)
 
