@@ -3947,7 +3947,7 @@ stats = merge(stats, subsets, by = "subset")
 ```{r expand the stats}
 comparisons = unique(stats$comparison)
 
-pb <- txtProgressBar(min = 0, max = nrow(comparisons), style = 3)
+pb <- txtProgressBar(min = 0, max = length(comparisons), style = 3)
 i = 0
 
 summaryStats = c()
@@ -3995,7 +3995,7 @@ close(pb)
 
 summaryStats = dplyr::select(summaryStats, -timePoint, -compartment, -studyGroup)
 
-# stats = merge(stats, summaryStats, by = c("comparison", "subset"))
+stats = merge(stats, summaryStats, by = c("comparison", "subset"))
 
 ```
 
@@ -4062,7 +4062,6 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_age_trends_all_stats.xl
 fdrCutoff = 0.05 # cut off for whats significant in stats
 pCutoff = 0.05 # cut off when comparing child vs parent distribution
 
-
 full_report = c()
 removed_from_report = c()
 modifierComparisons = c()
@@ -4082,26 +4081,22 @@ for (iContrast in 1:nrow(contrasts)) {
     timePoint_ = contrasts$timePoint[iContrast]
     compartment_ = contrasts$compartment[iContrast]
     
-    message(paste0("Starting modifier analysis of age trends in ", studyGroup_, " in ", compartment_, " compartment at time point ", timePoint_, "."))
-
     stats_ = dplyr::filter(stats, 
                            comparison == contrast_, 
-                           (medianCountsControl > 10 |  medianCountsStudy > 10))
+                           (medianCounts > 10))
     
-    # background correct counts
-    control_samples = dplyr::filter(designSP, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
-    study_samples = dplyr::filter(designSP, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+    if (nrow(dplyr::filter(stats_, fdr <= fdrCutoff ) ) == 0) {
+        message(paste0("No significant differences in ", contrast_, ". Skipping."))
+        next
+    }
     
-    pctParent_control = pctParent[stats_$subset, control_samples]
-    pctParent_study = pctParent[stats_$subset , study_samples]
-  
-    # subtract the median count from stats_$medianCountsControl from the counts
-    # pctParent_control_corrected = pctParent_control - stats_$medianPctParentControl # don't need the control group since we are correcting by the median of the controls
-    pctParent_study_corrected = pctParent_study - stats_$medianPctParentControl
+    message(paste0("Starting modifier analysis of age trends in ", studyGroup_, " in ", compartment_, " compartment at time point ", timePoint_, "."))
     
-    weights_control = weights[stats_$subset, control_samples]
-    weights_study = weights[stats_$subset, study_samples]
-    
+    designSP_ = dplyr::filter(designSP, 
+                              studyGroup == studyGroup_, 
+                              timePoint == timePoint_, 
+                              compartment == compartment_)
+
     
     report = c()
 
@@ -4153,7 +4148,11 @@ for (iContrast in 1:nrow(contrasts)) {
 
         if (depth_ == 1) {
           population_$modifierAnalysisAgainst = "no parents"
+          population_$modifierAnalysisDeltaEstimate = NA
           population_$modifierAnalysisPvalue = NA
+          population_$modifierAnalysisSE = NA
+          population_$modifierAnalysisDf = NA
+          population_$modifierAnalysisT.ratio = NA
           report = rbind(report, population_)
           next
         }
@@ -4166,9 +4165,22 @@ for (iContrast in 1:nrow(contrasts)) {
         } else {
           combinations = combn(modifier_vec, m = nmodifier_-1)
         }
+        
+        
+        data_x = data.frame(sampleName = colnames(pctParentSP),
+                            pctParent = as.numeric(pctParentSP[population_$subset,]),
+                            weights = as.numeric(weightsSP[population_$subset,])
+        )
+        data_x = dplyr::filter(data_x, sampleName %in% designSP_$sampleNameRoot)
+        data_x$weights[data_x$weights == 0] = 1e-10
+        data_x$subset = "child"
+        
+        
+        if (sum(data_x$pctParent) == 0) {
+          next
+        }
 
-        background_corrected_x = as.numeric(pctParent_study_corrected[population_$subset, weights_study[population_$subset, ] > 0] )
-
+        
         case_counter = matrix(0,
                               nrow = 2, ncol = 2,
                               dimnames = list(c("non_significant_FDR_in_parent", "significant_FDR_in_parent"),
@@ -4183,32 +4195,33 @@ for (iContrast in 1:nrow(contrasts)) {
           if (nrow(parent_) == 0) {next}
           
           
+          data_y = data.frame(sampleName = colnames(pctParentSP),
+                                      pctParent = as.numeric(pctParentSP[parent_$subset,]),
+                                      weights = as.numeric(weightsSP[parent_$subset,])
+                  )
+          data_y = dplyr::filter(data_y, sampleName %in% designSP_$sampleNameRoot)
+          data_y$weights[data_y$weights == 0] = 1e-10
+          data_y$subset = "parent"
           
+          data_ = rbind(data_x, data_y)
+          
+          data_ = merge(data_, designSP_, by.x = "sampleName", by.y = "sampleNameRoot")
+          
+          fit = glm(pctParent ~ ageAtDraw * subset, data = data_,  weights = weights)
+          
+          age_trends = emtrends(fit, ~ subset, var = "ageAtDraw")
 
-          background_corrected_y = as.numeric(pctParent_study_corrected[parent_$subset, weights_study[parent_$subset, ] > 0] )
+          contrast_results = contrast(age_trends, method = "pairwise")
+          contrast_results = as.data.frame(contrast_results)
           
-          if (F) {
-          # diagnostics plots
-          data = data.frame(pctParent = background_corrected_x, node = "leaf", subset = population_$subset, type = "corrected", studyGroup = "exp") %>%
-            rbind(data.frame(pctParent = background_corrected_y, node = "parent", subset = parent_$subset, type = "corrected", studyGroup = "exp")) %>%
-            rbind(data.frame(pctParent = as.numeric(pctParent_study[parent_$subset, ]), node = "parent", subset = parent_$subset, type = "raw", studyGroup = "exp")) %>%
-            rbind(data.frame(pctParent = as.numeric(pctParent_study[population_$subset, ]), node = "leaf", subset = population_$subset, type = "raw", studyGroup = "exp")) %>%  
-            rbind(data.frame(pctParent = as.numeric(pctParent_control[parent_$subset, ]), node = "parent", subset = parent_$subset, type = "raw", studyGroup = "ref")) %>%
-            rbind(data.frame(pctParent = as.numeric(pctParent_control[population_$subset, ]), node = "leaf", subset = population_$subset, type = "raw", studyGroup = "ref"))
-          
-          diagnosticplot = ggplot(data, aes(x = node, y = pctParent, color = studyGroup)) +
-            geom_boxplot() +
-            facet_wrap(~type) +
-            geom_jitter(position=position_jitterdodge(dodge.width = 0.75)) +
-            labs(title = paste0("Node: ", population_$subset, " vs Parent: ", parent_$subset, "\nEach distribution is centered correct by median of ref group (0)"))
-          
-          ggsave(diagnosticplot, file = paste0("plots/Tcells/DS_vs_TC/modifierAnalysis/", contrast_,  "/", str_replace_all(population_$subset, "/", "-"), "_vs_", str_replace_all(parent_$subset, "/", "-"), ".png"), width = 8, height = 6, units = "in", dpi = 300)
-          }
-          
-          p_value_node_vs_parent = wilcox.test(background_corrected_x, background_corrected_y, exact = FALSE)$p.value
+          p_value_node_vs_parent = contrast_results$p.value[1]
           
           parent_$modifierAnalysisAgainst = population_$subset
+          parent_$modifierAnalysisDeltaEstimate = contrast_results$estimate[1]
           parent_$modifierAnalysisPvalue = p_value_node_vs_parent
+          parent_$modifierAnalysisSE = contrast_results$SE[1]
+          parent_$modifierAnalysisDf = contrast_results$df[1]
+          parent_$modifierAnalysisT.ratio = contrast_results$t.ratio[1]
           
           # if R/A/B/C is investigated
           # if there is a significant difference between R/A/C and R/A/B/C
@@ -4227,34 +4240,48 @@ for (iContrast in 1:nrow(contrasts)) {
             row = "non_significant_FDR_in_parent"
           }
 
-          case_counter[row, col] =+ 1
+          case_counter[row, col] = case_counter[row, col] + 1
           
           parents = rbind(parents, parent_)
 
         }
         
-        
         if (!is.null(parents) && nrow(parents) > 0) {
           population_$modifierAnalysisAgainst = paste0(parents$subset, collapse = ",")
+          population_$modifierAnalysisDeltaEstimate = paste0(signif(parents$modifierAnalysisDeltaEstimate, 3), collapse = ",")
           population_$modifierAnalysisPvalue = paste0(signif(parents$modifierAnalysisPvalue, 3), collapse = ",")
+          population_$modifierAnalysisSE = paste0(signif(parents$modifierAnalysisSE, 3), collapse = ",")
+          population_$modifierAnalysisDf = paste0(signif(parents$modifierAnalysisDf, 3), collapse = ",")
+          population_$modifierAnalysisT.ratio = paste0(signif(parents$modifierAnalysisT.ratio, 3), collapse = ",")
+  
+        
+          parent_$modifierAnalysisAgainst = population_$subset
+          parent_$modifierAnalysisDeltaEstimate = contrast_results$estimate[1]
+          parent_$modifierAnalysisPvalue = p_value_node_vs_parent
+          parent_$modifierAnalysisSE = contrast_results$SE[1]
+          parent_$modifierAnalysisDf = contrast_results$df[1]
+          parent_$modifierAnalysisT.ratio = contrast_results$t.ratio[1]
+          
           
           modifierComparisons_ = parents %>% 
-            dplyr::select(parent = subset, comparison = comparison, child = modifierAnalysisAgainst, pValueModifierAnalysis = modifierAnalysisPvalue, logFCParent = foldChange, fdrParent = fdr) %>% 
+            dplyr::select(parent = subset, comparison = comparison, child = modifierAnalysisAgainst, pValueModifierAnalysis = modifierAnalysisPvalue, ageAtDraw.trend.parent =  ageAtDraw.trend, fdrParent = fdr) %>% 
             dplyr::mutate(
-              logFCParent = log2(logFCParent),
-              logFCChild = log2(population_$foldChange),
+              ageAtDraw.trend.child = population_$ageAtDraw.trend,
               fdrChild = population_$fdr)
           
           modifierComparisons = rbind(modifierComparisons, modifierComparisons_)
         } else {
           population_$modifierAnalysisAgainst = "no significant parents"
+          population_$modifierAnalysisDeltaEstimate = NA
           population_$modifierAnalysisPvalue = NA
+          population_$modifierAnalysisSE = NA
+          population_$modifierAnalysisDf = NA
+          population_$modifierAnalysisT.ratio = NA
           
-          modifierComparisons_ = data.frame(parent = "no significant parents", comparison = contrast_, child = population_$subset, pValueModifierAnalysis = NA, logFCParent = NA, fdrParent = NA, logFCChild = log2(population_$foldChange), fdrChild = population_$fdr)
+          modifierComparisons_ = data.frame(parent = "no significant parents", comparison = contrast_, child = population_$subset, pValueModifierAnalysis = NA, ageAtDraw.trend.parent = NA, fdrParent = NA, ageAtDraw.trend.child = population_$ageAtDraw.trend, fdrChild = population_$fdr)
           
           modifierComparisons = rbind(modifierComparisons, modifierComparisons_)
         }
-        
 
         if (sum(case_counter["significant_FDR_in_parent", ]) <= 2 &
             case_counter["significant_FDR_in_parent", "no_significance_between_node_and_parent"] == 1 ) {
@@ -4276,7 +4303,7 @@ for (iContrast in 1:nrow(contrasts)) {
         } else {
           report = rbind(report, population_)
         }
-
+        
         # report all parents that have a significant FDR (if there are parents at all)
         if (!is.null(parents)) {
           report = rbind(report, dplyr::filter(parents, fdr < fdrCutoff) )
@@ -4304,6 +4331,77 @@ for (iContrast in 1:nrow(contrasts)) {
 modifierResults = full_report
 
 ```
+
+
+
+```{r store modifier analysis results}
+allModifierResults[["age_trends"]] = modifierResults
+allModifierComparisons[["age_trends"]] = modifierComparisons
+
+```
+
+### Save results
+
+```{r write out the modifier analysis results}
+wb <- createWorkbook()
+
+          population_$modifierAnalysisAgainst = "no significant parents"
+          population_$modifierAnalysisDeltaEstimate = NA
+          population_$modifierAnalysisPvalue = NA
+          population_$modifierAnalysisSE = NA
+          population_$modifierAnalysisDf = NA
+          population_$modifierAnalysisT.ratio = NA
+
+
+for (contrast_ in unique(modifierResults$comparison) ) {
+  print(contrast_)
+  
+  top.table = modifierResults %>% 
+    dplyr::filter(comparison == contrast_) %>%
+    dplyr::select(subset, 
+                  leafNode, modifier1, modifier2,
+                  ageAtDraw.trend, p.value, fdr, 
+                  modifierAnalysisAgainst, modifierAnalysisDeltaEstimate, modifierAnalysisPvalue,
+                  modifierAnalysisSE, modifierAnalysisDf, modifierAnalysisT.ratio) %>%
+    dplyr::arrange(fdr)
+    
+  if (nrow(top.table) == 0) {
+    next
+  }
+  
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = dplyr::select(top.table, -modifierAnalysisAgainst, -modifierAnalysisDeltaEstimate, -modifierAnalysisPvalue, -modifierAnalysisPvalue, 
+                                                                -modifierAnalysisSE, -modifierAnalysisDf, -modifierAnalysisT.ratio) %>% dplyr::distinct() )
+  
+  addWorksheet(wb, sheetName = paste0(contrast_, "_detailed") )
+  writeData(wb, sheet = paste0(contrast_, "_detailed"), x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_age_trends_modifier_analysis_results.xlsx"), overwrite = TRUE)
+```
+
+```{r write out the modifier comparisons}
+wb <- createWorkbook()
+
+for (contrast_ in unique(modifierResults$comparison) ) {
+  print(contrast_)
+  
+  top.table = modifierComparisons %>% 
+    dplyr::filter(comparison == contrast_) %>%
+    dplyr::select(-comparison)
+    
+  if (nrow(top.table) == 0) {
+    next
+  }
+
+  addWorksheet(wb, sheetName = contrast_)
+  writeData(wb, sheet = contrast_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_age_trends_modifier_comparisons.xlsx"), overwrite = TRUE)
+```
+
+
 
 ## Box plots
 
