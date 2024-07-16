@@ -3896,6 +3896,166 @@ for (comparison_ in unique(modifierResults$comparison)) {
 
 ```
 
+# Immune age
+
+## Identify populations with age dependent changes
+
+```{r identify populations with age dependent changes}
+stats = c()
+pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+i = 0
+
+#suppress emmeans options
+emm_options("msg.interaction" = FALSE)
+
+for (subset_ in names(models[[selectedModel]])) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  age_trends <- emtrends(models[[selectedModel]][[subset_]], 
+                         ~ studyGroup * timePoint * compartment, var = "ageAtDraw", 
+                         # at = list(studyGroup = c("DS", "TC"), timePoint = c("T1", "T2", "T3"), compartment = c("global", "antigen_specific")) # can add this to be specific, but not necessary
+                         )
+  
+  age_trends = test(age_trends)
+  
+  age_trends$subset = subset_
+  
+  stats = rbind(stats, age_trends)
+}
+# close the progress bar
+close(pb)
+
+emm_options("msg.interaction" = TRUE)
+
+```
+
+```{r run multiple test correction}
+stats$comparison = paste(stats$studyGroup, stats$timePoint, stats$compartment, sep = "_")
+
+# for each unique contrast run multiple test correction on the p-values
+for (comparison_ in unique(stats$comparison)) {
+  stats$fdr[stats$comparison == comparison_] = p.adjust(stats$p.value[stats$comparison == comparison_], method = "BH")
+}
+
+```
+
+```{r combine with modifier}
+stats = merge(stats, subsets, by = "subset")
+```
+
+```{r split out level1 results}
+level1Results = c()
+
+for (comparison_ in unique(stats$comparison)) {
+  level1Results_ = dplyr::filter(stats, comparison == comparison_, depth == 1)
+  level1Results_$fdr = p.adjust(level1Results_$p.value, method = "BH")
+  level1Results = rbind(level1Results, level1Results_)
+}
+```
+
+
+```{r make an "all stats structure"}
+# allStats = list()
+
+allStats[["age_trends"]] = stats
+allStats[["age_trends_level1"]] = level1Results
+```
+
+### Export to spreadsheets
+```{r write results to excel files}
+
+wb <- createWorkbook()
+for (comparison_ in unique(level1Results$comparison)) {
+  top.table = dplyr::filter(level1Results, comparison == comparison_) %>%
+    dplyr::select(-modifier1, -modifier2) %>%
+    dplyr::arrange(fdr)
+  
+  # if (nrow(top.table) == 0) {
+  #   next
+  # }
+
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_age_trends_level1_stats.xlsx"), overwrite = TRUE)
+
+wb <- createWorkbook()
+for (comparison_ in unique(stats$comparison)) {
+  
+  top.table = dplyr::filter(stats, comparison == comparison_) %>%
+    dplyr::arrange(fdr)
+  
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_age_trends_all_stats.xlsx"), overwrite = TRUE)
+
+
+```
+
+## Modeling immune age
+
+```{r run the full analysis}
+ageModels = list()
+#initialize a progress bar
+pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+i = 0
+
+
+
+for (subset_ in row.names(pctParentSP)) {
+  # update the progress bar
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  # using the spike normalization
+  # data = data.frame(sampleName = colnames(pctParentNormalized),
+  #                   # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+  #                   pctParentNormalized = as.numeric(pctParentNormalized[subset_,]), # for other modeling
+  #                   weights = as.numeric(weightsNormalized[subset_,])
+  # )
+  
+  data = data.frame(sampleName = colnames(pctParentSP),
+                    pctParent = as.numeric(pctParentSP[subset_,]),
+                    weights = as.numeric(weightsSP[subset_,])
+  )
+  
+  # # data = dplyr::filter(data, weights != 0)
+  data$weights[data$weights == 0] = 1e-10
+  
+  if (sum(data$pctParent) == 0) {
+    zeroCounts = c(zeroCounts, subset_)
+    next
+  }
+  
+  # data = merge(data, designSPNormalized, by.x = "sampleName", by.y = "sampleNameSPNormalized")
+  data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+  
+  # fit1 = glm(pctParentNormalized ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  # fit2 = glm(pctParentNormalized ~ compartment*timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  # fit3 = glm(pctParentNormalized ~ compartment*timePoint*studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  # # this is the model that includes all the interactions
+  # fit = glm(pctParentNormalized ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
+  
+  fit1 = glm(pctParent ~ compartment + timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  fit2 = glm(pctParent ~ compartment*timePoint + studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  fit3 = glm(pctParent ~ compartment*timePoint*studyGroup + sex + ageAtDraw, data = data, weights = data$weights)
+  
+  fit = glm(pctParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
+  
+  models[[1]][[subset_]] = fit1
+  models[[2]][[subset_]] = fit2
+  models[[3]][[subset_]] = fit3
+  models[[4]][[subset_]] = fit
+}
+# close the progress bar
+close(pb)
+```
 
 
 # How does number of Ag-specific B cell differ TC vs DS @ T2? T3?
