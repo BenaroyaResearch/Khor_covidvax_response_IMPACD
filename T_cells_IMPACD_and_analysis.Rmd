@@ -4178,19 +4178,6 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_age_trends_modifier_com
 ```{r make box plots for significant hits}
 uniqueSubsets = unique(modifierResults$subset)
 
-
-# predictionGrid = dplyr::select(data, compartment, studyGroup, timePoint) %>%
-#   distinct()
-# 
-# predictionData = c()
-# for (subset_ in unique(data$subset)) {
-#   emm = emmeans(models[[selectedModel]][[subset_]], ~ studyGroup*timePoint*compartment, cov.reduce = mean)
-#   
-#   predictionData_ = merge(predictionGrid, emm, by = c("timePoint", "studyGroup", "compartment"))
-#   predictionData_$subset = subset_
-#   
-#   predictionData = rbind(predictionData, predictionData_)
-# }
 data = pctParentSP[match(uniqueSubsets, rownames(pctParentSP)), ]
 data = data.frame(data)
 data$subset = rownames(data)
@@ -4210,8 +4197,17 @@ data = dplyr::filter(data, weights > 0)
 
 ageAtDraw = seq(min(data$ageAtDraw), max(data$ageAtDraw), length.out = 100)
 
-for (subset_ in uniqueSubsets) {
+emm_options("msg.interaction" = FALSE)
 
+i = 0
+pb = txtProgressBar(min = i, max = length(uniqueSubsets), style = 3)
+
+for (subset_ in uniqueSubsets) {
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  modifierResults_ = dplyr::filter(modifierResults, subset == subset_)
+  
   predictions = emmeans(models[[selectedModel]][[subset_]], ~ studyGroup*timePoint*compartment*ageAtDraw, cov.reduce = mean,
                 at = list(ageAtDraw = ageAtDraw, 
                           studyGroup = unique(modifierResults_$studyGroup), 
@@ -4245,8 +4241,8 @@ for (subset_ in uniqueSubsets) {
   
   
 }
-
-
+emm_options("msg.interaction" = TRUE)
+close(pb)
 
 ```
 
