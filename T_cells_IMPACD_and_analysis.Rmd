@@ -4176,9 +4176,77 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_age_trends_modifier_com
 ## Box plots
 
 ```{r make box plots for significant hits}
-stats_ = dplyr::filter(stats, fdr <= 0.05)
+uniqueSubsets = unique(modifierResults$subset)
 
-uniqueSubsets = unique(stats_$subset)
+
+# predictionGrid = dplyr::select(data, compartment, studyGroup, timePoint) %>%
+#   distinct()
+# 
+# predictionData = c()
+# for (subset_ in unique(data$subset)) {
+#   emm = emmeans(models[[selectedModel]][[subset_]], ~ studyGroup*timePoint*compartment, cov.reduce = mean)
+#   
+#   predictionData_ = merge(predictionGrid, emm, by = c("timePoint", "studyGroup", "compartment"))
+#   predictionData_$subset = subset_
+#   
+#   predictionData = rbind(predictionData, predictionData_)
+# }
+data = pctParentSP[match(uniqueSubsets, rownames(pctParentSP)), ]
+data = data.frame(data)
+data$subset = rownames(data)
+data = tidyr::gather(data, key = "sampleName", value = "pctParent", -subset)
+data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+
+data$weights = NA
+
+# get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
+for (subset_ in unique(data$subset)) {
+  data$weights[data$subset == subset_] = unlist(weights[subset_, match(data$sampleName[data$subset == subset_], colnames(weights))])
+}
+
+hist(data$weights)
+
+data = dplyr::filter(data, weights > 0)
+
+ageAtDraw = seq(min(data$ageAtDraw), max(data$ageAtDraw), length.out = 100)
+
+for (subset_ in uniqueSubsets) {
+
+  predictions = emmeans(models[[selectedModel]][[subset_]], ~ studyGroup*timePoint*compartment*ageAtDraw, cov.reduce = mean,
+                at = list(ageAtDraw = ageAtDraw, 
+                          studyGroup = unique(modifierResults_$studyGroup), 
+                          timePoint = unique(modifierResults_$timePoint), 
+                          compartment = unique(modifierResults_$compartment)) )
+  
+  predictions = as.data.frame(predictions)
+  predictions = dplyr::rename(predictions, pctParent = emmean)
+  
+  
+  ggplot(dplyr::filter(data, subset == subset_) )+ 
+  # most bottom layer is boxplot
+  geom_point(aes(fill = studyGroup, x = ageAtDraw, y = pctParent), color = "black", shape = 21, alpha = 0.5) + 
+  # add data points
+ # add the prediction data
+  geom_ribbon(data = predictions, aes(x = ageAtDraw, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+  geom_line(data = predictions, aes(x = ageAtDraw, y = pctParent, color = studyGroup), linewidth = 1, linetype = 4) +
+  # additional settings
+  facet_grid(compartment~timePoint , scales = "free") +
+  theme_bw() +
+  scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+  scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit)) +
+  labs(x = "age", y = "percent parent", fill = "study group", color = "fit",
+       title = paste0("Correlation with age for ", subset_) )
+
+  
+  fname = paste0("plots/Tcells/age_correlation/signicifanct_subsets/", str_replace_all(subset_, "/", "."), ".png")
+  
+  ggsave(fname, width = 10, height = 5, units = "in", dpi = 300)
+
+  
+  
+}
+
+
 
 ```
 
