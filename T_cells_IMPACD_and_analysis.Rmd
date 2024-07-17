@@ -4234,7 +4234,7 @@ for (subset_ in uniqueSubsets) {
        title = paste0("Correlation with age for ", subset_) )
 
   
-  fname = paste0("plots/Tcells/age_correlation/signicifanct_subsets/", str_replace_all(subset_, "/", "."), ".png")
+  fname = paste0("plots/Tcells/age_correlation/significant_subsets/", str_replace_all(subset_, "/", "."), ".png")
   
   ggsave(fname, width = 10, height = 5, units = "in", dpi = 300)
 
@@ -4246,4 +4246,5 @@ close(pb)
 
 ```
 
+## Model immune age based on trends in TC
 
