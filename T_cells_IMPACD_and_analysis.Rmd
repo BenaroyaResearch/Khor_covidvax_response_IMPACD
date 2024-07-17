@@ -3409,9 +3409,9 @@ symdiff(subsets$subset, stats$subset)
 fdrCutoff = 0.05 # cut off for whats significant in stats
 pCutoff = 0.05 # cut off when comparing child vs parent distribution
 
-full_report = c()
+fullReport = c()
 removed_from_report = c()
-modifierComparisons = c()
+fullModifierComparisons = c()
 
 contrasts = dplyr::select(stats, contrast, timePoint, compartment, studyGroup) %>% unique()
 contrasts$name = paste0(contrasts$studyGroup, "_", contrasts$timePoint, "_", contrasts$compartment)
@@ -3468,6 +3468,7 @@ for (iContrast in 1:nrow(contrasts)) {
     }
     
     initialized = F
+    modifierComparisons = c()
 
     for (depth_ in 1:(max_depth-1) ) {
       nPops = nrow(subpopulations[[depth_]])
@@ -3568,7 +3569,9 @@ for (iContrast in 1:nrow(contrasts)) {
     
     report = distinct(report)
 
-    full_report = rbind(full_report, report)
+    fullReport = rbind(fullReport, report)
+    
+    fullModifierComparisons = rbind(fullModifierComparisons, modifierComparisons)
 
     if (!is.null(removed_from_report)) {
       removed_from_report = distinct(removed_from_report)
@@ -3576,7 +3579,8 @@ for (iContrast in 1:nrow(contrasts)) {
 
 }
 
-modifierResults = full_report
+modifierResults = fullReport
+modifierComparisons = fullModifierComparisons
 
 ```
 
