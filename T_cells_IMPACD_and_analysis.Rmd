@@ -2745,7 +2745,7 @@ for (iContrast in 1:nrow(contrasts)) {
         }
         
 
-        if (sum(case_counter["significant_FDR_in_parent", ]) <= 2 &
+        if (sum(case_counter["significant_FDR_in_parent", ]) == 1  &
             case_counter["significant_FDR_in_parent", "no_significance_between_node_and_parent"] == 1 ) {
           # This is the case where one or two parents parent have a significant FDR.
           # One significant parent: The select subpopulation compared to the parent has no significant difference.
@@ -2758,18 +2758,18 @@ for (iContrast in 1:nrow(contrasts)) {
           if (!is.null(report)) {
             report = dplyr::filter(report, subset != population_$subset)
           }
-          # The parent is getting reported outside the if condition
-
+              
+          # report the parent that has a significant FDR (if there are parents at all)
+          if (!is.null(parents)) {
+            report = rbind(report, dplyr::filter(parents, fdr < fdrCutoff) )
+          }
           # For debugging reasons, I am also keeping track of subpopulations that get removed
           removed_from_report = rbind(removed_from_report, population_)
         } else {
+          # In all other cases, we add only the population that is being compared to the report
           report = rbind(report, population_)
         }
 
-        # report all parents that have a significant FDR (if there are parents at all)
-        if (!is.null(parents)) {
-          report = rbind(report, dplyr::filter(parents, fdr < fdrCutoff) )
-        }
 
       }
       if (verbose) close(pb)
@@ -2794,10 +2794,176 @@ modifierResults = full_report
 
 ```
 
+## Modifier v2
+```{r modifier analysis}
+# modifierAnalysis = function(fullstats, counts, p_cutoff = 0.05, ref_group = verbose = T) {
+
+fdrCutoff = 0.05 # cut off for whats significant in stats
+pCutoff = 0.05 # cut off when comparing child vs parent distribution
+
+
+full_report = c()
+removed_from_report = c()
+modifierComparisons = c()
+
+contrasts = dplyr::select(stats, contrast, timePoint, compartment) %>% unique()
+contrasts$name = paste0(contrasts$timePoint, "_", contrasts$compartment)
+
+row.names(contrasts) = NULL
+
+print(contrasts)
+
+verbose = T
+
+for (iContrast in 1:nrow(contrasts)) {
+    
+    contrast_ = contrasts$name[iContrast]
+    timePoint_ = contrasts$timePoint[iContrast]
+    compartment_ = contrasts$compartment[iContrast]
+    control_group_ = "TC"
+    study_group_ = "DS"
+    
+    stats_ = dplyr::filter(stats, 
+                       comparison == contrast_, 
+                       (medianCountsControl > 10 |  medianCountsStudy > 10),
+                       fdr < fdrCutoff)
+    
+    if (nrow(stats_) == 0) {
+        message(paste0("No significant differences in ", contrast_, ". Skipping."))
+        next
+    }
+    
+    message(paste0("Starting modifier analysis of ", control_group_, " vs ", study_group_, " for compartment ", compartment_, " at time point ", timePoint_, "."))
+    
+    # background correct counts
+    control_samples = dplyr::filter(designSP, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+    study_samples = dplyr::filter(designSP, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+    
+    pctParent_control = pctParent[stats_$subset, control_samples]
+    pctParent_study = pctParent[stats_$subset , study_samples]
+  
+    # subtract the median count from stats_$medianCountsControl from the counts
+    # pctParent_control_corrected = pctParent_control - stats_$medianPctParentControl # don't need the control group since we are correcting by the median of the controls
+    pctParent_study_corrected = pctParent_study - stats_$medianPctParentControl
+    
+    weights_control = weights[stats_$subset, control_samples]
+    weights_study = weights[stats_$subset, study_samples]
+    
+    
+
+    max_depth = max(stats_$depth)
+
+    subpopulations = list()
+    for (depth_ in 1:max_depth) {
+      subpopulations[[depth_]] = dplyr::filter(stats_, depth == depth_)
+    }
+    
+    initialized = F
+
+    for (depth_ in 1:(max_depth-1) ) {
+      nPops = nrow(subpopulations[[depth_]])
+      
+      if (nPops == 0) {next}
+      
+      if (!initialized) {
+        report = subpopulations[[depth_]]
+        report$modifierAnalysisAgainst = NA
+        report$modifierAnalysisPvalue = NA
+        initialized = T
+      }
+      
+      if (verbose) message(paste0("Modifier analysis of ", nrow(subpopulations[[depth_ + 1]]), " subpopulations with fdr corrected p-value < ", fdrCutoff, " at gating depth ", (depth_+1), ".") )
+      iPop = 0
+
+      if (verbose) pb = txtProgressBar(min = iPop, max = nPops, style = 3)
+
+      for (iPop in 1:nPops) {
+        if (verbose) setTxtProgressBar(pb, iPop)
+
+        population_ = subpopulations[[depth_]][iPop, ]
+        
+        background_corrected_x = as.numeric(pctParent_study_corrected[population_$subset, weights_study[population_$subset, ] > 0] )
+        
+        
+        # find children
+        children = dplyr::filter(stats_, leafNode == population_$leafNode, depth == population_$depth + 1)
+        children$modifierAnalysisAgainst = NA
+        children$modifierAnalysisPvalue = NA
+        
+        # parents = c()
+        for (iChild_ in 1:nrow(children)) {
+          
+          # combination_mask = paste0(ifelse(str_detect(paste0(combinations[ , iCombination], collapse = "."), nodes), "1", "0"), collapse = "")
+          # 
+          # parent_ = dplyr::filter(stats_, modifier_mask == combination_mask, leafNode == population_$leafNode)
+
+          # if (nrow(parent_) == 0) {next}
+          subset_ = children[iChild_, "subset"]
+          background_corrected_y = as.numeric(pctParent_study_corrected[subset_, weights_study[subset_, ] > 0] )
+          
+          # if (F) {
+          # # diagnostics plots
+          # data = data.frame(pctParent = background_corrected_x, node = "leaf", subset = population_$subset, type = "corrected", studyGroup = "exp") %>%
+          #   rbind(data.frame(pctParent = background_corrected_y, node = "parent", subset = parent_$subset, type = "corrected", studyGroup = "exp")) %>%
+          #   rbind(data.frame(pctParent = as.numeric(pctParent_study[parent_$subset, ]), node = "parent", subset = parent_$subset, type = "raw", studyGroup = "exp")) %>%
+          #   rbind(data.frame(pctParent = as.numeric(pctParent_study[population_$subset, ]), node = "leaf", subset = population_$subset, type = "raw", studyGroup = "exp")) %>%  
+          #   rbind(data.frame(pctParent = as.numeric(pctParent_control[parent_$subset, ]), node = "parent", subset = parent_$subset, type = "raw", studyGroup = "ref")) %>%
+          #   rbind(data.frame(pctParent = as.numeric(pctParent_control[population_$subset, ]), node = "leaf", subset = population_$subset, type = "raw", studyGroup = "ref"))
+          # 
+          # diagnosticplot = ggplot(data, aes(x = node, y = pctParent, color = studyGroup)) +
+          #   geom_boxplot() +
+          #   facet_wrap(~type) +
+          #   geom_jitter(position=position_jitterdodge(dodge.width = 0.75)) +
+          #   labs(title = paste0("Node: ", population_$subset, " vs Parent: ", parent_$subset, "\nEach distribution is centered correct by median of ref group (0)"))
+          # 
+          # ggsave(diagnosticplot, file = paste0("plots/Tcells/DS_vs_TC/modifierAnalysis/", contrast_,  "/", str_replace_all(population_$subset, "/", "-"), "_vs_", str_replace_all(parent_$subset, "/", "-"), ".png"), width = 8, height = 6, units = "in", dpi = 300)
+          # }
+          
+          p_value_child_vs_parent = wilcox.test(background_corrected_x, background_corrected_y, exact = FALSE)$p.value
+          
+          children$modifierAnalysisAgainst[iChild_] = population_$subset
+          children$modifierAnalysisPvalue[iChild_] = p_value_child_vs_parent
+          
+          
+          if (p_value_child_vs_parent <= fdrCutoff) {
+            report = rbind(report, children[iChild_, ])
+          }
+        }
+        
+        modifierComparisons_ = children %>% 
+          dplyr::select(child = subset, comparison = comparison, 
+                        parent = modifierAnalysisAgainst, pValueModifierAnalysis = modifierAnalysisPvalue, 
+                        logFCChild = foldChange, fdrChild = fdr) %>% 
+          dplyr::mutate(
+            logFCChild = log2(logFCChild),
+            logFCParent = log2(population_$foldChange),
+            fdrParent = population_$fdr)
+        
+        modifierComparisons = rbind(modifierComparisons, modifierComparisons_)
+
+
+      }
+      if (verbose) close(pb)
+    }
+
+    report = distinct(report)
+
+    full_report = rbind(full_report, report)
+
+    if (!is.null(removed_from_report)) {
+      removed_from_report = distinct(removed_from_report)
+    }
+
+}
+
+modifierResults = full_report
+
+```
+
 
 ```{r store modifier analysis results}
-allModifierResults = list()
-allModifierComparisons = list()
+# allModifierResults = list()
+# allModifierComparisons = list()
 
 allModifierResults[["DS_vs_TC"]] = modifierResults
 allModifierComparisons[["DS_vs_TC"]] = modifierComparisons
@@ -2961,6 +3127,9 @@ for (contrast_ in unique(modifierResults$comparison)) {
 ## Venn diagrams
 
 ```{r make venn diagram for overlap between compartments}
+
+modifierResults = allModifierResults[["DS_vs_TC"]]
+level1Results = allStats[["DS_vs_TC_level1"]]
 
 for (timePoint_ in unique(stats$timePoint) ) {
   modifierResults_ = dplyr::filter(modifierResults, timePoint == timePoint_, fdr <= 0.05) %>%
