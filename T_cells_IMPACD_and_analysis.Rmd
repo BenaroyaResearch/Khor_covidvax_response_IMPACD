@@ -3409,7 +3409,7 @@ for (subset_ in unique(stats$subset)) {
 ```
 
 ## Modifier analysis
-```{r extend stats structure}
+```{r grab stats structure}
 # since the contrasts are all about time points and compartments, I am going to add that information here to make my life easier later
 
 stats = allStats[["female_vs_male"]]
@@ -3578,8 +3578,9 @@ for (iContrast in 1:nrow(contrasts)) {
         report_$modifierAnalysisPvalue = NA
         report = rbind(report, report_)
       }
+      if (verbose) close(pb)
     }
-    if (verbose) close(pb)
+
     
     report = distinct(report)
 
