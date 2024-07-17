@@ -3907,13 +3907,14 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_age_trends_all_stats.xl
 
 ## Modifier analysis
 
+
 ```{r do modifier analysis for age effects}
 fdrCutoff = 0.05 # cut off for whats significant in stats
 pCutoff = 0.05 # cut off when comparing child vs parent distribution
 
-full_report = c()
+fullReport = c()
 removed_from_report = c()
-modifierComparisons = c()
+fullModifierComparisons = c()
 
 contrasts = dplyr::select(stats, comparison, studyGroup, timePoint, compartment) %>% unique()
 
@@ -3932,9 +3933,10 @@ for (iContrast in 1:nrow(contrasts)) {
     
     stats_ = dplyr::filter(stats, 
                            comparison == contrast_, 
-                           (medianCounts > 10))
+                           (medianCounts > 10),
+                           fdr <= fdrCutoff) 
     
-    if (nrow(dplyr::filter(stats_, fdr <= fdrCutoff ) ) == 0) {
+    if (nrow(stats_) == 0) {
         message(paste0("No significant differences in ", contrast_, ". Skipping."))
         next
     }
@@ -3946,44 +3948,39 @@ for (iContrast in 1:nrow(contrasts)) {
                               timePoint == timePoint_, 
                               compartment == compartment_)
 
-    
-    report = c()
 
     max_depth = max(stats_$depth)
 
-    # First remove + and -, find uniques, and then read +/- in regexp compatible form
-    nodes = stats_$subset
-    nodes = paste(nodes, collapse = "/")
-    # nodes = str_remove_all(nodes, "\\+|\\-")
-    nodes = str_split(nodes, "/", simplify = T)
-    nodes = nodes[nodes != ""]
-    nodes = unique(nodes)
-    nodes = str_remove_all(nodes, "\\+\\s*$|\\-\\s*$")
-    # nodes = c(paste0(nodes, "\\+"), paste0(nodes, "\\-"))
-    nodes = c(paste0(nodes, "\\+"))
-
-    # Add a column modifier_path by removing the root node and also removing the terminal node
-    stats_$modifier_path = sub("/[^/]*$", "", stats_$subset)
-    stats_$modifier_path[stats_$depth == 1] = ""
-
-    # Build a binary mask for all modifier paths
-    modifier_masks = lapply(stats_$modifier_path, function(x) { ifelse(str_detect(x, nodes), "1", "0") })
-    for (i in 1:length(modifier_masks)) {
-      stats_$modifier_mask[i] = unlist(paste0(modifier_masks[[i]], collapse = ""))
-    }
 
     subpopulations = list()
     for (depth_ in max_depth:1) {
       subpopulations[[depth_]] = dplyr::filter(stats_, depth == depth_, fdr < fdrCutoff)
     }
+    
+    initialized = F
+    modifierComparisons = c()
 
-    for (depth_ in max_depth:1) {
+   for (depth_ in 1:(max_depth-1) ) {
       nPops = nrow(subpopulations[[depth_]])
 
-      if (verbose) message(paste0("Modifier analysis of ", nPops, " subpopulations with fdr corrected p-value < ", fdrCutoff, " at gating depth ", depth_, "."))
-      iPop = 0
-
       if (nPops == 0) {next}
+      
+      if (!initialized) {
+        # print(depth_)
+        report = subpopulations[[depth_]]
+        
+        report$modifierAnalysisAgainst = NA
+        report$modifierAnalysisDeltaEstimate = NA
+        report$modifierAnalysisPvalue = NA
+        report$modifierAnalysisSE = NA
+        report$modifierAnalysisDf = NA
+        report$modifierAnalysisT.ratio = NA
+        
+        initialized = T
+      }
+      
+      if (verbose) message(paste0("Modifier analysis of ", nrow(subpopulations[[depth_ + 1]]), " subpopulations with fdr corrected p-value < ", fdrCutoff, " at gating depth ", (depth_+1), ".") )
+      iPop = 0
 
       if (verbose) pb = txtProgressBar(min = iPop, max = nPops, style = 3)
 
@@ -3992,29 +3989,6 @@ for (iContrast in 1:nrow(contrasts)) {
 
         population_ = subpopulations[[depth_]][iPop, ]
 
-        # Turn all the modifiers into a vector
-        modifier_vec = unlist(strsplit(str_remove(population_$modifier_path, '^/'), "/"))
-
-        if (depth_ == 1) {
-          population_$modifierAnalysisAgainst = "no parents"
-          population_$modifierAnalysisDeltaEstimate = NA
-          population_$modifierAnalysisPvalue = NA
-          population_$modifierAnalysisSE = NA
-          population_$modifierAnalysisDf = NA
-          population_$modifierAnalysisT.ratio = NA
-          report = rbind(report, population_)
-          next
-        }
-
-        nmodifier_ = depth_-1
-
-        # Calculate the combinations of the modifiers
-        if (nmodifier_ == 1) {
-          combinations = matrix("", ncol = 1)
-        } else {
-          combinations = combn(modifier_vec, m = nmodifier_-1)
-        }
-        
         
         data_x = data.frame(sampleName = colnames(pctParentSP),
                             pctParent = as.numeric(pctParentSP[population_$subset,]),
@@ -4022,35 +3996,35 @@ for (iContrast in 1:nrow(contrasts)) {
         )
         data_x = dplyr::filter(data_x, sampleName %in% designSP_$sampleNameRoot)
         data_x$weights[data_x$weights == 0] = 1e-10
-        data_x$subset = "child"
+        data_x$subset = "parent"
+        
+        # find children
+        children = dplyr::filter(stats_, leafNode == population_$leafNode, depth == depth_ + 1)
+        if (depth_ == 2) {
+          children = dplyr::filter(children, (modifier1 == population_$modifier1 | modifier2 == population_$modifier1) ) 
+        }
+        children$modifierAnalysisAgainst = NA
+        children$modifierAnalysisDeltaEstimate = NA
+        children$modifierAnalysisPvalue = NA
+        children$modifierAnalysisSE = NA
+        children$modifierAnalysisDf = NA
+        children$modifierAnalysisT.ratio = NA
         
         
         if (sum(data_x$pctParent) == 0) {
           next
         }
 
-        
-        case_counter = matrix(0,
-                              nrow = 2, ncol = 2,
-                              dimnames = list(c("non_significant_FDR_in_parent", "significant_FDR_in_parent"),
-                                              c("no_significance_between_node_and_parent", "significance_between_node_and_parent")
-                              ))
-        parents = c()
-        for (iCombination in 1:ncol(combinations)) {
-          combination_mask = paste0(ifelse(str_detect(paste0(combinations[ , iCombination], collapse = "."), nodes), "1", "0"), collapse = "")
-          
-          parent_ = dplyr::filter(stats_, modifier_mask == combination_mask, leafNode == population_$leafNode)
+        for (iChild_ in 1:nrow(children)) {
+          subset_ = children[iChild_, "subset"]
 
-          if (nrow(parent_) == 0) {next}
-          
-          
           data_y = data.frame(sampleName = colnames(pctParentSP),
-                                      pctParent = as.numeric(pctParentSP[parent_$subset,]),
-                                      weights = as.numeric(weightsSP[parent_$subset,])
+                                      pctParent = as.numeric(pctParentSP[subset_,]),
+                                      weights = as.numeric(weightsSP[subset_,])
                   )
           data_y = dplyr::filter(data_y, sampleName %in% designSP_$sampleNameRoot)
           data_y$weights[data_y$weights == 0] = 1e-10
-          data_y$subset = "parent"
+          data_y$subset = "child"
           
           data_ = rbind(data_x, data_y)
           
@@ -4063,113 +4037,59 @@ for (iContrast in 1:nrow(contrasts)) {
           contrast_results = contrast(age_trends, method = "pairwise")
           contrast_results = as.data.frame(contrast_results)
           
-          p_value_node_vs_parent = contrast_results$p.value[1]
+          p_value_child_vs_parent = contrast_results$p.value[1]
           
-          parent_$modifierAnalysisAgainst = population_$subset
-          parent_$modifierAnalysisDeltaEstimate = contrast_results$estimate[1]
-          parent_$modifierAnalysisPvalue = p_value_node_vs_parent
-          parent_$modifierAnalysisSE = contrast_results$SE[1]
-          parent_$modifierAnalysisDf = contrast_results$df[1]
-          parent_$modifierAnalysisT.ratio = contrast_results$t.ratio[1]
+          children$modifierAnalysisAgainst[iChild_] = population_$subset
+          children$modifierAnalysisDeltaEstimate[iChild_] = contrast_results$estimate[1]
+          children$modifierAnalysisPvalue[iChild_] = p_value_child_vs_parent
+          children$modifierAnalysisSE[iChild_] = contrast_results$SE[1]
+          children$modifierAnalysisDf[iChild_] = contrast_results$df[1]
+          children$modifierAnalysisT.ratio[iChild_] = contrast_results$t.ratio[1]
           
-          # if R/A/B/C is investigated
-          # if there is a significant difference between R/A/C and R/A/B/C
-          if (p_value_node_vs_parent < pCutoff) {
-            # R/A/C vs R/A/B/C IS significant
-            col = "significance_between_node_and_parent"
-          } else {
-            col = "no_significance_between_node_and_parent"
+          if (p_value_child_vs_parent <= fdrCutoff) {
+            report = rbind(report, children[iChild_, ])
           }
-
-          # if (parent_$pValue < pCutoff) {
-          if (parent_$fdr < fdrCutoff) { # should we make this comparison by FDR or raw pvalue
-            # If R/A/C by itself is significant
-            row = "significant_FDR_in_parent"
-          } else {
-            row = "non_significant_FDR_in_parent"
-          }
-
-          case_counter[row, col] = case_counter[row, col] + 1
-          
-          parents = rbind(parents, parent_)
 
         }
         
-        if (!is.null(parents) && nrow(parents) > 0) {
-          population_$modifierAnalysisAgainst = paste0(parents$subset, collapse = ",")
-          population_$modifierAnalysisDeltaEstimate = paste0(signif(parents$modifierAnalysisDeltaEstimate, 3), collapse = ",")
-          population_$modifierAnalysisPvalue = paste0(signif(parents$modifierAnalysisPvalue, 3), collapse = ",")
-          population_$modifierAnalysisSE = paste0(signif(parents$modifierAnalysisSE, 3), collapse = ",")
-          population_$modifierAnalysisDf = paste0(signif(parents$modifierAnalysisDf, 3), collapse = ",")
-          population_$modifierAnalysisT.ratio = paste0(signif(parents$modifierAnalysisT.ratio, 3), collapse = ",")
-  
+        modifierComparisons_ = children %>% 
+          dplyr::select(child = subset, comparison = comparison, parent = modifierAnalysisAgainst, 
+                        pValueModifierAnalysis = modifierAnalysisPvalue, modifierAnalysisDeltaEstimate, 
+                        modifierAnalysisSE, modifierAnalysisDf, modifierAnalysisT.ratio,
+                        ageAtDraw.trend.child = ageAtDraw.trend, fdrChild = fdr)%>% 
+          dplyr::mutate(
+            ageAtDraw.trend.parent = population_$ageAtDraw.trend,
+            fdrParent = population_$fdr
+            )
         
-          parent_$modifierAnalysisAgainst = population_$subset
-          parent_$modifierAnalysisDeltaEstimate = contrast_results$estimate[1]
-          parent_$modifierAnalysisPvalue = p_value_node_vs_parent
-          parent_$modifierAnalysisSE = contrast_results$SE[1]
-          parent_$modifierAnalysisDf = contrast_results$df[1]
-          parent_$modifierAnalysisT.ratio = contrast_results$t.ratio[1]
-          
-          
-          modifierComparisons_ = parents %>% 
-            dplyr::select(parent = subset, comparison = comparison, child = modifierAnalysisAgainst, pValueModifierAnalysis = modifierAnalysisPvalue, ageAtDraw.trend.parent =  ageAtDraw.trend, fdrParent = fdr) %>% 
-            dplyr::mutate(
-              ageAtDraw.trend.child = population_$ageAtDraw.trend,
-              fdrChild = population_$fdr)
-          
-          modifierComparisons = rbind(modifierComparisons, modifierComparisons_)
-        } else {
-          population_$modifierAnalysisAgainst = "no significant parents"
-          population_$modifierAnalysisDeltaEstimate = NA
-          population_$modifierAnalysisPvalue = NA
-          population_$modifierAnalysisSE = NA
-          population_$modifierAnalysisDf = NA
-          population_$modifierAnalysisT.ratio = NA
-          
-          modifierComparisons_ = data.frame(parent = "no significant parents", comparison = contrast_, child = population_$subset, pValueModifierAnalysis = NA, ageAtDraw.trend.parent = NA, fdrParent = NA, ageAtDraw.trend.child = population_$ageAtDraw.trend, fdrChild = population_$fdr)
-          
-          modifierComparisons = rbind(modifierComparisons, modifierComparisons_)
-        }
-
-        if (sum(case_counter["significant_FDR_in_parent", ]) <= 2 &
-            case_counter["significant_FDR_in_parent", "no_significance_between_node_and_parent"] == 1 ) {
-          # This is the case where one or two parents parent have a significant FDR.
-          # One significant parent: The select subpopulation compared to the parent has no significant difference.
-          # Two significant parents: The select subpopulation compared to ONE of the parents has no significant difference, but is significant when compared to the other parent.
-          # In these cases, we can assume that the observed difference in the node is driven by the one parent that where there is no_significance_between_node_and_parent.
-          # We need to make sure that a) there is ONLY ONE/TWO parent that is significant and b) that this parent shows no difference in the distribution of values between itself and the subpopulation
-          
-          # We only want to report the parent, and remove the node from the report (in case it has been added previously by a deeper gating depth)
-
-          if (!is.null(report)) {
-            report = dplyr::filter(report, subset != population_$subset)
-          }
-          # The parent is getting reported outside the if condition
-
-          # For debugging reasons, I am also keeping track of subpopulations that get removed
-          removed_from_report = rbind(removed_from_report, population_)
-        } else {
-          report = rbind(report, population_)
-        }
         
-        # report all parents that have a significant FDR (if there are parents at all)
-        if (!is.null(parents)) {
-          report = rbind(report, dplyr::filter(parents, fdr < fdrCutoff) )
-        }
-
+        modifierComparisons = rbind(modifierComparisons, modifierComparisons_)
+     
       }
-      if (verbose) close(pb)
+      
+      # next, we need to add all those populations that were significant, but not tested during the modifier analysis, since the leaf node was not present in this depth
+      report_ = dplyr::filter(subpopulations[[depth_+1]], !(subset %in% modifierComparisons$child) )
+      if (nrow(report_) > 0) {
+        report_$modifierAnalysisAgainst = NA
+        report_$modifierAnalysisDeltaEstimate = NA
+        report_$modifierAnalysisPvalue = NA
+        report_$modifierAnalysisSE = NA
+        report_$modifierAnalysisDf = NA
+        report_$modifierAnalysisT.ratio = NA
+      
+        report = rbind(report, report_)
+      }
+      
+      if (verbose) close(pb) 
+      
     }
 
-    # if (is.null(report)) {
-    #   return(NULL)
-    # }
-
-    report = dplyr::select(report, -modifier_mask, -modifier_path)
+    
     report = distinct(report)
 
-    full_report = rbind(full_report, report)
+    fullReport = rbind(fullReport, report)
+    
+    fullModifierComparisons = rbind(fullModifierComparisons, modifierComparisons)
 
     if (!is.null(removed_from_report)) {
       removed_from_report = distinct(removed_from_report)
@@ -4177,7 +4097,8 @@ for (iContrast in 1:nrow(contrasts)) {
 
 }
 
-modifierResults = full_report
+modifierResults = fullReport
+modifierComparisons = fullModifierComparisons
 
 ```
 
