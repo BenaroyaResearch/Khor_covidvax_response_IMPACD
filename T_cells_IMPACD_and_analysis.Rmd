@@ -4248,3 +4248,210 @@ close(pb)
 
 ## Model immune age based on trends in TC
 
+```{r immune age model}
+ageEffects = dplyr::filter(modifierResults, studyGroup == "TC", compartment == "global")
+
+table(ageEffects$subset, ageEffects$timePoint)
+
+ageModels = list()
+
+stats = c()
+
+j = 0
+pb = txtProgressBar(min = j, max = length(unique(ageEffects$subset)), style = 3)
+
+for (subset_ in unique(ageEffects$subset)) {
+  j = j + 1
+  setTxtProgressBar(pb, j)
+  
+  
+  timePoints = unique(ageEffects$timePoint[ageEffects$subset == subset_])
+  
+  data_ = data.frame(sampleName = colnames(pctParentSP),
+                      pctParent = as.numeric(pctParentSP[subset_,]), # for other modeling
+                      weights = as.numeric(weightsSP[subset_,])
+  )
+    
+  data_ = merge(data_, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+
+  # data_$weights[data_$weights == 0] = 1e-10
+          
+  data_ = dplyr::filter(data_, timePoint %in% timePoints, compartment == "global")
+    
+  # fit <- gam(ageAtDraw ~ s(pctParent), data = data_[data_$studyGroup == "TC", ], weights = data_$weights[data_$studyGroup == "TC"])
+  if (length(timePoints) > 2) {
+    fit = glm(ageAtDraw ~ pctParent*timePoint, data = data_[data_$studyGroup == "TC", ], weights = data_$weights[data_$studyGroup == "TC"])
+  } else {
+    fit = glm(ageAtDraw ~ pctParent, data = data_[data_$studyGroup == "TC", ], weights = data_$weights[data_$studyGroup == "TC"])
+  }
+
+  ageModels[[subset_]] = fit
+  
+  data_$predictedAge = predict(fit, newdata = data_)
+  data_$delta = data_$predictedAge - data_$ageAtDraw
+    
+    
+  # Get the line and confidence interval
+  if (length(timePoints) > 2) {
+    emm <- emmeans(fit, ~ pctParent*timePoint,
+                 at = list(pctParent = seq(min(data_$pctParent), max(data_$pctParent), length.out = 50),
+                           timePoint = timePoints) ) 
+  } else {
+    emm <- emmeans(fit, ~ pctParent,
+               at = list(pctParent = seq(min(data_$pctParent), max(data_$pctParent), length.out = 50)) )
+  }
+    
+  predictions <- as.data.frame(emm)
+    
+  predictions <- predictions %>%
+      rename(fit = emmean) %>%
+      mutate(lower.CL = fit - 1.96 * SE,
+             upper.CL = fit + 1.96 * SE)
+  predictions$studyGroup = "TC"
+
+  i = 1
+  
+  figs = list()
+  # Overview figure 1, look if there is in age effect
+  figs[[i]] = ggplot() +
+    geom_point(data = data_, aes(color = studyGroup, x = ageAtDraw, y = pctParent), size = 2) +
+    # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+    theme_bw() +
+    facet_wrap(~timePoint) +
+    labs(x = "Age at Draw", y = "Percent parent", fill = element_blank(), title = paste0("Age dependence of ", subset_) ) + 
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort)
+  
+  # # Overview two, plot predicted age by percent parent
+  # i = i + 1
+  # figs[[i]] = ggplot() +
+  #   geom_ribbon(data = predictions, aes(y = pctParent, xmin = lower.CL, xmax = upper.CL, fill = studyGroup), alpha = 0.2) +
+  #   geom_line(data = predictions, aes(y = pctParent, x = fit, color = studyGroup), linewidth = 1, linetype = 4) +
+  #   geom_point(data = data_, aes(color = studyGroup, y = pctParent, x = ageAtDraw), size = 2) +
+  #   theme_bw() +
+  #   facet_wrap(~timePoint) +
+  #   labs(y = "Percent parent", x = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) + 
+  #   scale_fill_manual(values = colors$studyGroupShort) +
+  #   scale_color_manual(values = colors$studyGroupShort)
+  
+  i = i + 1
+  figs[[i]] = ggplot() +
+    geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = pctParent, y = fit, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = ageAtDraw), size = 2) +
+    theme_bw() +
+    facet_wrap(~timePoint) +
+    labs(x = "Percent parent", y = "Age at draw", fill = element_blank(), title = paste0("Age prediction based on pct parent for ", subset_) ) + 
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort)
+
+  i = i + 1  
+  figs[[i]] =  ggplot() +
+    geom_point(data = data_, aes(color = studyGroup, x = pctParent, y = predictedAge-ageAtDraw), size = 2) +
+    theme_bw() +
+    labs(x = "Percent parent", y = "Δ age (predicted - actual)", fill = element_blank(), title = paste0("Difference between actual and predicted age for  ", subset_) ) + 
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) +
+    facet_wrap(~timePoint) + 
+    geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL-fit, ymax = upper.CL-fit, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = pctParent, y = 0, color = studyGroup), linewidth = 1, linetype = 4)
+
+  # Plot 4, histogram of the delta
+  i = i + 1
+  figs[[i]] = ggplot() +
+    geom_histogram(data = data_, aes(x = delta, fill = studyGroup), bins = 30) +
+    theme_bw() +
+    facet_wrap(~timePoint) +
+    labs(x = "Δ age (predicted - actual)", y = "Count", fill = element_blank(), title = paste0("Histogram of age difference for ", subset_) ) +
+    scale_fill_manual(values = colors$studyGroupShort)
+  
+  # Plot 5 density of the delta
+  i = i + 1
+  figs[[i]] = ggplot(data = data_, aes(x = delta, fill = studyGroup)) +
+    geom_density(alpha = 0.5) +
+    theme_bw() +
+    facet_wrap(~timePoint) +
+    labs(x = "Δ age (predicted - actual)", y = "Density", fill = element_blank(), title = paste0("Density plot of age difference for ", subset_) ) +
+    scale_fill_manual(values = colors$studyGroupShort)
+  
+  i = i + 1
+  figs[[i]] = ggplot(data = data_, aes(y = delta, x = studyGroup, fill = studyGroup)) +
+    geom_boxplot(aes(x = studyGroup, y = delta, fill = studyGroup), color = "black", alpha = 0.5, outlier.shape = NA) +
+    geom_jitter(aes(x = studyGroup, y = delta, fill = studyGroup), shape = 21, size = 2, color = "black", stroke = 0.5, position=position_jitterdodge(dodge.width = 0.75))  +
+    facet_wrap(~timePoint) +
+    labs(x = "Group", y = "Delta age", fill = element_blank(), title = paste0("Boxplot predicted - actual age ", subset_) ) +
+  scale_fill_manual(values = colors$studyGroupShort) + 
+  theme_bw()
+
+  fig = ggarrange(plotlist = figs, ncol = 1)
+  
+  width_ = 2 + 4*length(timePoints)
+  height_ = 1 + 4.5*i
+  
+  ggsave(file = paste0("plots/Tcells/aging/global/", str_replace_all(subset_, "/", "."), ".png"), fig, width = width_, height = height_, units = "in", dpi = 300)
+  
+  ## calculate stats
+  for (timePoint_ in timePoints) {
+    residuals_summary <- summary(data_$delta[data_$studyGroup == "DS" & data_$timePoint == timePoint_])
+    # print(residuals_summary)
+  
+    rmse <- sqrt(mean(data_$delta[data_$studyGroup == "DS" & data_$timePoint == timePoint_]^2))
+    # print(paste("RMSE:", rmse))
+    
+      # Step 4: Perform a paired t-test
+    t_test_result <- t.test(data_$predictedAge[data_$studyGroup == "DS" & data_$timePoint == timePoint_], data_$ageAtDraw[data_$studyGroup == "DS" & data_$timePoint == timePoint_], paired = TRUE)
+    
+    # Print t-test results
+    # print(t_test_result)
+    
+    # Extract and print the p-value
+    p_value <- t_test_result$p.value
+    # print(paste("p-value:", p_value))
+    
+    stats = rbind(stats, data.frame(subset = subset_, 
+                                    comparison = paste0(timePoint_, "_", "global"),
+                                    timePoint = timePoint_,
+                                    compartment = "global",
+                                    studyGroup = "DS",
+                                    pValue = p_value, 
+                                    formula = "predicted - actual",
+                                    meanAgeDifference = mean(data_$delta[data_$studyGroup == "DS"]),
+                                    sdAgeDifference = sd(data_$delta[data_$studyGroup == "DS"]),
+                                    rmse = rmse
+                                  )
+    )
+  }
+} 
+
+close(pb)
+
+
+```
+
+
+```{r expand on stats}
+stats = merge(stats, subsets, by = "subset")
+```
+
+```{r make an "all stats structure"}
+allStats[["aging"]] = stats
+```
+
+### Export to spreadsheets
+```{r write results to excel files}
+
+wb <- createWorkbook()
+for (comparison_ in unique(stats$comparison)) {
+  
+  top.table = dplyr::filter(stats, comparison == comparison_) %>%
+    dplyr::arrange(pValue)
+  
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_immune_aging.xlsx"), overwrite = TRUE)
+
+
+```
