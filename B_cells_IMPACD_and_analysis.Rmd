@@ -4379,10 +4379,23 @@ ggplot(data_, aes(x = abTiter, y = IgGplus, color = studyGroup)) +
   theme_bw() +
   labs(x = "Spike Ab", y = "pct IgG+ of #S-specific B cells", fill = element_blank()) +
   scale_fill_manual(values = colors$studyGroupShort) +
-  scale_color_manual(values = colors$studyGroupShort)
+  scale_color_manual(values = colors$studyGroupShort) +
+  facet_wrap(~timePoint)
   # scale_y_log10(limits = c(5,10000)) 
 
-ggsave(file = "plots/Bcells/ab_titer_by_antigen_specific_count.png", width = 8, height = 5, units = "in", dpi = 300)
+ggsave(file = "plots/Bcells/IgG_in_antigen_specific_by_ab_titer.png", width = 8, height = 5, units = "in", dpi = 300)
+
+ggplot(data_, aes(x = IgGplus, y = abTiter, color = studyGroup)) + 
+  geom_point() +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "pct IgG+ of #S-specific B cells", y = "Spike Ab", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) +
+  facet_wrap(~timePoint)
+  # scale_y_log10(limits = c(5,10000)) 
+
+ggsave(file = "plots/Bcells/ab_titer_by_IgG_in_antigen_specific.png", width = 8, height = 5, units = "in", dpi = 300)
 
 ```
 
