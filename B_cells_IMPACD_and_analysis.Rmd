@@ -4383,7 +4383,7 @@ ggplot(data_, aes(x = abTiter, y = IgGplus, color = studyGroup)) +
   facet_wrap(~timePoint)
   # scale_y_log10(limits = c(5,10000)) 
 
-ggsave(file = "plots/Bcells/IgG_in_antigen_specific_by_ab_titer.png", width = 8, height = 5, units = "in", dpi = 300)
+ggsave(file = "plots/Bcells/IgG_in_antigen_specific_by_ab_titer.png", width = 10, height = 4, units = "in", dpi = 300)
 
 ggplot(data_, aes(x = IgGplus, y = abTiter, color = studyGroup)) + 
   geom_point() +
@@ -4395,7 +4395,7 @@ ggplot(data_, aes(x = IgGplus, y = abTiter, color = studyGroup)) +
   facet_wrap(~timePoint)
   # scale_y_log10(limits = c(5,10000)) 
 
-ggsave(file = "plots/Bcells/ab_titer_by_IgG_in_antigen_specific.png", width = 8, height = 5, units = "in", dpi = 300)
+ggsave(file = "plots/Bcells/ab_titer_by_IgG_in_antigen_specific.png", width = 10, height = 4, units = "in", dpi = 300)
 
 ```
 
