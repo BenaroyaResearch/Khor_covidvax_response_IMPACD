@@ -34,6 +34,7 @@ library(knitr)
 library(dplyr)
 library(ggplot2)
 library(ggpubr)
+library(ggrepel)
 
 library(readxl) # open excels
 library(circlize) # color gradients
@@ -4486,10 +4487,12 @@ ggsave(file = "plots/Tcells/aging/volcano.png", width = 8, height = 3, units = "
 compartments = unique(design$compartment)
 timePoints = unique(design$timePoint)
 
+topN = 5
+
 topHits = data.frame()
 for (timePoint_ in timePoints) {
   for (compartment_ in compartments) {
-    topHits = rbind(topHits, dplyr::filter(stats, timePoint == timePoint_, compartment == compartment_, pValue < 0.05) %>% top_n(5, -pValue))
+    topHits = rbind(topHits, dplyr::filter(stats, timePoint == timePoint_, compartment == compartment_, pValue < 0.05) %>% top_n(topN, -pValue))
   }
 }
 
@@ -4503,8 +4506,9 @@ ggplot(data = stats, aes(x = meanAgeDifference, y = -log10(pValue), fill = color
   scale_fill_manual(values = colors$significance) +
   theme(legend.position = "none") +
   xlim(-xlimit, xlimit) +
-  geom_text(data = topHits, aes(x = meanAgeDifference, y = -log10(pValue), label = subset), nudge_x = 0.5, nudge_y = 0.5)
+  geom_text_repel(data = topHits, aes(label = subset), color = "black", box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0)
 
+ggsave(file = "plots/Tcells/aging/volcano_annotated.png", width = 10, height = 3.75, units = "in", dpi = 300)
 ```
 # TFH and non-TFH in CD4+CD45RO+ T cells
 
