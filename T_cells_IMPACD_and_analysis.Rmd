@@ -4457,6 +4457,55 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_immune_aging.xlsx"), ov
 
 ```
 
+## Volcano plots
+
+```{r make volcano plots of immune age difference}
+
+xlimit = max(abs(stats$meanAgeDifference))
+
+stats$color = ifelse(stats$pValue < 0.05, "significant", "not significant")
+colors$significance = c("significant" = as.character(colors$studyGroupShort["DS"]), "not significant" = "lightgrey")
+
+ggplot(data = stats, aes(x = meanAgeDifference, y = -log10(pValue), fill = color)) +
+  geom_point(shape = 21, color = "black", alpha = 0.8) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  facet_wrap(~timePoint) +
+  theme_bw() +
+  labs(x = "Mean age difference", y = "-log10(p-value)", title = "Immune age difference DS vs TC") +
+  scale_fill_manual(values = colors$significance) +
+  theme(legend.position = "none") +
+  xlim(-xlimit, xlimit)
+
+ggsave(file = "plots/Tcells/aging/volcano.png", width = 8, height = 3, units = "in", dpi = 300)
+```
+
+
+```{r add labels to volcano}
+# from each Timepoint and compartment, add the top 5 hits to the volcano plot
+compartments = unique(design$compartment)
+timePoints = unique(design$timePoint)
+
+topHits = data.frame()
+for (timePoint_ in timePoints) {
+  for (compartment_ in compartments) {
+    topHits = rbind(topHits, dplyr::filter(stats, timePoint == timePoint_, compartment == compartment_, pValue < 0.05) %>% top_n(5, -pValue))
+  }
+}
+
+ggplot(data = stats, aes(x = meanAgeDifference, y = -log10(pValue), fill = color)) +
+  geom_point(shape = 21, color = "black", alpha = 0.8) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  facet_wrap(~timePoint) +
+  theme_bw() +
+  labs(x = "Mean age difference", y = "-log10(p-value)", title = "Immune age difference DS vs TC") +
+  scale_fill_manual(values = colors$significance) +
+  theme(legend.position = "none") +
+  xlim(-xlimit, xlimit) +
+  geom_text(data = topHits, aes(x = meanAgeDifference, y = -log10(pValue), label = subset), nudge_x = 0.5, nudge_y = 0.5)
+
+```
 # TFH and non-TFH in CD4+CD45RO+ T cells
 
 
@@ -4703,7 +4752,7 @@ ggplot(data_)+
     scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
     labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group")
 
-ggsave("plots/Tcells/percentTFH_boxplot.png", width = 5, height = 10, dpi = 300)
+ggsave("plots/Tcells/percentTFH_boxplot.png", width = 7, height = 10, dpi = 300)
 
 
 ```
