@@ -4618,7 +4618,8 @@ counts$PercentParent[is.na(counts$PercentParent)] = NA
 # save to file
 dir.create("data", showWarnings = F, recursive = T)
 # write counts to an Rdata file
-save(counts, file = "data/Tcells/counts_Tcells_TFH.Rdata")
+countsTFH = counts
+save(countsTFH, file = "data/Tcells/counts_Tcells_TFH.Rdata")
 
 ```
 
