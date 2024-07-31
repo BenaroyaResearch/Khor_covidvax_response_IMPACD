@@ -38,9 +38,9 @@ library(ggpubr)
 library(readxl) # open excels
 library(circlize) # color gradients
 
-# library(flowWorkspace)
-# library(CytoML)
-# library(IMPACD)
+library(flowWorkspace)
+library(CytoML)
+library(IMPACD)
 
 library(UpSetR)
 library(tidyverse)
@@ -186,6 +186,19 @@ gateList$parent[gateList$parent == ""] = "root"
 gateList = dplyr::filter(gateList, node != "root")
 ```
 
+
+```{r get gates and transformations}
+# get the controls
+samples = data.frame(flowJoName = sampleNames(gs_flowJo) )
+# remove the _95977 from exp_D_MN_B04_IC04.fcs_95977, etc
+samples$fcsName = gsub(".fcs_.*", ".fcs", samples$flowJoName)
+
+samples = merge(samples, design, by = "fcsName")
+
+
+table(samples$condition, samples$batch)
+
+```
 
 ```{r generate gate and transformer lists}
 # start building out gates
@@ -353,7 +366,7 @@ for (condition_ in unique(design$condition)) {
 }
 ```
 
-```{r handling the not gates TCRgd}
+```{r handling the not gates Treg}
 # gatesBackup = gates
 # gateListBackup = gateList
 # gates = gatesBackup
@@ -421,18 +434,6 @@ gateList$idx = 1:nrow(gateList)
 ### Transform fcs and setup validation gating sets
 
 
-```{r get gates and transformations}
-# get the controls
-samples = data.frame(flowJoName = sampleNames(gs_flowJo) )
-# remove the _95977 from exp_D_MN_B04_IC04.fcs_95977, etc
-samples$fcsName = gsub(".fcs_.*", ".fcs", samples$flowJoName)
-
-samples = merge(samples, design, by = "fcsName")
-
-
-table(samples$condition, samples$batch)
-
-```
 
 
 ```{r transform fcs files}
@@ -451,7 +452,7 @@ for (path_ in paths_) {
 for (iRow in 1:nrow(design)) {
   print(iRow)
   if (file.exists(design$transformedFcs[iRow])) {
-  next
+    next
   }
   ff = read.FCS(design$fcsFiles[iRow], truncate_max_range = TRUE)
   # ff = read.FCS(design$fcs_file[iRow], truncate_max_range = FALSE)
@@ -4455,3 +4456,169 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_immune_aging.xlsx"), ov
 
 
 ```
+
+# TFH and non-TFH in CD4+CD45RO+ T cells
+
+```{r set up clean gating sets again}
+
+gs = list()
+for (condition_ in unique(design$condition)) {
+  gs[[condition_]] = list()
+}
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    samples_ = dplyr::filter(design, condition == condition_, batch == batch_)
+    
+    print(paste0("group: ", condition_, " batch: ", batch_, " samples: ", nrow(samples_)))
+    flowSet = read.flowSet(samples_$transformedFcs,
+                           truncate_max_range = FALSE)
+    
+    gs[[condition_]][[batch_]] = GatingSet(flowSet)
+  }
+}
+
+
+
+```
+
+
+```{r gate the root path}
+
+rootPathGates = rbind(gateList[c(1:11,13,14),], dplyr::filter(gateList, node %in% c("CD4_RO+", "CD4_AIM++") ))
+
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(rootPathGates) ) {
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
+    }
+  }
+}
+
+root_path = rootPathGates$flowJoName[nrow(rootPathGates)]
+print(root_path)
+```
+
+```{r handling the not gates TCRgd}
+# we need to add a few more "-" gates to the gate list and the gates object
+# CXCR5, CXCR3, CCR6, CCR4
+
+nodesToAdd = c("CXCR5", "CXCR3", "CCR6", "CCR4")
+
+
+filterIdpos = paste0(nodesToAdd, "+")
+filterIdneg = paste0(nodesToAdd, "-")
+
+idx = which(gateList$node %in% filterIdpos)
+
+parent = gateList$parent[idx]
+
+flowJoNamePos = paste(parent, filterIdpos, sep = "/")
+flowJoNameNeg = paste(parent, filterIdneg, sep = "/")
+
+# setup the gate that will be inserted
+filterChar = paste0("`!", filterIdpos, "`")
+
+for (i in 1:length(nodesToAdd)) {
+  
+  exprs <- paste0("!", filterIdpos[i])
+  gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterIdneg[i])))
+  
+  gateList = rbind(gateList, data.frame(flowJoName = flowJoNameNeg[i], node = filterIdneg[i], parent = parent[i], idx = nrow(gateList)+1 ))
+  
+  for (condition_ in unique(design$condition)) {
+    for (batch_ in unique(design$batch)) {
+      gates[[condition_]][[batch_]] = c(gates[[condition_]][[batch_]], gate_)
+    }
+  }
+  
+}
+
+```
+
+```{r adding additional nodes}
+# add CXCR5+ and CXCR5-
+gatesToAdd = dplyr::filter(gateList, node %in% c("CXCR5+", "CXCR5-") )
+root_path = "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+"
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(gatesToAdd) ) {
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[gatesToAdd$idx[i]]], parent = root_path)
+    }
+  }
+}
+
+gatesToAdd = dplyr::filter(gateList, node %in% c("CXCR3+", "CXCR3-") )
+root_paths = c("/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5+", "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5-")
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(gatesToAdd) ) {
+      for (j in 1:length(root_paths)) {
+        gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[gatesToAdd$idx[i]]], parent = root_paths[j])
+      }
+    }
+  }
+}
+
+gatesToAdd = dplyr::filter(gateList, node %in% c("CCR6+", "CCR6-") )
+root_paths = c("/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5+/CXCR3+", "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5+/CXCR3-",
+               "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5-/CXCR3+", "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5-/CXCR3-")
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(gatesToAdd) ) {
+      for (j in 1:length(root_paths)) {
+        gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[gatesToAdd$idx[i]]], parent = root_paths[j])
+      }
+    }
+  }
+}
+
+gatesToAdd = dplyr::filter(gateList, node %in% c("CCR4+") )
+root_paths = c("/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5+/CXCR3-/CCR6-", "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5-/CXCR3-/CCR6-")
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(gatesToAdd) ) {
+      for (j in 1:length(root_paths)) {
+        gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[gatesToAdd$idx[i]]], parent = root_paths[j])
+      }
+    }
+  }
+}
+
+```
+
+```{r get counts}
+population_counts = list()
+for (condition_ in unique(design$condition)) {
+  population_counts[[condition_]] = list()
+  
+  for (batch_ in unique(design$batch)) {
+    recompute(gs[[condition_]][[batch_]])
+    pop_counts_ = gs_pop_get_count_fast(gs[[condition_]][[batch_]], format = "long")
+    population_counts[[condition_]][[batch_]] = pop_counts_
+  }
+}
+```
+
+```{r summarize counts and save}
+counts = c()
+for (condition_ in unique(design$condition)) {
+  counts_ = bind_rows(population_counts[[condition_]])
+  counts_$condition = condition_
+  counts = rbind(counts, counts_)
+}
+counts$PercentParent = counts$Count/counts$ParentCount*100
+counts$PercentParent[is.na(counts$PercentParent)] = NA
+
+# save to file
+dir.create("data", showWarnings = F, recursive = T)
+# write counts to an Rdata file
+save(counts, file = "data/Tcells/counts_Tcells_TFH.Rdata")
+
+```
+
