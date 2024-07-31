@@ -4764,5 +4764,20 @@ ggplot(data_)+
 
 ggsave("plots/Tcells/percentTFH_boxplot.png", width = 7, height = 10, dpi = 300)
 
+# side way version for ppt
+ggplot(data_)+ 
+    # most bottom layer is boxplot
+    geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+    # add data points
+    geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+    facet_grid(TFH~cellSubset , scales = "free") +
+    theme_bw() +
+    scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
+    # trick R to color the predictions in a different color than the data points so that we can see it
+    scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
+    labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group")
+
+ggsave("plots/Tcells/percentTFH_boxplot_landscape.png", width = 10, height = 4, dpi = 300)
+
 
 ```
