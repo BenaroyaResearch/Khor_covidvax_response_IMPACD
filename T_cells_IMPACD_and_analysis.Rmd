@@ -40,7 +40,7 @@ library(circlize) # color gradients
 
 library(flowWorkspace)
 library(CytoML)
-library(IMPACD)
+# library(IMPACD)
 
 library(UpSetR)
 library(tidyverse)
@@ -4459,6 +4459,8 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_immune_aging.xlsx"), ov
 
 # TFH and non-TFH in CD4+CD45RO+ T cells
 
+
+## Gating
 ```{r set up clean gating sets again}
 
 gs = list()
@@ -4606,20 +4608,102 @@ for (condition_ in unique(design$condition)) {
 ```
 
 ```{r summarize counts and save}
-counts = c()
+countsTFH = c()
 for (condition_ in unique(design$condition)) {
   counts_ = bind_rows(population_counts[[condition_]])
   counts_$condition = condition_
-  counts = rbind(counts, counts_)
+  countsTFH = rbind(countsTFH, counts_)
 }
-counts$PercentParent = counts$Count/counts$ParentCount*100
-counts$PercentParent[is.na(counts$PercentParent)] = NA
+countsTFH$PercentParent = countsTFH$Count/countsTFH$ParentCount*100
+countsTFH$PercentParent[is.na(countsTFH$PercentParent)] = NA
 
 # save to file
 dir.create("data", showWarnings = F, recursive = T)
 # write counts to an Rdata file
-countsTFH = counts
 save(countsTFH, file = "data/Tcells/counts_Tcells_TFH.Rdata")
 
 ```
 
+## Process counts
+```{r assign cell subset identities}
+load("data/Tcells/counts_Tcells_TFH.Rdata")
+countsTFH = dplyr::filter(countsTFH, str_detect(countsTFH$Population, "CXCR5") )
+subsetsTFH = data.frame(path = unique(countsTFH$Population)) 
+
+# assign cell subset identities
+cellSubsets = data.frame(node = c("CXCR5+", "CXCR5-", "CXCR3+/CCR6-", "CXCR3+/CCR6+", "CXCR3-/CCR6+", "CXCR3-/CCR6-/CCR4+"),
+                         cellSubset = c("TFH", "non-TFH", "Th1", "Th1_17",       "Th17",         "TH2"))
+
+cellSubsets$regex_node = str_replace_all(cellSubsets$node, "\\+", "\\\\+")
+cellSubsets$regex_node = str_replace_all(cellSubsets$regex_node, "-", "\\\\-")
+cellSubsets$regex_node = paste0(cellSubsets$regex_node, "$")
+
+
+subsetsTFH$TFH = ifelse(str_detect(subsetsTFH$path, "CXCR5\\+"), "TFH", "non-TFH")
+
+sapply(cellSubsets$regex_node, function(x) {str_detect(population, x) } )
+
+# Function to get the identity based on population
+getIdentity <- function(population) {
+  match <- cellSubsets$cellSubset[ which(sapply(cellSubsets$regex_node, function(x) {str_detect(population, x) } )) ]
+  if(length(match) > 0) {
+    return(match)
+  } else {
+    return(NA)
+  }
+}
+
+getIdentity(subsetsTFH$path[1])
+
+subsetsTFH$cellSubset = sapply(subsetsTFH$path, getIdentity)
+```
+
+
+```{r merge with counts, clean}
+
+countsTFH = left_join(countsTFH, subsetsTFH, by = c("Population" = "path"))
+countsTFH = dplyr::filter(countsTFH, !is.na(cellSubset))
+
+```
+
+```{r compute fractions based on thf nonthf}
+
+# we want all the fraction based on the TFH and non-TFH counts
+TFHsPerSample = dplyr::filter(countsTFH, cellSubset %in% c("TFH", "non-TFH") ) %>% 
+  dplyr::select(name, cellSubset, TFHcount = Count) %>% distinct()
+
+
+countsTFH = left_join(countsTFH, TFHsPerSample, by = c("name", "TFH" = "cellSubset"))
+
+countsTFH$percentTFH = countsTFH$Count/countsTFH$TFHcount*100
+
+```
+
+```{r merge with design}
+countsTFH = dplyr::select(countsTFH, -condition)
+countsTFH = left_join(countsTFH, dplyr::filter(design, compartment == "global"), by = c("name" = "fcsName") )
+
+```
+
+## Box plots
+
+```{r make the boxplots}
+
+data_ = dplyr::filter(countsTFH, condition == "SP", !(cellSubset %in% c("TFH", "non-TFH") ) )
+
+ggplot(data_)+ 
+    # most bottom layer is boxplot
+    geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+    # add data points
+    geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+    facet_grid(cellSubset~TFH , scales = "free") +
+    theme_bw() +
+    scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
+    # trick R to color the predictions in a different color than the data points so that we can see it
+    scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
+    labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group")
+
+ggsave("plots/Tcells/percentTFH_boxplot.png", width = 5, height = 10, dpi = 300)
+
+
+```
