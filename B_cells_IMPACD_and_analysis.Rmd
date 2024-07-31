@@ -4436,6 +4436,13 @@ ggplot(data_, aes(x = abTiter, y = IgGperMil, color = studyGroup)) +
 ggsave(file = "plots/Bcells/IgG_in_antigen_specific_by_ab_titer_with_predictions.png", width = 10, height = 4, units = "in", dpi = 300)
 ```
 
+```{r extract ALIDs for small IgG counts}
+dplyr::filter(data_, IgGperMil < 10)$ALId
+
+
+```
+
+
 # plots for Bernards talk
 
 ```{r set up a few things} 
