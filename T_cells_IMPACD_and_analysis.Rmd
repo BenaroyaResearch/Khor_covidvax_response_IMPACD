@@ -3911,6 +3911,8 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_age_trends_all_stats.xl
 
 
 ```{r do modifier analysis for age effects}
+stats = allStats[["age_trends"]]
+
 fdrCutoff = 0.05 # cut off for whats significant in stats
 pCutoff = 0.05 # cut off when comparing child vs parent distribution
 
@@ -3935,13 +3937,15 @@ for (iContrast in 1:nrow(contrasts)) {
     
     stats_ = dplyr::filter(stats, 
                            comparison == contrast_, 
-                           (medianCounts > 10),
+                           (medianCounts > 10), # this kills a lot of the antigen specific populations, only DS_T2_antigen_specific 
                            fdr <= fdrCutoff) 
     
     if (nrow(stats_) == 0) {
         message(paste0("No significant differences in ", contrast_, ". Skipping."))
         next
     }
+    
+    next
     
     message(paste0("Starting modifier analysis of age trends in ", studyGroup_, " in ", compartment_, " compartment at time point ", timePoint_, "."))
     
@@ -4251,9 +4255,11 @@ close(pb)
 ## Model immune age based on trends in TC
 
 ```{r immune age model}
+x = dplyr::filter(allStats[["age_trends"]], studyGroup == "TC", compartment == "antigen_specific")
 ageEffects = dplyr::filter(modifierResults, studyGroup == "TC", compartment == "global")
+ageEffects = dplyr::filter(modifierResults, studyGroup == "TC", compartment == "antigen_specific")
 
-table(ageEffects$subset, ageEffects$timePoint)
+table(ageEffects$subset, ageEffects$timePoint, ageEffects$compartment)
 
 ageModels = list()
 
