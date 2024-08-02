@@ -4439,10 +4439,15 @@ ggsave(file = "plots/Bcells/IgG_in_antigen_specific_by_ab_titer_with_predictions
 ```{r extract ALIDs for small IgG counts}
 dplyr::filter(data_, IgGperMil < 10)$ALId
 
+# See if they are the same in both time points
+x = dplyr::filter(data_, IgGperMil < 10) %>% 
+  dplyr::select(timePoint, ALId, IgGperMil, khorLabId, ageAtDraw, sex, race)
+
+View(x)
 
 ```
 
-
+## 
 # plots for Bernards talk
 
 ```{r set up a few things} 
