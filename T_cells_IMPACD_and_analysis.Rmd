@@ -4858,3 +4858,35 @@ ggplot(data) +
 
 ggsave("plots/Tcells/percentTFH_boxplot_landscape_stats.png", width = 10, height = 4, dpi = 300)
 ```
+
+
+```{r plot with stats}
+
+data$group = paste0(data$timePoint, data$studyGroup)
+
+data$timePoint = factor(data$timePoint)
+
+# paste0 all combinations of levels(data$timePoint), levels(data$studyGroup)
+group_levels = do.call(paste0, expand.grid(levels(data$timePoint), levels(data$studyGroup)))
+
+data$group = factor(data$group, levels = group_levels)
+
+ggplot(data) + 
+    # most bottom layer is boxplot
+    geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH, group = group) , color = "black", outlier.shape = NA, alpha = 0.5) + 
+    # add data points
+    geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+    facet_grid(TFH~cellSubset , scales = "free") +
+    theme_bw() +
+    geom_text(data = stats, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+    geom_segment(data = stats, aes(x = timePoint - bar_width,
+                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), linewidth = 0.8) +
+    scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
+    # trick R to color the predictions in a different color than the data points so that we can see it
+    scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
+    labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group", title = "Th subsets in global compartment of SP") + 
+    scale_x_discrete(labels = timepoint_labels) 
+
+ggsave("plots/Tcells/percentTFH_boxplot_landscape_stats.png", width = 10, height = 4, dpi = 300)
+
+```
