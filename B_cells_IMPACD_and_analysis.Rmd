@@ -4404,6 +4404,28 @@ ggsave(file = "plots/Bcells/IgG_in_antigen_specific_by_ab_titer.png", width = 10
 
 ```
 
+
+```{r extract trends and write out}
+trends <- emtrends(fit, ~ studyGroup*abTiter*timePoint, var = "abTiter")
+  
+trends = test(trends)
+  
+trends$fdr = p.adjust(trends$p.value, method = "fdr")
+  
+analysisFile = "results/Bcells/Bcells_Ab_titer.xlsx"
+
+sheetName_ = "IgGperMil_by_AbTiter"
+
+# Write results to Excel file
+wb <- loadWorkbook(analysisFile)
+addWorksheet(wb, sheetName = sheetName_)
+writeData(wb, sheet = sheetName_, x = trends)
+  
+saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
+
+```
+  
+
 ```{r add predictions}
 
 emm <- emmeans(fit, ~ studyGroup*abTiter*timePoint,
@@ -4445,9 +4467,138 @@ x = dplyr::filter(data_, IgGperMil < 10) %>%
 
 View(x)
 
+
 ```
 
-## 
+## Additional correlation plots
+
+### IgG+ T2 vs T3
+
+```{r correlate IgG count T2 with T3}
+
+data = data_
+
+data_T2 = dplyr::filter(data, timePoint == "T2") %>%
+  dplyr::rename(IgGperMil_T2 = IgGperMil, abTiter_T2 = abTiter)
+
+data_T3 = dplyr::filter(data, timePoint == "T3") %>%
+  dplyr::select(khorLabId, IgGperMil, abTiter) %>%
+  dplyr::rename(IgGperMil_T3 = IgGperMil, abTiter_T3 = abTiter)
+
+data_cor = dplyr::left_join(data_T2, data_T3, by = "khorLabId")
+
+ggplot(data_cor, aes(x = IgGperMil_T2, y = IgGperMil_T3, fill = studyGroup)) + 
+  geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "#S-specific IgG+ at T2", y = "#S-specific IgG+ at T3", ) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) +
+  lims(x = c(0, 60000), y = c(0, 60000)) +
+  # log10 scale
+  scale_x_log10() +
+  scale_y_log10()
+
+```
+
+```{r fit the model}
+fit = glm(IgGperMil_T3 ~ IgGperMil_T2*studyGroup, data = data_cor)
+AIC(fit)
+
+fit = glm(log10(IgGperMil_T3) ~ log10(IgGperMil_T2)*studyGroup, data = data_cor)
+AIC(fit)
+
+fit = glm(log2(IgGperMil_T3) ~ log2(IgGperMil_T2)*studyGroup, data = data_cor)
+AIC(fit)
+
+fit = glm(log(IgGperMil_T3) ~ log(IgGperMil_T2)*studyGroup, data = data_cor)
+AIC(fit)
+
+# log 10 wins
+# data_cor$logIgGperMil_T2 = log10(data_cor$IgGperMil_T2)
+# data_cor$logIgGperMil_T3 = log10(data_cor$IgGperMil_T3)
+# 
+# fit = glm(logIgGperMil_T3 ~ logIgGperMil_T2*studyGroup, data = data_cor)
+# AIC(fit)
+fit = glm(log10(IgGperMil_T3) ~ log10(IgGperMil_T2)*studyGroup, data = data_cor)
+AIC(fit)
+
+```
+
+
+
+```{r extract trends and write out}
+trends <- emtrends(fit, ~ logIgGperMil_T2*studyGroup, var = "logIgGperMil_T2")
+  
+trends = test(trends)
+  
+trends$fdr = p.adjust(trends$p.value, method = "fdr")
+  
+print(trends)
+
+analysisFile = "results/Bcells/Bcells_Ab_titer.xlsx"
+
+sheetName_ = "IgGperMil_T2_vs_T3"
+
+# Write results to Excel file
+wb <- loadWorkbook(analysisFile)
+addWorksheet(wb, sheetName = sheetName_)
+writeData(wb, sheet = sheetName_, x = trends)
+  
+saveWorkbook(wb, file = analysisFile, overwrite = TRUE)
+
+```
+
+```{r make plot}
+emm <- emmeans(fit, ~ IgGperMil_T2*studyGroup,
+             at = list(IgGperMil_T2 = seq(min(data_cor$IgGperMil_T2), max(data_cor$IgGperMil_T2), length.out = 50),
+                       studyGroup = unique(data_cor$studyGroup)
+                       ))  
+
+predictions <- as.data.frame(emm)
+  
+predictions <- predictions %>%
+    rename(IgGperMil_T3 = emmean) %>%
+    mutate(IgGperMil_T3 = 10^IgGperMil_T3,
+           lower.CL = 10^lower.CL,
+           upper.CL = 10^upper.CL)
+
+ggplot(data_cor, aes(x = IgGperMil_T2, y = IgGperMil_T3, fill = studyGroup)) + 
+  geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "#S-specific IgG+ at T2", y = "#S-specific IgG+ at T3", ) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) +
+  # log10 scale
+  geom_ribbon(data = predictions, aes(x = IgGperMil_T2, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+  geom_line(data = predictions, aes(x = IgGperMil_T2, y = IgGperMil_T3, color = studyGroup), linewidth = 1, linetype = 4) +
+  scale_x_log10() +
+  scale_y_log10()
+
+ggsave(file = "plots/Bcells/IgG_in_antigen_specific_T2_vs_T3.png", width = 5, height = 4, units = "in", dpi = 300)
+
+
+
+```
+
+### Ab Titer T2 vs T3
+
+```{r}
+ggplot(data_cor, aes(x = abTiter_T2, y = abTiter_T3, fill = studyGroup)) + 
+  geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Ab Titer T2", y = "Ab Titer T3", ) +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort)
+
+ggsave(file = "plots/Bcells/AbTiter_T2_vs_T3.png", width = 5, height = 4, units = "in", dpi = 300)
+
+
+```
+
+
 # plots for Bernards talk
 
 ```{r set up a few things} 
