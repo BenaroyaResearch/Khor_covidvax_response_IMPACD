@@ -964,13 +964,13 @@ save(counts, file = "data/counts_Tcells_root3.Rdata")
 # RO+ already been added, so just the CD4_AIM++
 rootPathGates = dplyr::filter(gateList, node %in% c("CD4_AIM++") )
 
-# for (condition_ in unique(design$condition)) {
-#   for (batch_ in unique(design$batch)) {
-#     for (i in 1:nrow(rootPathGates) ) {
-#       gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
-#     }
-#   }
-# }
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(rootPathGates) ) {
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[rootPathGates$idx[i]]], parent = rootPathGates$parent[i])
+    }
+  }
+}
 
 root_path = rootPathGates$flowJoName[nrow(rootPathGates)]
 print(root_path)
@@ -4520,6 +4520,8 @@ ggsave(file = "plots/Tcells/aging/volcano_annotated.png", width = 10, height = 3
 
 
 ## Gating
+
+### Setup
 ```{r set up clean gating sets again}
 
 gs = list()
@@ -4598,6 +4600,8 @@ for (i in 1:length(nodesToAdd)) {
 
 ```
 
+
+### CD4+CD45RO+ T cells
 ```{r adding additional nodes}
 # add CXCR5+ and CXCR5-
 gatesToAdd = dplyr::filter(gateList, node %in% c("CXCR5+", "CXCR5-") )
@@ -4652,7 +4656,167 @@ for (condition_ in unique(design$condition)) {
 }
 
 ```
+#### Level 1
 
+```{r setup for gating of first rootpath}
+
+leaf_nodes = gateList[50:66, ]
+
+level1_nodes = leaf_nodes$node
+
+# create the list object with batch/sampletype specific gates that we can feed to IMPACD for the permutational gating
+level1_gates = list()
+for (condition_ in unique(design$condition)) {
+  level1_gates[[condition_]] = list()
+  
+  for (batch_ in unique(design$batch)) {
+    level1_gates[[condition_]][[batch_]] = gates[[condition_]][[batch_]][leaf_nodes$idx]
+    names(level1_gates[[condition_]][[batch_]]) = level1_nodes
+  }
+}
+
+
+# Besides the list of gates, we also need a gate "metadata frame". Below is the example from
+# the IMPACD documentation. Since we aren't going to use the metadata for building the gates,
+# we can make most columns NAs, we will just need the logical "gate" column, which, fortunately for us
+# is going to be all FALSE, since the only logical gate (PB) is part of the root path 
+# and was handled outside of IMPACD
+# head(gate_data)
+# name gate_type marker1 marker2 original_gate_position logical_gate transformed_gate_position
+# 1 CD49b+        1D Dy161Di             76.400000000000006        FALSE              c(138.34....
+# 2 CD49b-        1D Dy161Di             76.400000000000006        FALSE              c(138.34....
+gatemetadata = data.frame(name = level1_nodes, 
+                          gate_type = "2D", 
+                          marker1 = NA, 
+                          marker2 = NA, 
+                          original_gate_position = NA, 
+                          logical_gate = FALSE, 
+                          transformed_gate_position = NA)
+```
+
+
+```{r run IMPACD for level 1}
+# do the stage 1 gating
+cellSubsets = data.frame(node = c("CXCR5+", "CXCR5-", "CXCR3+/CCR6-", "CXCR3+/CCR6+", "CXCR3-/CCR6+", "CXCR3-/CCR6-/CCR4+"),
+                         cellSubset = c("TFH", "non-TFH", "Th1", "Th1_17",       "Th17",         "TH2"))
+
+rootPathsForLevel1 = c("/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5+", # TFH
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5-", # non-TFH
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5+/CXCR3+/CCR6-", # TFH TH1
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5-/CXCR3+/CCR6-", # non-TFH TH1
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5+/CXCR3+/CCR6+", # TFH TH1_17
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5-/CXCR3+/CCR6+", # non-TFH TH1_17
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5+/CXCR3-/CCR6+", # TFH TH17
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5-/CXCR3-/CCR6+", # non-TFH TH17
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5+/CXCR3-/CCR6-/CCR4+", # TFH TH2 
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CXCR5-/CXCR3-/CCR6-/CCR4+") # non-TFH TH2
+                       
+
+for (root_path_ in rootPathsForLevel1) {
+  for (condition_ in unique(design$condition)) {
+    for (batch_ in unique(design$batch)) {
+      message(paste0("Stage 1 gating for batch ", batch_, " in group ", condition_, " using " , root_path_ ))
+      level1_paths = level1Gating(gs[[condition_]][[batch_]], 
+                                  level1_nodes, 
+                                  gatemetadata, level1_gates[[condition_]][[batch_]], 
+                                  root_path_) 
+    }
+  }
+}
+```
+
+
+
+### CD4+CD45RO+/AIM++ T cells
+```{r adding additional nodes}
+# add CXCR5+ and CXCR5-
+gatesToAdd = dplyr::filter(gateList, node %in% c("CXCR5+", "CXCR5-") )
+root_path = "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++"
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(gatesToAdd) ) {
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[gatesToAdd$idx[i]]], parent = root_path)
+    }
+  }
+}
+
+gatesToAdd = dplyr::filter(gateList, node %in% c("CXCR3+", "CXCR3-") )
+root_paths = c("/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5+", "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5-")
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(gatesToAdd) ) {
+      for (j in 1:length(root_paths)) {
+        gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[gatesToAdd$idx[i]]], parent = root_paths[j])
+      }
+    }
+  }
+}
+
+gatesToAdd = dplyr::filter(gateList, node %in% c("CCR6+", "CCR6-") )
+root_paths = c("/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5+/CXCR3+", "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5+/CXCR3-",
+               "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5-/CXCR3+", "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5-/CXCR3-")
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(gatesToAdd) ) {
+      for (j in 1:length(root_paths)) {
+        gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[gatesToAdd$idx[i]]], parent = root_paths[j])
+      }
+    }
+  }
+}
+
+gatesToAdd = dplyr::filter(gateList, node %in% c("CCR4+") )
+root_paths = c("/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5+/CXCR3-/CCR6-", "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5-/CXCR3-/CCR6-")
+
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+    for (i in 1:nrow(gatesToAdd) ) {
+      for (j in 1:length(root_paths)) {
+        gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[gatesToAdd$idx[i]]], parent = root_paths[j])
+      }
+    }
+  }
+}
+
+```
+#### Level 1
+
+
+```{r run IMPACD for level 1}
+# do the stage 1 gating
+cellSubsets = data.frame(node = c("CXCR5+", "CXCR5-", "CXCR3+/CCR6-", "CXCR3+/CCR6+", "CXCR3-/CCR6+", "CXCR3-/CCR6-/CCR4+"),
+                         cellSubset = c("TFH", "non-TFH", "Th1", "Th1_17",       "Th17",         "TH2"))
+
+rootPathsForLevel1 = c("/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5+", # TFH
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5-", # non-TFH
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5+/CXCR3+/CCR6-", # TFH TH1
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5-/CXCR3+/CCR6-", # non-TFH TH1
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5+/CXCR3+/CCR6+", # TFH TH1_17
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5-/CXCR3+/CCR6+", # non-TFH TH1_17
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5+/CXCR3-/CCR6+", # TFH TH17
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5-/CXCR3-/CCR6+", # non-TFH TH17
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5+/CXCR3-/CCR6-/CCR4+", # TFH TH2 
+                       "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++/CXCR5-/CXCR3-/CCR6-/CCR4+") # non-TFH TH2
+                       
+
+for (root_path_ in rootPathsForLevel1) {
+  for (condition_ in unique(design$condition)) {
+    for (batch_ in unique(design$batch)) {
+      message(paste0("Stage 1 gating for batch ", batch_, " in group ", condition_, " using " , root_path_ ))
+      level1_paths = level1Gating(gs[[condition_]][[batch_]], 
+                                  level1_nodes, 
+                                  gatemetadata, level1_gates[[condition_]][[batch_]], 
+                                  root_path_) 
+    }
+  }
+}
+```
+
+
+### Combine data
 ```{r get counts}
 population_counts = list()
 for (condition_ in unique(design$condition)) {
