@@ -4494,10 +4494,10 @@ ggplot(data_cor, aes(x = IgGperMil_T2, y = IgGperMil_T3, fill = studyGroup)) +
   labs(x = "#S-specific IgG+ at T2", y = "#S-specific IgG+ at T3", ) +
   scale_fill_manual(values = colors$studyGroupShort) +
   scale_color_manual(values = colors$studyGroupShort) +
-  lims(x = c(0, 60000), y = c(0, 60000)) +
+  lims(x = c(0, 60000), y = c(0, 60000))
   # log10 scale
-  scale_x_log10() +
-  scale_y_log10()
+  # scale_x_log10() +
+  # scale_y_log10()
 
 ```
 
@@ -4523,12 +4523,15 @@ AIC(fit)
 fit = glm(log10(IgGperMil_T3) ~ log10(IgGperMil_T2)*studyGroup, data = data_cor)
 AIC(fit)
 
+fit = glm(IgGperMil_T3 ~ IgGperMil_T2*studyGroup, data = data_cor)
+AIC(fit)
+
 ```
 
 
 
 ```{r extract trends and write out}
-trends <- emtrends(fit, ~ logIgGperMil_T2*studyGroup, var = "logIgGperMil_T2")
+trends <- emtrends(fit, ~ IgGperMil_T2*studyGroup, var = "IgGperMil_T2")
   
 trends = test(trends)
   
@@ -4558,10 +4561,12 @@ emm <- emmeans(fit, ~ IgGperMil_T2*studyGroup,
 predictions <- as.data.frame(emm)
   
 predictions <- predictions %>%
-    rename(IgGperMil_T3 = emmean) %>%
-    mutate(IgGperMil_T3 = 10^IgGperMil_T3,
-           lower.CL = 10^lower.CL,
-           upper.CL = 10^upper.CL)
+    rename(IgGperMil_T3 = emmean)
+# predictions <- predictions %>%
+#     rename(IgGperMil_T3 = emmean) %>%
+#     mutate(IgGperMil_T3 = 10^IgGperMil_T3,
+#            lower.CL = 10^lower.CL,
+#            upper.CL = 10^upper.CL)
 
 ggplot(data_cor, aes(x = IgGperMil_T2, y = IgGperMil_T3, fill = studyGroup)) + 
   geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
@@ -4573,8 +4578,7 @@ ggplot(data_cor, aes(x = IgGperMil_T2, y = IgGperMil_T3, fill = studyGroup)) +
   # log10 scale
   geom_ribbon(data = predictions, aes(x = IgGperMil_T2, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
   geom_line(data = predictions, aes(x = IgGperMil_T2, y = IgGperMil_T3, color = studyGroup), linewidth = 1, linetype = 4) +
-  scale_x_log10() +
-  scale_y_log10()
+  lims(x = c(0, 60000), y = c(0, 60000))
 
 ggsave(file = "plots/Bcells/IgG_in_antigen_specific_T2_vs_T3.png", width = 5, height = 4, units = "in", dpi = 300)
 
