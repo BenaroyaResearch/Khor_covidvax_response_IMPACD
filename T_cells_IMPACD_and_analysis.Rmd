@@ -4851,24 +4851,42 @@ save(countsTFH, file = "data/Tcells/counts_Tcells_TFH.Rdata")
 ```{r assign cell subset identities}
 load("data/Tcells/counts_Tcells_TFH.Rdata")
 countsTFH = dplyr::filter(countsTFH, str_detect(countsTFH$Population, "CXCR5") )
-subsetsTFH = data.frame(path = unique(countsTFH$Population)) 
+```
+
+
+```{r work on subsets for the tfh cells}
+subsetsTFH = data.frame(path = unique(countsTFH$Population))
+
+subsetsTFH$workingPath = str_remove(subsetsTFH$path, "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/")
+
+subsetsTFH$compartment = ifelse(str_detect(subsetsTFH$workingPath, "AIM\\+\\+"), "antigen_specific", "global")
+subsetsTFH$workingPath = str_remove(subsetsTFH$workingPath, "CD4_AIM\\+\\+/")
+
+# assign wether population coms from TFH or non TFH cells (CXCR5\\+/ avoids terminal nodes CXCR5\\+ to get assigned incorrectly)
+subsetsTFH$TFH = "non-TFH"
+subsetsTFH$TFH[(str_detect(subsetsTFH$workingPath, "CXCR5\\+/") | subsetsTFH$workingPath == "CXCR5+")] = "TFH"
+
+subsetsTFH$rootPath = subsetsTFH$workingPath
+
+# assign Th subsets
+subsetsTFH$thSubset = NA
+subsetsTFH$thSubset[subsetsTFH$workingPath == "CXCR5+"] = "TFH"
+subsetsTFH$thSubset[subsetsTFH$workingPath == "CXCR5-"] = "non-TFH"
+
+subsetsTFH$workingPath = str_remove(subsetsTFH$workingPath, "^CXCR5[+-]/?")
+
 
 # assign cell subset identities
-cellSubsets = data.frame(node = c("CXCR5+", "CXCR5-", "CXCR3+/CCR6-", "CXCR3+/CCR6+", "CXCR3-/CCR6+", "CXCR3-/CCR6-/CCR4+"),
-                         cellSubset = c("TFH", "non-TFH", "Th1", "Th1_17",       "Th17",         "TH2"))
+thSubsets = data.frame(node = c("CXCR3+/CCR6-", "CXCR3+/CCR6+", "CXCR3-/CCR6+", "CXCR3-/CCR6-/CCR4+"),
+                       cellSubset = c("Th1", "Th1_17",       "Th17",         "Th2"))
 
-cellSubsets$regex_node = str_replace_all(cellSubsets$node, "\\+", "\\\\+")
-cellSubsets$regex_node = str_replace_all(cellSubsets$regex_node, "-", "\\\\-")
-cellSubsets$regex_node = paste0(cellSubsets$regex_node, "$")
+thSubsets$regex_node = str_replace_all(thSubsets$node, "\\+", "\\\\+")
+thSubsets$regex_node = str_replace_all(thSubsets$regex_node, "-", "\\\\-")
+thSubsets$regex_node = paste0("^", thSubsets$regex_node, "$")
 
-
-subsetsTFH$TFH = ifelse(str_detect(subsetsTFH$path, "CXCR5\\+"), "TFH", "non-TFH")
-
-sapply(cellSubsets$regex_node, function(x) {str_detect(population, x) } )
-
-# Function to get the identity based on population
+# Function to get the th helper cell identity based on population
 getIdentity <- function(population) {
-  match <- cellSubsets$cellSubset[ which(sapply(cellSubsets$regex_node, function(x) {str_detect(population, x) } )) ]
+  match <- thSubsets$cellSubset[ which(sapply(thSubsets$regex_node, function(x) {str_detect(population, x) } )) ]
   if(length(match) > 0) {
     return(match)
   } else {
@@ -4876,10 +4894,64 @@ getIdentity <- function(population) {
   }
 }
 
-getIdentity(subsetsTFH$path[1])
+subsetsTFH$thSubset[is.na(subsetsTFH$thSubset)] = sapply(subsetsTFH$workingPath[is.na(subsetsTFH$thSubset)], getIdentity)
 
-subsetsTFH$cellSubset = sapply(subsetsTFH$path, getIdentity)
+# at this point now we have identified the "root" Th subsets, so let's give them a depth of 0
+subsetsTFH$depth[!is.na(subsetsTFH$thSubset)] = 0
+
+
+# now assign depth 1 to all the subset that contain any of the level1_nodes
+subsetsTFH$depth[sapply(subsetsTFH$workingPath, function(x) any(str_detect(x, level1_nodes[level1_nodes != "CXCR5+"])))] = 1
+
+# set depth == 0 to everything that ends with -
+subsetsTFH$depth[str_detect(subsetsTFH$workingPath, "\\-$")] = NA
+
+subsetsTFH$nodes = str_count(subsetsTFH$workingPath, "/") + 1
+
+# add the CXCR5 root node
+subsetsTFH$rootNode = NA
+subsetsTFH$rootNode[(subsetsTFH$depth == 1 & subsetsTFH$nodes == 1 & str_detect(subsetsTFH$rootPath, "CXCR5\\+/") )] = "TFH"
+subsetsTFH$rootNode[(subsetsTFH$depth == 1 & subsetsTFH$nodes == 1 & str_detect(subsetsTFH$rootPath, "CXCR5\\-/") )] = "non-TFH"
+
+
+# identify other th root nodes
+thSubsets$regex_for_root = str_remove(thSubsets$regex_node, "\\$")
+
+assignRootNode <- function(population) {
+  match <- thSubsets$cellSubset[ which(sapply(thSubsets$regex_for_root, function(x) {str_detect(population, x) } )) ]
+  if(length(match) > 0) {
+    return(match[length(match)])
+  } else {
+    return(NA)
+  }
+}
+
+subsetsTFH$rootNode[is.na(subsetsTFH$rootNode)] = sapply(subsetsTFH$workingPath[is.na(subsetsTFH$rootNode)], assignRootNode)
+
+## filter down to nodes we are interested in
+subsetsTFH = dplyr::filter(subsetsTFH, !is.na(thSubset) | !is.na(rootNode))
+
+
+# now remove any of thSubsets from the workingPath
+subsetsTFH$workingPath = str_remove(subsetsTFH$workingPath, paste0(str_remove(thSubsets$regex_for_root, "\\^"), "/", collapse = "|"))
+subsetsTFH$workingPath[!is.na(subsetsTFH$thSubset)] = ""
+
+# fix a few weird things
+subsetsTFH$depth[subsetsTFH$workingPath == ""] = 0
+subsetsTFH$rootNode[subsetsTFH$depth == 0] = NA
+
+# add leaf nodes column and then remove redundant ones
+subsetsTFH$leafNode = subsetsTFH$workingPath
+subsetsTFH = dplyr::filter(subsetsTFH, leafNode != "CXCR5+")
+
+# all Thelpers that are not TFH or non-TFH also have redundant CXCR3+ nodes that we can remove
+subsetsTFH =  dplyr::filter(subsetsTFH, leafNode != "CXCR3+")
+
+# looks good, we can continue after removing the redundant columns
+subsetsTFH = dplyr::select(subsetsTFH, -workingPath, -nodes)
+
 ```
+
 
 
 ```{r merge with counts, clean}
