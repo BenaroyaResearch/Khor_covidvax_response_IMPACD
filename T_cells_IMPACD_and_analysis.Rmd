@@ -4950,25 +4950,26 @@ subsetsTFH =  dplyr::filter(subsetsTFH, leafNode != "CXCR3+")
 # looks good, we can continue after removing the redundant columns
 subsetsTFH = dplyr::select(subsetsTFH, -workingPath, -nodes)
 
+# rename the columns
+subsetsTFH = dplyr::rename(subsetsTFH, pathInCompartment = rootPath, level1Root = rootNode)
+
 ```
 
 
 
 ```{r merge with counts, clean}
-
-countsTFH = left_join(countsTFH, subsetsTFH, by = c("Population" = "path"))
-countsTFH = dplyr::filter(countsTFH, !is.na(cellSubset))
+countsTFH = right_join(countsTFH, subsetsTFH, by = c("Population" = "path"))
 
 ```
 
 ```{r compute fractions based on thf nonthf}
 
 # we want all the fraction based on the TFH and non-TFH counts
-TFHsPerSample = dplyr::filter(countsTFH, cellSubset %in% c("TFH", "non-TFH") ) %>% 
-  dplyr::select(name, cellSubset, TFHcount = Count) %>% distinct()
+TFHsPerSample = dplyr::filter(countsTFH, thSubset %in% c("TFH", "non-TFH") ) %>% 
+  dplyr::select(name, thSubset, compartment, TFHcount = Count) %>% distinct()
 
 
-countsTFH = left_join(countsTFH, TFHsPerSample, by = c("name", "TFH" = "cellSubset"))
+countsTFH = left_join(countsTFH, TFHsPerSample, by = c("name", "compartment", "TFH" = "thSubset"))
 
 countsTFH$percentTFH = countsTFH$Count/countsTFH$TFHcount*100
 
@@ -4976,7 +4977,7 @@ countsTFH$percentTFH = countsTFH$Count/countsTFH$TFHcount*100
 
 ```{r merge with design}
 countsTFH = dplyr::select(countsTFH, -condition)
-countsTFH = left_join(countsTFH, dplyr::filter(design, compartment == "global"), by = c("name" = "fcsName") )
+countsTFH = left_join(countsTFH, design, by = c("name" = "fcsName", "compartment" = "compartment") )
 
 ```
 
