@@ -4982,8 +4982,18 @@ countsTFH = left_join(countsTFH, design, by = c("name" = "fcsName", "compartment
 countsTFH$weight = log10(countsTFH$ParentCount + 0.01)
 countsTFH$weight[countsTFH$weight<0] = 0
 
+countsTFH = dplyr::filter(countsTFH, !control)
+
+table(countsTFH$compartment, countsTFH$condition)
+
+table(countsTFH$timePoint, countsTFH$condition)
 ```
 
+```{r do some tricks }
+# rename this subset to CXCR5, so that we don't always have to treat it separately
+countsTFH$thSubset[countsTFH$thSubset %in% c("TFH", "non-TFH")] = "CXCR5"
+
+```
 
 ```{r make matrices}
 # At this point I could probably turn the data into matrices again, but I feel like I can still keep working with the lists for now
@@ -5002,7 +5012,7 @@ for (condition_ in c("SP", "DM")) {
     title = paste0("Thelper subsets in ", condition_, " in the ", str_replace(compartment_, "_", " "), " compartment")
     fname = paste0("Thelper_subsets_", condition_, "_", compartment_, ".png")
     
-    data_ = dplyr::filter(countsTFH, condition == condition_, compartment == compartment_, !(thSubset %in% c("TFH", "non-TFH") ), !is.na(thSubset) )
+    data_ = dplyr::filter(countsTFH, condition == condition_, compartment == compartment_, thSubset != "CXCR5", depth == 0 )
     
     # side way version for ppt
     ggplot(data_)+ 
@@ -5043,15 +5053,15 @@ for (condition_ in c("SP", "DM")) {
     # side way version for ppt
     ggLevel1_ = ggplot(data_)+ 
         # most bottom layer is boxplot
-        geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+        geom_boxplot(aes(fill = studyGroup, x = timePoint, y = PercentParent) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
         # add data points
-        geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+        geom_jitter(aes(fill = studyGroup, x = timePoint, y = PercentParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
         facet_grid(leafNode~compartment_TFH , scales = "free") +
         theme_bw() +
         scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
         # trick R to color the predictions in a different color than the data points so that we can see it
         scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
-        labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group", title = title)
+        labs(x = "Time point", y = "Percent Parent", fill = "Study group", title = title)
     
     width = 2+2*length(unique(data_$compartment_TFH))
     height = 1+ 2* length(unique(data_$leafNode))
@@ -5316,17 +5326,14 @@ for (level1Root_ in unique(statsThLevel1$level1Root)) {
 
 ```
 
-### plot with stats
+## Boxplot with stats
+
+### Th box plots
 ```{r prep the stats for plotting}
 # add the stats for adding signficance symbols
-dataSummary = data_ %>%
-  dplyr::group_by(cellSubset, timePoint, TFH) %>%
-  dplyr::summarize(group_median_pct_parent = median(percentTFH), 
-                   group_sd_pct_parent = sd(percentTFH))
+stats = statsTh
 
-stats = merge(stats, dataSummary, by = c("cellSubset", "timePoint", "TFH"))
-
-stats$signif_position = stats$group_median_pct_parent + 2*stats$group_sd_pct_parent
+stats$signif_position = pmax(stats$medianPctParentControl, stats$medianPctParentStudy) + 2*pmax(stats$sdPctParentControl, stats$sdPctParentStudy)
 
 # stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
 stats$signif_symbol = stats$signif_position + 2
@@ -5335,6 +5342,48 @@ stats$label = if_else(stats$fdr < 0.005, "**", if_else(stats$fdr < 0.05, "*", ""
 stats = dplyr::filter(stats, label != "")
 
 ```
+
+```{r hacking the CXCR5 subset in here}
+# I am making this "hack" to add the CXCR5 subset to the Th stats
+# should probably have done that earlier, might revisit at some point
+stats$thSubset[stats$thSubset %in% c("TFH", "non-TFH")] = "CXCR5"
+countsTFH$thSubset[countsTFH$thSubset %in% c("TFH", "non-TFH")] = "CXCR5"
+```
+
+
+
+```{r make the boxplots}
+for (condition_ in c("SP", "DM")) {
+  for (compartment_ in c("global", "antigen_specific")) {
+
+    title = paste0("Thelper subsets in ", condition_, " in the ", str_replace(compartment_, "_", " "), " compartment")
+    fname = paste0("Thelper_subsets_", condition_, "_", compartment_, ".png")
+    
+    data_ = dplyr::filter(countsTFH, condition == condition_, compartment == compartment_, depth == 0, thSubset != "CXCR5")
+    stats_ = dplyr::filter(stats, condition == condition_, compartment == compartment_ )
+    
+    # side way version for ppt
+    ggplot(data_)+ 
+        # most bottom layer is boxplot
+        geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+        # add data points
+        geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+        facet_grid(TFH~thSubset , scales = "free") +
+        theme_bw() +
+        scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
+        # trick R to color the predictions in a different color than the data points so that we can see it
+        scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
+        geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+        geom_segment(data = stats_, aes(x = timePoint - bar_width,
+                                xend = timePoint + bar_width, y = signif_position, yend = signif_position), linewidth = 0.8) +
+        labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group", title = title)
+    
+    ggsave(paste0("plots/Tcells/Th/", fname), width = 10, height = 4, dpi = 300)
+  }
+}
+
+```
+
 
 ```{r convert time points to numeric}
 # convert time points to numeric
