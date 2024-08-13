@@ -4979,45 +4979,87 @@ countsTFH$percentTFH = countsTFH$Count/countsTFH$TFHcount*100
 countsTFH = dplyr::select(countsTFH, -condition)
 countsTFH = left_join(countsTFH, design, by = c("name" = "fcsName", "compartment" = "compartment") )
 
+countsTFH$weight = log10(countsTFH$ParentCount + 0.01)
+countsTFH$weight[countsTFH$weight<0] = 0
+
 ```
 
-## Box plots
+
+```{r make matrices}
+# At this point I could probably turn the data into matrices again, but I feel like I can still keep working with the lists for now
+
+```
+## Th box plots
 
 ```{r make the boxplots}
 
-data_ = dplyr::filter(countsTFH, condition == "SP", !(cellSubset %in% c("TFH", "non-TFH") ) )
+for (condition_ in c("SP", "DM")) {
+  for (compartment_ in c("global", "antigen_specific")) {
 
-ggplot(data_)+ 
-    # most bottom layer is boxplot
-    geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
-    # add data points
-    geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
-    facet_grid(cellSubset~TFH , scales = "free") +
-    theme_bw() +
-    scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
-    # trick R to color the predictions in a different color than the data points so that we can see it
-    scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
-    labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group")
-
-ggsave("plots/Tcells/percentTFH_boxplot.png", width = 7, height = 10, dpi = 300)
-
-# side way version for ppt
-ggplot(data_)+ 
-    # most bottom layer is boxplot
-    geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
-    # add data points
-    geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
-    facet_grid(TFH~cellSubset , scales = "free") +
-    theme_bw() +
-    scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
-    # trick R to color the predictions in a different color than the data points so that we can see it
-    scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
-    labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group")
-
-ggsave("plots/Tcells/percentTFH_boxplot_landscape.png", width = 10, height = 4, dpi = 300)
-
+    title = paste0("Thelper subsets in ", condition_, " in the ", str_replace(compartment_, "_", " "), " compartment")
+    fname = paste0("Thelper_subsets_", condition_, "_", compartment_, ".png")
+    
+    data_ = dplyr::filter(countsTFH, condition == condition_, compartment == compartment_, !(thSubset %in% c("TFH", "non-TFH") ), !is.na(thSubset) )
+    
+    # side way version for ppt
+    ggplot(data_)+ 
+        # most bottom layer is boxplot
+        geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+        # add data points
+        geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+        facet_grid(TFH~thSubset , scales = "free") +
+        theme_bw() +
+        scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
+        # trick R to color the predictions in a different color than the data points so that we can see it
+        scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
+        labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group", title = title)
+    
+    ggsave(paste0("plots/Tcells/Th/", fname), width = 10, height = 4, dpi = 300)
+  }
+}
 
 ```
+
+## Level 1 box plots
+
+```{r level1 th the boxplots}
+
+level1Roots = unique(countsTFH$level1Root)
+level1Roots = level1Roots[!is.na(level1Roots)]
+
+
+for (condition_ in c("SP", "DM")) {
+  for (th_ in level1Roots) {
+
+    title = paste0("Level 1 in ", th_, " in ",  condition_, " treatment")
+    fname = paste0("level1_", th_, "_", condition_, ".png")
+    
+    data_ = dplyr::filter(countsTFH, condition == condition_, level1Root == th_, depth == 1, weight > 0)
+    data_$compartment_TFH <- interaction(data_$compartment, data_$TFH, sep = " + ")
+    
+    # side way version for ppt
+    ggLevel1_ = ggplot(data_)+ 
+        # most bottom layer is boxplot
+        geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+        # add data points
+        geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+        facet_grid(leafNode~compartment_TFH , scales = "free") +
+        theme_bw() +
+        scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
+        # trick R to color the predictions in a different color than the data points so that we can see it
+        scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
+        labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group", title = title)
+    
+    width = 2+2*length(unique(data_$compartment_TFH))
+    height = 1+ 2* length(unique(data_$leafNode))
+    
+    ggsave(paste0("plots/Tcells/Th/level1/", fname), plot = ggLevel1_, width = width, height = height, dpi = 300)
+  }
+}
+
+```
+
+
 
 ## Modeling
 
