@@ -4973,6 +4973,9 @@ countsTFH = left_join(countsTFH, TFHsPerSample, by = c("name", "compartment", "T
 
 countsTFH$percentTFH = countsTFH$Count/countsTFH$TFHcount*100
 
+subsetsTFH$thSubset[subsetsTFH$thSubset %in% c("TFH", "non-TFH")] = "CXCR5"
+countsTFH$thSubset[countsTFH$thSubset %in% c("TFH", "non-TFH")] = "CXCR5"
+
 ```
 
 ```{r merge with design}
@@ -4989,11 +4992,6 @@ table(countsTFH$compartment, countsTFH$condition)
 table(countsTFH$timePoint, countsTFH$condition)
 ```
 
-```{r do some tricks }
-# rename this subset to CXCR5, so that we don't always have to treat it separately
-countsTFH$thSubset[countsTFH$thSubset %in% c("TFH", "non-TFH")] = "CXCR5"
-
-```
 
 ```{r make matrices}
 # At this point I could probably turn the data into matrices again, but I feel like I can still keep working with the lists for now
@@ -5076,6 +5074,15 @@ for (condition_ in c("SP", "DM")) {
 
 ## Modeling
 
+```{r tune the counts}
+countsTFH = dplyr::filter(countsTFH, !control)
+countsTFH$pctToModel = countsTFH$PercentParent
+
+idx = countsTFH$depth == 0 & countsTFH$thSubset != "CXCR5"
+countsTFH$pctToModel[idx] = countsTFH$percentTFH[idx]
+
+```
+
 ```{r model the differences}
 
 
@@ -5123,7 +5130,11 @@ for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
       next
     }
     
-    fit = glm(PercentParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw*condition, data = data_, weights = data_$weight)
+    fit = glm(pctToModel ~ compartment*timePoint*studyGroup*sex*ageAtDraw*condition, data = data_, weights = data_$weight)
+    
+    # table(data_$compartment, data_$timePoint)
+    # table(data_$studyGroup, data_$sex)
+    # table(data_$condition)
     
     modelsTh[[TFHandRoot_]][[subset_]] = fit
   
