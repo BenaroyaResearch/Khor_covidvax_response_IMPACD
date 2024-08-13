@@ -5096,7 +5096,7 @@ for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
   }
   
   
-  fit = glm(PercentParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weight)
+  fit = glm(PercentParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data_, weights = data_$weight)
   
   modelsTh[["SP"]][[subset_]] = fit
   
@@ -5112,7 +5112,7 @@ for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
   }
   
   
-  fit = glm(PercentParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weight)
+  fit = glm(PercentParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data_, weights = data_$weight)
   
   modelsTh[["DM"]][[subset_]] = fit
 }
@@ -5169,42 +5169,35 @@ stats = left_join(stats, uniqueSubsetsTFH, by = c("subset" = "pathInCompartment"
 stats$comparison = paste(stats$condition, stats$timePoint, stats$compartment, sep = "_")
 comparisons = unique(stats$comparison)
 
+pb <- txtProgressBar(min = 0, max = length(comparisons), style = 3)
+i = 0
+
 summaryStats = c()
 for (comparison_ in comparisons) {
+  
   control_group_ = "TC"
   study_group_ = "DS"
   
   stats_ = stats %>% 
     dplyr::filter(comparison == comparison_) %>%
-    dplyr::select(comparison, subset, timePoint, compartment)
+    dplyr::select(comparison, subset, timePoint, compartment, condition)
   
   compartment_ = unique(stats_$compartment)
   timePoint_ = unique(stats_$timePoint)
+  condition_ = unique(stats_$condition)
   
-  control_samples = dplyr::filter(designSP, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
-  study_samples = dplyr::filter(designSP, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
-  
-  
-  counts_control = popCounts[stats_$subset, control_samples]
-  counts_study = popCounts[stats_$subset , study_samples]
-  pctParent_control = pctParent[stats_$subset, control_samples]
-  pctParent_study = pctParent[stats_$subset, study_samples]
-
-  weights_control = weights[stats_$subset, control_samples]
-  weights_study = weights[stats_$subset, study_samples]
-  
+  control_data_ = dplyr::filter(countsTFH, condition == condition_, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)
+  study_data_ = dplyr::filter(countsTFH, condition == condition_, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)
   # calculate the median and sd of the counts
   # we have to make sure that we do this based on only the samples that had a 
   # nonzero count in the parent population (which is what we use the weights for)
   for (iSubset in 1:nrow(stats_) ) {
-    controls_idx = weights_control[iSubset, ] > 0
-    study_idx = weights_study[iSubset, ] > 0
     
-    counts_control_subset = as.numeric(counts_control[iSubset, controls_idx])
-    counts_study_subset = as.numeric(counts_study[iSubset, study_idx])
+    counts_control_subset = dplyr::filter(control_data_, pathInCompartment == stats_$subset[iSubset])$Count
+    counts_study_subset = dplyr::filter(study_data_, pathInCompartment == stats_$subset[iSubset])$Count
     
-    pctParent_control_subset = as.numeric(pctParent_control[iSubset, controls_idx])
-    pctParent_study_subset = as.numeric(pctParent_study[iSubset, study_idx])
+    pctParent_control_subset = dplyr::filter(control_data_, pathInCompartment == stats_$subset[iSubset])$PercentParent
+    pctParent_study_subset = dplyr::filter(study_data_, pathInCompartment == stats_$subset[iSubset])$PercentParent
     
     stats_$medianCountsControl[iSubset] = median(counts_control_subset)
     stats_$meanCountsControl[iSubset] =   mean(counts_control_subset)
@@ -5224,9 +5217,13 @@ for (comparison_ in comparisons) {
 
   #merge into stats
   summaryStats = rbind(summaryStats, stats_)
+  i = i + 1
+  setTxtProgressBar(pb, i)
 }
 
-summaryStats = dplyr::select(summaryStats, -timePoint, -compartment)
+close(pb)
+
+summaryStats = dplyr::select(summaryStats, -timePoint, -compartment, -condition)
 
 stats = merge(stats, summaryStats, by = c("comparison", "subset"))
 
@@ -5235,26 +5232,23 @@ stats = merge(stats, summaryStats, by = c("comparison", "subset"))
 
 
 ```{r run multiple test correction and split out level 1 results}
-level1Results = c()
+statsTh = dplyr::filter(stats, depth == 0)
+statsThLevel1 = dplyr::filter(stats, depth == 1)
 
 # for each unique contrast run multiple test correction on the p-values
-for (comparison_ in unique(stats$comparison)) {
-  stats$fdr[stats$comparison == comparison_] = p.adjust(stats$p.value[stats$comparison == comparison_], method = "BH")
+for (comparison_ in unique(statsTh$comparison)) {
+  statsTh$fdr[statsTh$comparison == comparison_] = p.adjust(statsTh$p.value[statsTh$comparison == comparison_], method = "BH")
+  statsThLevel1$fdr[statsThLevel1$comparison == comparison_] = p.adjust(statsThLevel1$p.value[statsThLevel1$comparison == comparison_], method = "BH")
 }
 
-for (comparison_ in unique(stats$comparison)) {
-  level1Results_ = dplyr::filter(stats, comparison == comparison_, depth == 1)
-  level1Results_$fdr = p.adjust(level1Results_$p.value, method = "BH")
-  level1Results = rbind(level1Results, level1Results_)
-}
 
 ```
 
 ```{r make an "all stats structure"}
 # allStats = list()
 
-allStats[["DS_vs_TC"]] = stats
-allStats[["DS_vs_TC_level1"]] = level1Results
+allStats[["Th_DS_vs_TC"]] = statsTh
+allStats[["Th_DS_vs_TC_level1"]] = statsThLevel1
 ```
 
 
