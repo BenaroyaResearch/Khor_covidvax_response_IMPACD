@@ -4959,7 +4959,6 @@ subsetsTFH = dplyr::rename(subsetsTFH, pathInCompartment = rootPath, level1Root 
 
 ```{r merge with counts, clean}
 countsTFH = right_join(countsTFH, subsetsTFH, by = c("Population" = "path"))
-
 ```
 
 ```{r compute fractions based on thf nonthf}
@@ -4985,7 +4984,7 @@ countsTFH = left_join(countsTFH, design, by = c("name" = "fcsName", "compartment
 countsTFH$weight = log10(countsTFH$ParentCount + 0.01)
 countsTFH$weight[countsTFH$weight<0] = 0
 
-countsTFH = dplyr::filter(countsTFH, !control)
+countsTFH = dplyr::filter(countsTFH, !control, !is.na(timePoint))
 
 table(countsTFH$compartment, countsTFH$condition)
 
@@ -5084,8 +5083,6 @@ countsTFH$pctToModel[idx] = countsTFH$percentTFH[idx]
 ```
 
 ```{r model the differences}
-
-
 
 #initialize a progress bar
 zeroCounts = c()
@@ -5352,13 +5349,9 @@ stats$label = if_else(stats$fdr < 0.005, "**", if_else(stats$fdr < 0.05, "*", ""
 
 stats = dplyr::filter(stats, label != "")
 
-```
+# also remove any (if any) CXCR5 for now
+stats = dplyr::filter(stats, thSubset != "CXCR5")
 
-```{r hacking the CXCR5 subset in here}
-# I am making this "hack" to add the CXCR5 subset to the Th stats
-# should probably have done that earlier, might revisit at some point
-stats$thSubset[stats$thSubset %in% c("TFH", "non-TFH")] = "CXCR5"
-countsTFH$thSubset[countsTFH$thSubset %in% c("TFH", "non-TFH")] = "CXCR5"
 ```
 
 
@@ -5373,10 +5366,13 @@ for (condition_ in c("SP", "DM")) {
     data_ = dplyr::filter(countsTFH, condition == condition_, compartment == compartment_, depth == 0, thSubset != "CXCR5")
     stats_ = dplyr::filter(stats, condition == condition_, compartment == compartment_ )
     
+    data_$timePoint = as.numeric(gsub("T", "", data_$timePoint))
+    stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
+    
     # side way version for ppt
     ggplot(data_)+ 
         # most bottom layer is boxplot
-        geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+        geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
         # add data points
         geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
         facet_grid(TFH~thSubset , scales = "free") +
@@ -5386,8 +5382,9 @@ for (condition_ in c("SP", "DM")) {
         scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
         geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
         geom_segment(data = stats_, aes(x = timePoint - bar_width,
-                                xend = timePoint + bar_width, y = signif_position, yend = signif_position), linewidth = 0.8) +
-        labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group", title = title)
+                                        xend = timePoint + bar_width, y = signif_position, yend = signif_position), linewidth = 0.8) +
+        labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group", title = title) +
+        scale_x_discrete(labels = timepoint_labels)
     
     ggsave(paste0("plots/Tcells/Th/", fname), width = 10, height = 4, dpi = 300)
   }
