@@ -5339,7 +5339,7 @@ for (level1Root_ in unique(statsThLevel1$level1Root)) {
 ### Th box plots
 ```{r prep the stats for plotting}
 # add the stats for adding signficance symbols
-stats = statsTh
+stats = allStats[["Th_DS_vs_TC"]] 
 
 stats$signif_position = pmax(stats$medianPctParentControl, stats$medianPctParentStudy) + 2*pmax(stats$sdPctParentControl, stats$sdPctParentStudy)
 
@@ -5364,9 +5364,9 @@ for (condition_ in c("SP", "DM")) {
     fname = paste0("Thelper_subsets_", condition_, "_", compartment_, ".png")
     
     data_ = dplyr::filter(countsTFH, condition == condition_, compartment == compartment_, depth == 0, thSubset != "CXCR5")
-    stats_ = dplyr::filter(stats, condition == condition_, compartment == compartment_ )
-    
     data_$timePoint = as.numeric(gsub("T", "", data_$timePoint))
+    
+    stats_ = dplyr::filter(stats, condition == condition_, compartment == compartment_ )
     stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
     
     # side way version for ppt
@@ -5393,62 +5393,64 @@ for (condition_ in c("SP", "DM")) {
 ```
 
 
-```{r convert time points to numeric}
-# convert time points to numeric
-data = data_
-data$timePoint = as.numeric(gsub("T", "", data$timePoint))
-stats$timePoint = as.numeric(gsub("T", "", stats$timePoint))
+### Level 1 box plots
+
+```{r prep the stats for plotting}
+# add the stats for adding signficance symbols
+stats = allStats[["Th_DS_vs_TC_level1"]]
+
+stats$signif_position = pmax(stats$medianPctParentControl, stats$medianPctParentStudy) + 2*pmax(stats$sdPctParentControl, stats$sdPctParentStudy)
+
+# stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
+stats$signif_symbol = stats$signif_position + 2
+stats$label = if_else(stats$fdr < 0.005, "**", if_else(stats$fdr < 0.05, "*", ""))
+
+stats = dplyr::filter(stats, label != "")
+
 ```
 
+```{r level1 th the boxplots}
 
-```{r plot with stats}
-ggplot(data) + 
-    # most bottom layer is boxplot
-    geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = percentTFH) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
-    # add data points
-    geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
-    facet_grid(TFH~cellSubset , scales = "free") +
-    theme_bw() +
-    geom_text(data = stats, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
-    geom_segment(data = stats, aes(x = timePoint - bar_width,
-                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), linewidth = 0.8) +
-    scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
-    # trick R to color the predictions in a different color than the data points so that we can see it
-    scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
-    labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group") + 
-    scale_x_discrete(labels = timepoint_labels) 
-
-ggsave("plots/Tcells/percentTFH_boxplot_landscape_stats.png", width = 10, height = 4, dpi = 300)
-```
+level1Roots = unique(countsTFH$level1Root)
+level1Roots = level1Roots[!is.na(level1Roots)]
 
 
-```{r plot with stats}
+for (condition_ in c("SP", "DM")) {
+  for (th_ in level1Roots) {
 
-data$group = paste0(data$timePoint, data$studyGroup)
-
-data$timePoint = factor(data$timePoint)
-
-# paste0 all combinations of levels(data$timePoint), levels(data$studyGroup)
-group_levels = do.call(paste0, expand.grid(levels(data$timePoint), levels(data$studyGroup)))
-
-data$group = factor(data$group, levels = group_levels)
-
-ggplot(data) + 
-    # most bottom layer is boxplot
-    geom_boxplot(aes(fill = studyGroup, x = timePoint, y = percentTFH, group = group) , color = "black", outlier.shape = NA, alpha = 0.5) + 
-    # add data points
-    geom_jitter(aes(fill = studyGroup, x = timePoint, y = percentTFH), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
-    facet_grid(TFH~cellSubset , scales = "free") +
-    theme_bw() +
-    geom_text(data = stats, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
-    geom_segment(data = stats, aes(x = timePoint - bar_width,
-                                  xend = timePoint + bar_width, y = signif_position, yend = signif_position), linewidth = 0.8) +
-    scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
-    # trick R to color the predictions in a different color than the data points so that we can see it
-    scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
-    labs(x = "Time point", y = "Percent non-TFH/TFH", fill = "Study group", title = "Th subsets in global compartment of SP") + 
-    scale_x_discrete(labels = timepoint_labels) 
-
-ggsave("plots/Tcells/percentTFH_boxplot_landscape_stats.png", width = 10, height = 4, dpi = 300)
+    title = paste0("Level 1 in ", th_, " in ",  condition_, " treatment")
+    fname = paste0("level1_", th_, "_", condition_, ".png")
+    
+    data_ = dplyr::filter(countsTFH, condition == condition_, level1Root == th_, depth == 1, weight > 0)
+    data_$compartment_TFH = interaction(data_$compartment, data_$TFH, sep = " + ")
+    data_$timePoint = as.numeric(gsub("T", "", data_$timePoint))
+    
+    stats_ = dplyr::filter(stats, condition == condition_, compartment == compartment_, level1Root == th_ )
+    stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
+    stats_$compartment_TFH = interaction(stats_$compartment, stats_$TFH, sep = " + ")
+    
+    # side way version for ppt
+    ggLevel1_ = ggplot(data_)+ 
+        # most bottom layer is boxplot
+        geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = PercentParent) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+        # add data points
+        geom_jitter(aes(fill = studyGroup, x = timePoint, y = PercentParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+        facet_grid(leafNode~compartment_TFH , scales = "free") +
+        theme_bw() +
+        scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
+        # trick R to color the predictions in a different color than the data points so that we can see it
+        scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
+        geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+        geom_segment(data = stats_, aes(x = timePoint - bar_width,
+                                        xend = timePoint + bar_width, y = signif_position, yend = signif_position), linewidth = 0.8) +
+        labs(x = "Time point", y = "Percent Parent", fill = "Study group", title = title) +
+        scale_x_discrete(labels = timepoint_labels)
+    
+    width = 2+2*length(unique(data_$compartment_TFH))
+    height = 1+ 2* length(unique(data_$leafNode))
+    
+    ggsave(paste0("plots/Tcells/Th/level1/", fname), plot = ggLevel1_, width = width, height = height, dpi = 300)
+  }
+}
 
 ```
