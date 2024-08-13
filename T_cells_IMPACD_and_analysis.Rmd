@@ -5068,53 +5068,56 @@ for (condition_ in c("SP", "DM")) {
 
 ```{r model the differences}
 
-modelsTh = list("SP" = list(), "DM" = list())
+
 
 #initialize a progress bar
 zeroCounts = c()
 
 uniqueSubsetsTFH = dplyr::select(subsetsTFH, -path, -compartment) %>% unique()
 
+uniqueSubsetsTFH$TFHandRoot = paste0(uniqueSubsetsTFH$TFH, "_", uniqueSubsetsTFH$level1Root)
+uniqueSubsetsTFH$TFHandRoot[uniqueSubsetsTFH$depth == 0] = paste0(uniqueSubsetsTFH$TFH[uniqueSubsetsTFH$depth == 0], "_", uniqueSubsetsTFH$thSubset[uniqueSubsetsTFH$depth == 0])
+# manually rename some names that are "obsolete"
+uniqueSubsetsTFH$TFHandRoot[uniqueSubsetsTFH$TFHandRoot == "TFH_TFH"] = "TFH"
+uniqueSubsetsTFH$TFHandRoot[uniqueSubsetsTFH$TFHandRoot == "non-TFH_non-TFH"] = "non-TFH"
+
 countsTFH = dplyr::filter(countsTFH, !is.na(PercentParent))
+
+countsTFH$TFHandRoot = paste0(countsTFH$TFH, "_", countsTFH$level1Root)
+countsTFH$TFHandRoot[countsTFH$depth == 0] = paste0(countsTFH$TFH[countsTFH$depth == 0], "_", countsTFH$thSubset[countsTFH$depth == 0])
+countsTFH$TFHandRoot[countsTFH$TFHandRoot == "TFH_TFH"] = "TFH"
+countsTFH$TFHandRoot[countsTFH$TFHandRoot == "non-TFH_non-TFH"] = "non-TFH"
+
+# make a list with empty lists, where each entry corresponds to one of unique(uniqueSubsetsTFH$TFHandRoot)
+modelsTh = vector("list", length(unique(uniqueSubsetsTFH$TFHandRoot)))
 
 pb <- txtProgressBar(min = 0, max = nrow(uniqueSubsetsTFH), style = 3)
 i = 0
 for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
+  
   # update the progress bar
   i = i + 1
   setTxtProgressBar(pb, i)
 
   # Model SP
-  data_ = dplyr::filter(countsTFH, pathInCompartment == subset_, condition == "SP")
+  data = dplyr::filter(countsTFH, pathInCompartment == subset_, condition %in% c("SP", "DM") )
   
   # # data = dplyr::filter(data, weights != 0)
-  data_$weight[data_$weight == 0] = 1e-10
+  data$weight[data$weight == 0] = 1e-10
   
-  if (sum(data_$PercentParent) == 0) {
-    zeroCounts = c(zeroCounts, subset_)
-    next
+  for (TFHandRoot_ in unique(data$TFHandRoot) ) {
+    data_ = dplyr::filter(data, TFHandRoot == TFHandRoot_)
+    
+    if (sum(data_$PercentParent) == 0) {
+      zeroCounts = c(zeroCounts, subset_)
+      next
+    }
+    
+    fit = glm(PercentParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw*condition, data = data_, weights = data_$weight)
+    
+    modelsTh[[TFHandRoot_]][[subset_]] = fit
+  
   }
-  
-  
-  fit = glm(PercentParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data_, weights = data_$weight)
-  
-  modelsTh[["SP"]][[subset_]] = fit
-  
-  # Model DMSO
-  data_ = dplyr::filter(countsTFH, pathInCompartment == subset_, condition == "DM")
-  
-  # # data = dplyr::filter(data, weights != 0)
-  data_$weight[data_$weight == 0] = 1e-10
-  
-  if (sum(data_$PercentParent) == 0) {
-    zeroCounts = c(zeroCounts, subset_)
-    next
-  }
-  
-  
-  fit = glm(PercentParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data_, weights = data_$weight)
-  
-  modelsTh[["DM"]][[subset_]] = fit
 }
 
 
@@ -5130,29 +5133,36 @@ stats = c()
 pb <- txtProgressBar(min = 0, max = nrow(uniqueSubsetsTFH), style = 3)
 i = 0
 emm_options("msg.interaction" = FALSE)
-for (subset_ in names(modelsTh[[1]])) {
+for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
     i = i + 1
     setTxtProgressBar(pb, i)
-    for (condition_ in names(modelsTh)) {
+    
+    for (TFHandRoot_ in names(modelsTh)) {
+      if (is.null(modelsTh[[TFHandRoot_]][[subset_]])) {
+        next
+      } else {
+        model_ = modelsTh[[TFHandRoot_]][[subset_]]
+      }
 
     
-    emm <- emmeans(modelsTh[[condition_]][[subset_]], ~ timePoint * studyGroup * compartment, cov.reduce = mean)
-    coefs = as.data.frame(emmeans(modelsTh[[condition_]][[subset_]], ~ studyGroup | timePoint * compartment, cov.reduce = mean))
-  
-    contrasts_ <- contrast(emm, method = "pairwise", by = c("timePoint", "compartment"))
-    contrasts_ = as.data.frame(contrasts_)
+      emm <- emmeans(model_, ~ timePoint * studyGroup * compartment * condition, cov.reduce = mean)
+      coefs = as.data.frame(emmeans(model_, ~ studyGroup | timePoint * compartment * condition, cov.reduce = mean))
     
-    contrasts_$foldChange = NA
-    for (j in 1:nrow(contrasts_)) {
-      timePoint_ = contrasts_$timePoint[j]
-      compartment_ = contrasts_$compartment[j]
-      contrasts_$foldChange[j] = dplyr::filter(coefs, timePoint == timePoint_, compartment == compartment_, studyGroup == "DS")$emmean / dplyr::filter(coefs, timePoint == timePoint_, compartment == compartment_, studyGroup == "TC")$emmean
-    }
-    
-    contrasts_$subset = subset_
-    contrasts_$condition = condition_
-    
-    stats = rbind(stats, contrasts_)
+      contrasts_ <- contrast(emm, method = "pairwise", by = c("timePoint", "compartment", "condition"))
+      contrasts_ = as.data.frame(contrasts_)
+      
+      contrasts_$foldChange = NA
+      for (j in 1:nrow(contrasts_)) {
+        timePoint_ = contrasts_$timePoint[j]
+        compartment_ = contrasts_$compartment[j]
+        condition_ = contrasts_$condition[j]
+        contrasts_$foldChange[j] = dplyr::filter(coefs, timePoint == timePoint_, compartment == compartment_, condition == condition_, studyGroup == "DS")$emmean / dplyr::filter(coefs, timePoint == timePoint_, compartment == compartment_, condition == condition_, studyGroup == "TC")$emmean
+      }
+      
+      contrasts_$subset = subset_
+      contrasts_$TFHandRoot = TFHandRoot_
+      
+      stats = rbind(stats, contrasts_)
   }
 }
 # close the progress bar
@@ -5162,11 +5172,11 @@ emm_options("msg.interaction" = TRUE)
 ```
 
 ```{r combine with modifier}
-stats = left_join(stats, uniqueSubsetsTFH, by = c("subset" = "pathInCompartment"))
+stats = left_join(stats, uniqueSubsetsTFH, by = c("subset" = "pathInCompartment", "TFHandRoot" = "TFHandRoot"))
 ```
 
 ```{r expand the stats}
-stats$comparison = paste(stats$condition, stats$timePoint, stats$compartment, sep = "_")
+stats$comparison = paste(stats$TFHandRoot, stats$condition, stats$timePoint, stats$compartment, sep = "_")
 comparisons = unique(stats$comparison)
 
 pb <- txtProgressBar(min = 0, max = length(comparisons), style = 3)
@@ -5180,14 +5190,15 @@ for (comparison_ in comparisons) {
   
   stats_ = stats %>% 
     dplyr::filter(comparison == comparison_) %>%
-    dplyr::select(comparison, subset, timePoint, compartment, condition)
+    dplyr::select(comparison, subset, timePoint, compartment, condition, TFHandRoot)
   
   compartment_ = unique(stats_$compartment)
   timePoint_ = unique(stats_$timePoint)
-  condition_ = unique(stats_$condition)
+  condition_ = factor(unique(stats_$condition), levels = unique(countsTFH$condition) )
+  TFHandRoot_ = unique(stats_$TFHandRoot)
   
-  control_data_ = dplyr::filter(countsTFH, condition == condition_, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)
-  study_data_ = dplyr::filter(countsTFH, condition == condition_, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)
+  control_data_ = dplyr::filter(countsTFH, condition == condition_, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_, TFHandRoot == TFHandRoot_)
+  study_data_ = dplyr::filter(countsTFH, condition == condition_, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_, TFHandRoot == TFHandRoot_)
   # calculate the median and sd of the counts
   # we have to make sure that we do this based on only the samples that had a 
   # nonzero count in the parent population (which is what we use the weights for)
@@ -5225,7 +5236,7 @@ close(pb)
 
 summaryStats = dplyr::select(summaryStats, -timePoint, -compartment, -condition)
 
-stats = merge(stats, summaryStats, by = c("comparison", "subset"))
+stats = merge(stats, summaryStats, by = c("comparison", "subset", "TFHandRoot"))
 
 ```
 
@@ -5238,49 +5249,70 @@ statsThLevel1 = dplyr::filter(stats, depth == 1)
 # for each unique contrast run multiple test correction on the p-values
 for (comparison_ in unique(statsTh$comparison)) {
   statsTh$fdr[statsTh$comparison == comparison_] = p.adjust(statsTh$p.value[statsTh$comparison == comparison_], method = "BH")
-  statsThLevel1$fdr[statsThLevel1$comparison == comparison_] = p.adjust(statsThLevel1$p.value[statsThLevel1$comparison == comparison_], method = "BH")
 }
+
+for (comparison_ in unique(statsThLevel1$comparison)) {
+  statsThLevel1$fdr[statsThLevel1$comparison == comparison_] = p.adjust(statsThLevel1$p.value[statsThLevel1$comparison == comparison_], method = "BH")
+
+}
+  
+
+statsTh = dplyr::relocate(statsTh, fdr, .after = p.value)
+statsThLevel1 = dplyr::relocate(statsThLevel1, fdr, .after = p.value)
 
 
 ```
 
 ```{r make an "all stats structure"}
 # allStats = list()
-
 allStats[["Th_DS_vs_TC"]] = statsTh
 allStats[["Th_DS_vs_TC_level1"]] = statsThLevel1
 ```
 
 
-
-
-```{r}
-
-
-
-
-fit = glm(percentTFH ~ cellSubset*studyGroup*timePoint*TFH, data = data_)
-emm = emmeans::emmeans(fit, ~ cellSubset*studyGroup*timePoint*TFH)
-
-testResults = emmeans::contrast(emm, interaction = "pairwise", by = c("cellSubset", "timePoint", "TFH"))
-testResults = as.data.frame(testResults)
-stats = testResults
-stats$fdr = p.adjust(stats$p.value, method = "fdr")
-
-```
 ### save to spreadsheet
-```{r save to spreadsheet}
+```{r save to spreadsheet for the toplevel Th populations}
 wb <- createWorkbook()
-  
-sheetName = "DS vs TC in TFH and non-TFH"
-top.table = stats %>%
-    dplyr::arrange(fdr)
+
+
+for (thSubset_ in unique(statsTh$thSubset)) {
+  sheetName = paste0(thSubset_, "_DS_vs_TC")
+  top.table = dplyr::filter(statsTh, thSubset == thSubset_) %>%
+      dplyr::arrange(fdr)
 
 # Write results to Excel file
-addWorksheet(wb, sheetName = sheetName)
-writeData(wb, sheet = sheetName, x = top.table)
+  addWorksheet(wb, sheetName = sheetName)
+  writeData(wb, sheet = sheetName, x = top.table)
+}
+
   
-saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_Th_in_TFH_and_non_TFH.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_Th_subsets_stats.xlsx"), overwrite = TRUE)
+
+```
+
+
+```{r repeat for the smaller subset}
+for (level1Root_ in unique(statsThLevel1$level1Root)) {
+  wb <- createWorkbook()
+  stats_ = dplyr::filter(statsThLevel1, level1Root == level1Root_)
+  
+  stats_$compartment_TFH = paste0(stats_$compartment, "_", stats_$TFH)
+  
+  for (sheet_ in unique(stats_$compartment_TFH)) {
+    sheetName = sheet_
+    top.table = dplyr::filter(stats_, compartment_TFH == sheet_) %>%
+      dplyr::select(-compartment_TFH) %>%
+      dplyr::arrange(fdr)
+    
+    # Write results to Excel file
+    addWorksheet(wb, sheetName = sheetName)
+    writeData(wb, sheet = sheetName, x = top.table)
+  }
+  
+  saveWorkbook(wb, file = paste0("results/Tcells/Th_level1_stats/",paste0(level1Root_, ".xlsx")), overwrite = TRUE)
+}
+
+
 
 ```
 
