@@ -5822,3 +5822,265 @@ ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color, sh
 ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_subsets_correlation.png", width = 10, height = 5, units = "in", dpi = 300)
 
 ```
+
+## CD45RO+
+
+
+```{r run the analysis}
+modelsAbCD4 = list()
+#initialize a progress bar
+pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+i = 0
+
+zeroCounts = c()
+# instead of checking this here, we should probably count the pct parents and parent and actual counts, add them as columns to the cellSubsets data frame and then loop over that
+
+cor_results = c()
+
+
+
+for (subset_ in row.names(pctParentSP)) {
+  # update the progress bar
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  # using the spike normalization
+  # data = data.frame(sampleName = colnames(pctParentNormalized),
+  #                   # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+  #                   pctParentNormalized = as.numeric(pctParentNormalized[subset_,]), # for other modeling
+  #                   weights = as.numeric(weightsNormalized[subset_,])
+  # )
+  
+  data = data.frame(sampleName = colnames(pctParentSP),
+                    pctParent = as.numeric(pctParentSP[subset_,]),
+                    weights = as.numeric(weightsSP[subset_,])
+  )
+  
+  # # data = dplyr::filter(data, weights != 0)
+  data$weights[data$weights == 0] = 1e-10
+  
+  if (sum(data$pctParent) == 0) {
+    zeroCounts = c(zeroCounts, subset_)
+    next
+  }
+  
+  # data = merge(data, designSPNormalized, by.x = "sampleName", by.y = "sampleNameSPNormalized")
+  data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+  data = merge(data, antibodyTiterData, by = "testId")
+  
+  fit = glm(pctParent ~ compartment*studyGroup*abTiter, data = data, weights = data$weight)
+  modelsAbCD4[[subset_]] = fit
+  
+    #also do correlations
+  suppressMessages(
+  tryCatch({
+    cor_results_ = data %>%
+          group_by(compartment, studyGroup, condition) %>%
+          summarise(correlation = cor(pctParent, abTiter, use = "complete.obs"), 
+                    corr.p.value = cor.test(pctParent, abTiter)$p.value)
+  }, error = function(e) {
+    cor_results_ = data_ %>%
+          group_by(compartment, studyGroup, condition) %>%
+          summarise(correlation = NA, corr.p.value = NA)
+  })
+  )
+  cor_results_$subset = subset_
+
+  cor_results = rbind(cor_results, cor_results_)
+}
+# close the progress bar
+close(pb)
+```
+
+```{r generate contrasts for the models}
+stats = c()
+
+pb <- txtProgressBar(min = 0, max = length(modelsAbCD4), style = 3)
+i = 0
+emm_options("msg.interaction" = FALSE)
+for (subset_ in names(modelsAbCD4) ) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    model_ = modelsAbCD4[[subset_]]
+    
+    
+    abTiter_trend = emtrends(model_, 
+                     ~ compartment*studyGroup, var = "abTiter",
+                     )
+    
+    abTiter_trend = test(abTiter_trend)
+    
+    abTiter_trend$subset = subset_
+    
+    stats = rbind(stats, abTiter_trend)
+}
+# close the progress bar
+close(pb)
+emm_options("msg.interaction" = TRUE)
+
+```
+
+```{r combine with modifier}
+# merge with correlations
+stats = left_join(stats, cor_results, by = c("subset" = "subset", "studyGroup" = "studyGroup", "compartment" = "compartment"))
+
+stats = merge(stats, subsets, by = "subset")
+
+```
+
+```{r expand the stats}
+stats$timePoint = "T3"
+stats$comparison = paste(stats$timePoint, stats$compartment, stats$condition, stats$studyGroup, sep = "_")
+comparisons = unique(stats$comparison)
+
+print(comparisons)
+
+pb <- txtProgressBar(min = 0, max = length(comparisons), style = 3)
+i = 0
+
+summaryStats = c()
+for (comparison_ in comparisons) {
+
+  stats_ = stats %>% 
+    dplyr::filter(comparison == comparison_) %>%
+    dplyr::select(comparison, subset, timePoint, compartment, studyGroup, condition)
+  
+  control_group_ = unique(stats_$studyGroup)
+  compartment_ = unique(stats_$compartment)
+  timePoint_ = unique(stats_$timePoint)
+  condition_ = unique(stats_$condition)
+  
+  control_samples = dplyr::filter(designSP, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+  
+  counts_control = popCounts[stats_$subset, control_samples]
+  
+  pctParent_control = pctParent[stats_$subset, control_samples]
+
+  weights_control = weights[stats_$subset, control_samples]
+  
+  # calculate the median and sd of the counts
+  # we have to make sure that we do this based on only the samples that had a 
+  # nonzero count in the parent population (which is what we use the weights for)
+  for (iSubset in 1:nrow(stats_) ) {
+    controls_idx = weights_control[iSubset, ] > 0
+    
+    counts_control_subset = as.numeric(counts_control[iSubset, controls_idx])
+    
+    pctParent_control_subset = as.numeric(pctParent_control[iSubset, controls_idx])
+
+    stats_$medianCounts[iSubset] = median(counts_control_subset)
+    stats_$meanCounts[iSubset] =   mean(counts_control_subset)
+    stats_$sdCounts[iSubset] =     sd(counts_control_subset)
+  
+    stats_$medianPctParent[iSubset] = median(pctParent_control_subset)
+    stats_$meanPctParent[iSubset] =   mean(pctParent_control_subset)
+    stats_$sdPctParent[iSubset] =     sd(pctParent_control_subset)
+    
+  }
+
+  #merge into stats
+  summaryStats = rbind(summaryStats, stats_)
+  i = i + 1
+  setTxtProgressBar(pb, i)
+}
+
+close(pb)
+
+summaryStats = dplyr::select(summaryStats, -timePoint, -compartment, -condition, -studyGroup)
+
+stats = merge(stats, summaryStats, by = c("comparison", "subset"))
+
+```
+
+```{r run multiple test correction and split out level 1 results}
+
+
+
+
+# for each unique contrast run multiple test correction on the p-values
+for (comparison_ in unique(stats$comparison)) {
+  stats$fdr[stats$comparison == comparison_] = p.adjust(stats$p.value[stats$comparison == comparison_], method = "BH")
+  stats$corr.fdr[stats$comparison == comparison_] = p.adjust(stats$corr.p.value[stats$comparison == comparison_], method = "BH")
+}
+
+level1Results = c()
+
+for (comparison_ in unique(stats$comparison)) {
+  level1Results_ = dplyr::filter(stats, comparison == comparison_, depth == 1)
+  level1Results_$fdr = p.adjust(level1Results_$p.value, method = "BH")
+  level1Results_$corr.fdr = p.adjust(level1Results_$corr.p.value, method = "BH")
+  level1Results = rbind(level1Results, level1Results_)
+}
+
+
+stats = dplyr::relocate(stats, fdr, .after = p.value)
+stats = dplyr::relocate(stats, corr.fdr, .after = corr.p.value)
+level1Results = dplyr::relocate(level1Results, fdr, .after = p.value)
+level1Results = dplyr::relocate(level1Results, corr.fdr, .after = corr.p.value)
+```
+
+```{r make an "all stats structure"}
+# allStats = list()
+allStats[["CD4T_abTiter"]] = stats
+allStats[["CD4T_abTiter_level1"]] = level1Results
+```
+
+### Save to spread sheet
+
+```{r write results to excel files}
+
+wb <- createWorkbook()
+for (comparison_ in unique(level1Results$comparison)) {
+  top.table = dplyr::filter(level1Results, comparison == comparison_) %>%
+    dplyr::select(-modifier1, -modifier2) %>%
+    dplyr::arrange(fdr)
+  
+  # if (nrow(top.table) == 0) {
+  #   next
+  # }
+
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_abTiter_level1_stats.xlsx"), overwrite = TRUE)
+
+wb <- createWorkbook()
+for (comparison_ in unique(stats$comparison)) {
+  
+  top.table = dplyr::filter(stats, comparison == comparison_) %>%
+    dplyr::arrange(fdr)
+  
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_abTiter_all_stats.xlsx"), overwrite = TRUE)
+
+
+```
+
+```{r repeat for the smaller subset}
+for (level1Root_ in unique(statsThLevel1$level1Root)) {
+  wb <- createWorkbook()
+  stats_ = dplyr::filter(statsThLevel1, level1Root == level1Root_)
+  
+  stats_$compartment_TFH = paste0(stats_$compartment, "_", stats_$TFH)
+  
+  for (sheet_ in unique(stats_$compartment_TFH)) {
+    sheetName = sheet_
+    top.table = dplyr::filter(stats_, compartment_TFH == sheet_) %>%
+      dplyr::select(-compartment_TFH) %>%
+      dplyr::arrange(fdr)
+    
+    # Write results to Excel file
+    addWorksheet(wb, sheetName = sheetName)
+    writeData(wb, sheet = sheetName, x = top.table)
+  }
+  
+  saveWorkbook(wb, file = paste0("results/Tcells/Th_level1_abTiter/",paste0(level1Root_, ".xlsx")), overwrite = TRUE)
+}
+```
