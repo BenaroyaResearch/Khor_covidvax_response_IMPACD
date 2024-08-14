@@ -5721,6 +5721,7 @@ for (level1Root_ in unique(statsThLevel1$level1Root)) {
 
 ### Visualizations
 
+
 ```{r volcano plot}
 stats = allStats[["Th_abTiter_level1"]]
 stats = dplyr::filter(stats, !is.na(abTiter.trend), !is.na(fdr))
@@ -5731,7 +5732,7 @@ stats$color = as.character(stats$studyGroup)
 stats$color[stats$fdr > 0.05] = "not significant"
 
 colors$significantAndStudyGroup = c("not significant" = "lightgrey", colors$studyGroupShort)
-
+  
 stats$level1Root[stats$level1Root %in% c("non-TFH", "TFH")] = "CXCR5"
 
 stats$label = paste0(stats$level1Root, "/", stats$leafNode)
@@ -5750,8 +5751,74 @@ ggplot(data = stats, aes(x = abTiter.trend, y = -log10(fdr), fill = color, shape
   # scale_size_continuous(range = c(, 3)) +
   geom_text_repel(data = dplyr::filter(stats, fdr < 0.05), aes(label = label), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0)
 
-ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_level1_subsets.png", width = 10, height = 5, units = "in", dpi = 300)
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_level1_abTiter_trend_subsets.png", width = 10, height = 5, units = "in", dpi = 300)
 
+xlimit = max(abs(stats$correlation))
 
+stats$color = as.character(stats$studyGroup)
+stats$color[stats$corr.fdr > 0.05] = "not significant"
+
+ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color, shape = compartment)) +
+  geom_point(color = "black", alpha = 0.8) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  facet_grid(TFH~level1Root) +
+  theme_bw() +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
+  labs(x = "ab Titer correlation", y = "-log10(p-value)", title = "Ab Titer correlation coefficients", fill = "Group and significance") +
+  scale_shape_manual(values = c(23, 21)) +
+  # theme(legend.position = "none") +
+  xlim(-xlimit, xlimit) +
+  # scale_size_continuous(range = c(, 3)) +
+  geom_text_repel(data = dplyr::filter(stats, corr.fdr < 0.05), aes(label = label), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_level1_abTiter_correlation_subsets.png", width = 10, height = 5, units = "in", dpi = 300)
+
+```
+
+```{r volcano plot}
+stats = allStats[["Th_abTiter"]]
+stats = dplyr::filter(stats, !is.na(abTiter.trend), !is.na(fdr))
+
+xlimit = max(abs(stats$abTiter.trend))
+
+stats$color = ifelse(stats$fdr < 0.05, "significant", "not significant")
+
+ggplot(data = stats, aes(x = abTiter.trend, y = -log10(fdr), fill = color, shape = compartment)) +
+  geom_point(color = "black", alpha = 0.8) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  facet_grid(TFH~condition, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$significance) +
+  labs(x = "ab Titer correlation", y = "-log10(p-value)", title = "Ab Titer trends", fill = "Group and significance") +
+  scale_shape_manual(values = c(23, 21)) +
+  # theme(legend.position = "none") +
+  xlim(-xlimit, xlimit) +
+  # scale_size_continuous(range = c(, 3)) +
+  geom_text_repel(data = dplyr::filter(stats, fdr < 0.05), aes(label = thSubset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_subsets_abTiter_trends.png", width = 10, height = 5, units = "in", dpi = 300)
+
+xlimit = max(abs(stats$correlation))
+
+stats$color = as.character(stats$studyGroup)
+stats$color = ifelse(stats$corr.fdr < 0.05, "significant", "not significant")
+
+ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color, shape = compartment)) +
+  geom_point(color = "black", alpha = 0.8) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  facet_grid(TFH~condition, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$significance) +
+  labs(x = "ab Titer correlation", y = "-log10(p-value)", title = "Ab Titer correlation coefficients", fill = "Group and significance") +
+  scale_shape_manual(values = c(23, 21)) +
+  # theme(legend.position = "none") +
+  xlim(-xlimit, xlimit) +
+  # scale_size_continuous(range = c(, 3)) +
+  geom_text_repel(data = dplyr::filter(stats, corr.fdr < 0.05), aes(label = thSubset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_subsets_correlation.png", width = 10, height = 5, units = "in", dpi = 300)
 
 ```
