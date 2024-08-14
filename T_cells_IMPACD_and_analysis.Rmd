@@ -5454,3 +5454,70 @@ for (condition_ in c("SP", "DM")) {
 }
 
 ```
+
+
+# Ab titer correlation with T cell subsets
+
+```{r load the ab titer data}
+antibodyTiterData = read.table("tables/ab_titer.csv", sep = ",", header = TRUE, row.names = NULL)
+colnames(antibodyTiterData) = c("testId", "abTiter")
+
+antibodyTiterData$testId[!(antibodyTiterData$testId %in% design$testId)]
+design$testId[!(design$testId %in% antibodyTiterData$testId)]
+# all testIds in design are in the antibody titer data, good
+# the other way around is not true, but that is fine since these are probably the files that we removed from design
+
+design = merge(design, antibodyTiterData, by = "testId")
+countsTFH = merge(countsTFH, antibodyTiterData, by = "testId")
+
+
+```
+
+## Th data
+```{r model the correlation}
+# This should be very similar to the approach earlier, but using only time point three for now.
+# The idea behind this is to find the Tcell subset that is driving the Abtiter response. Therefore
+# I should use compartment and studyGroup as covariates for now.
+
+
+# make a list with empty lists, where each entry corresponds to one of unique(uniqueSubsetsTFH$TFHandRoot)
+modelsAb = vector("list", length(unique(uniqueSubsetsTFH$TFHandRoot)))
+
+pb <- txtProgressBar(min = 0, max = nrow(uniqueSubsetsTFH), style = 3)
+i = 0
+for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
+  
+  # update the progress bar
+  i = i + 1
+  setTxtProgressBar(pb, i)
+
+  # Model SP
+  data = dplyr::filter(countsTFH, pathInCompartment == subset_, condition %in% c("SP", "DM"), timePoint == "T3")
+  
+  # # data = dplyr::filter(data, weights != 0)
+  data$weight[data$weight == 0] = 1e-10
+  
+  for (TFHandRoot_ in unique(data$TFHandRoot) ) {
+    data_ = dplyr::filter(data, TFHandRoot == TFHandRoot_)
+    
+    if (sum(data_$PercentParent) == 0) {
+      zeroCounts = c(zeroCounts, subset_)
+      next
+    }
+    
+    fit = glm(pctToModel ~ compartment*studyGroup*condition*abTiter, data = data_, weights = data_$weight)
+    
+    # table(data_$compartment, data_$timePoint)
+    # table(data_$studyGroup, data_$sex)
+    # table(data_$condition)
+    
+    modelsAb[[TFHandRoot_]][[subset_]] = fit
+  
+  }
+}
+
+
+# close the progress bar
+close(pb)
+
+```
