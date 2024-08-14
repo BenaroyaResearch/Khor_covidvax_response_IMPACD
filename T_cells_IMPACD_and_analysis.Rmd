@@ -5485,6 +5485,9 @@ modelsAb = vector("list", length(unique(uniqueSubsetsTFH$TFHandRoot)))
 
 pb <- txtProgressBar(min = 0, max = nrow(uniqueSubsetsTFH), style = 3)
 i = 0
+
+cor_results = c()
+
 for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
   
   # update the progress bar
@@ -5506,18 +5509,249 @@ for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
     }
     
     fit = glm(pctToModel ~ compartment*studyGroup*condition*abTiter, data = data_, weights = data_$weight)
-    
-    # table(data_$compartment, data_$timePoint)
-    # table(data_$studyGroup, data_$sex)
-    # table(data_$condition)
-    
     modelsAb[[TFHandRoot_]][[subset_]] = fit
-  
+    
+    #also do correlations
+    suppressMessages(
+    tryCatch({
+      cor_results_ = data_ %>%
+            group_by(compartment, studyGroup, condition) %>%
+            summarise(correlation = cor(pctToModel, abTiter, use = "complete.obs"), 
+                      corr.p.value = cor.test(pctToModel, abTiter)$p.value)
+    }, error = function(e) {
+      cor_results_ = data_ %>%
+            group_by(compartment, studyGroup, condition) %>%
+            summarise(correlation = NA, p_value = NA)
+    })
+    )
+    cor_results_$subset = subset_
+    cor_results_$TFHandRoot = TFHandRoot_
+
+    cor_results = rbind(cor_results, cor_results_)
+
   }
 }
 
 
 # close the progress bar
 close(pb)
+
+```
+
+
+```{r generate contrasts for the models}
+stats = c()
+
+pb <- txtProgressBar(min = 0, max = nrow(uniqueSubsetsTFH), style = 3)
+i = 0
+emm_options("msg.interaction" = FALSE)
+for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    for (TFHandRoot_ in names(modelsTh)) {
+      if (is.null(modelsAb[[TFHandRoot_]][[subset_]])) {
+        next
+      } else {
+        model_ = modelsAb[[TFHandRoot_]][[subset_]]
+      }
+      
+      
+      abTiter_trend = emtrends(model_, 
+                       ~ compartment*studyGroup*condition, var = "abTiter",
+                       )
+      
+      abTiter_trend = test(abTiter_trend)
+      
+      abTiter_trend$subset = subset_
+      abTiter_trend$TFHandRoot = TFHandRoot_
+      
+      stats = rbind(stats, abTiter_trend)
+  }
+}
+# close the progress bar
+close(pb)
+emm_options("msg.interaction" = TRUE)
+
+```
+
+
+```{r combine with modifier}
+# merge with correlations
+stats = left_join(stats, cor_results, by = c("subset" = "subset", "TFHandRoot" = "TFHandRoot", "studyGroup" = "studyGroup", "condition" = "condition", "compartment" = "compartment"))
+
+stats = left_join(stats, uniqueSubsetsTFH, by = c("subset" = "pathInCompartment", "TFHandRoot" = "TFHandRoot"))
+
+```
+
+
+```{r expand the stats}
+stats$comparison = paste(stats$TFHandRoot, stats$condition, stats$studyGroup, "T3", stats$compartment, sep = "_")
+comparisons = unique(stats$comparison)
+
+stats$timePoint = "T3"
+
+print(unique(comparisons))
+
+pb <- txtProgressBar(min = 0, max = length(comparisons), style = 3)
+i = 0
+
+summaryStats = c()
+for (comparison_ in comparisons) {
+
+  stats_ = stats %>% 
+    dplyr::filter(comparison == comparison_) %>%
+    dplyr::select(comparison, subset, timePoint, compartment, condition, studyGroup, TFHandRoot)
+  
+  compartment_ = unique(stats_$compartment)
+  timePoint_ = unique(stats_$timePoint)
+  condition_ = factor(unique(stats_$condition), levels = unique(countsTFH$condition) )
+  TFHandRoot_ = unique(stats_$TFHandRoot)
+  
+  control_group_ = unique(stats_$studyGroup)
+  
+  control_data_ = dplyr::filter(countsTFH, condition == condition_, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_, TFHandRoot == TFHandRoot_)
+  # calculate the median and sd of the counts
+  # we have to make sure that we do this based on only the samples that had a 
+  # nonzero count in the parent population (which is what we use the weights for)
+  for (iSubset in 1:nrow(stats_) ) {
+    
+    counts_control_subset = dplyr::filter(control_data_, pathInCompartment == stats_$subset[iSubset])$Count
+    
+    pctParent_control_subset = dplyr::filter(control_data_, pathInCompartment == stats_$subset[iSubset])$PercentParent
+    
+    stats_$medianCounts[iSubset] = median(counts_control_subset)
+    stats_$meanCounts[iSubset] =   mean(counts_control_subset)
+    stats_$sdCounts[iSubset] =     sd(counts_control_subset)
+  
+    stats_$medianPctParent[iSubset] = median(pctParent_control_subset)
+    stats_$meanPctParent[iSubset] =   mean(pctParent_control_subset)
+    stats_$sdPctParent[iSubset] =     sd(pctParent_control_subset)
+    
+  }
+
+  #merge into stats
+  summaryStats = rbind(summaryStats, stats_)
+  i = i + 1
+  setTxtProgressBar(pb, i)
+}
+
+close(pb)
+
+summaryStats = dplyr::select(summaryStats, -timePoint, -compartment, -condition, -studyGroup)
+
+stats = merge(stats, summaryStats, by = c("comparison", "subset", "TFHandRoot"))
+
+```
+
+```{r run multiple test correction and split out level 1 results}
+statsTh = dplyr::filter(stats, depth == 0)
+statsThLevel1 = dplyr::filter(stats, depth == 1)
+
+# for each unique contrast run multiple test correction on the p-values
+for (comparison_ in unique(statsTh$comparison)) {
+  statsTh$fdr[statsTh$comparison == comparison_] = p.adjust(statsTh$p.value[statsTh$comparison == comparison_], method = "BH")
+  statsTh$corr.fdr[statsTh$comparison == comparison_] = p.adjust(statsTh$corr.p.value[statsTh$comparison == comparison_], method = "BH")
+}
+
+for (comparison_ in unique(statsThLevel1$comparison)) {
+  statsThLevel1$fdr[statsThLevel1$comparison == comparison_] = p.adjust(statsThLevel1$p.value[statsThLevel1$comparison == comparison_], method = "BH")
+  statsThLevel1$corr.fdr[statsThLevel1$comparison == comparison_] = p.adjust(statsThLevel1$corr.p.value[statsThLevel1$comparison == comparison_], method = "BH")
+}
+  
+
+statsTh = dplyr::relocate(statsTh, fdr, .after = p.value)
+statsTh = dplyr::relocate(statsTh, corr.fdr, .after = corr.p.value)
+statsThLevel1 = dplyr::relocate(statsThLevel1, fdr, .after = p.value)
+statsThLevel1 = dplyr::relocate(statsThLevel1, corr.fdr, .after = corr.p.value)
+
+
+
+```
+
+```{r make an "all stats structure"}
+# allStats = list()
+allStats[["Th_abTiter"]] = statsTh
+allStats[["Th_abTiter_level1"]] = statsThLevel1
+```
+
+
+### save to spreadsheet
+```{r save to spreadsheet for the toplevel Th populations}
+wb <- createWorkbook()
+
+
+for (thSubset_ in unique(statsTh$thSubset)) {
+  sheetName = paste0(thSubset_, "_abTiter")
+  top.table = dplyr::filter(statsTh, thSubset == thSubset_) %>%
+      dplyr::arrange(fdr)
+
+# Write results to Excel file
+  addWorksheet(wb, sheetName = sheetName)
+  writeData(wb, sheet = sheetName, x = top.table)
+}
+
+  
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_Th_subsets_with_abTiter_stats.xlsx"), overwrite = TRUE)
+
+```
+
+
+```{r repeat for the smaller subset}
+for (level1Root_ in unique(statsThLevel1$level1Root)) {
+  wb <- createWorkbook()
+  stats_ = dplyr::filter(statsThLevel1, level1Root == level1Root_)
+  
+  stats_$compartment_TFH = paste0(stats_$compartment, "_", stats_$TFH)
+  
+  for (sheet_ in unique(stats_$compartment_TFH)) {
+    sheetName = sheet_
+    top.table = dplyr::filter(stats_, compartment_TFH == sheet_) %>%
+      dplyr::select(-compartment_TFH) %>%
+      dplyr::arrange(fdr)
+    
+    # Write results to Excel file
+    addWorksheet(wb, sheetName = sheetName)
+    writeData(wb, sheet = sheetName, x = top.table)
+  }
+  
+  saveWorkbook(wb, file = paste0("results/Tcells/Th_level1_abTiter/",paste0(level1Root_, ".xlsx")), overwrite = TRUE)
+}
+```
+
+### Visualizations
+
+```{r volcano plot}
+stats = allStats[["Th_abTiter_level1"]]
+stats = dplyr::filter(stats, !is.na(abTiter.trend), !is.na(fdr))
+
+xlimit = max(abs(stats$abTiter.trend))
+
+stats$color = as.character(stats$studyGroup)
+stats$color[stats$fdr > 0.05] = "not significant"
+
+colors$significantAndStudyGroup = c("not significant" = "lightgrey", colors$studyGroupShort)
+
+stats$level1Root[stats$level1Root %in% c("non-TFH", "TFH")] = "CXCR5"
+
+stats$label = paste0(stats$level1Root, "/", stats$leafNode)
+
+ggplot(data = stats, aes(x = abTiter.trend, y = -log10(fdr), fill = color, shape = compartment, size = log10(meanCounts))) +
+  geom_point(color = "black", alpha = 0.8) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  facet_grid(TFH~level1Root, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
+  labs(x = "ab Titer correlation", y = "-log10(p-value)", title = "Ab Titer trends", fill = "Group and significance") +
+  scale_shape_manual(values = c(23, 21)) +
+  # theme(legend.position = "none") +
+  xlim(-xlimit, xlimit) +
+  # scale_size_continuous(range = c(, 3)) +
+  geom_text_repel(data = dplyr::filter(stats, fdr < 0.05), aes(label = label), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_level1_subsets.png", width = 10, height = 5, units = "in", dpi = 300)
+
+
 
 ```
