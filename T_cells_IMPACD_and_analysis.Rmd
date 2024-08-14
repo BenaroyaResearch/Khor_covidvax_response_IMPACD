@@ -5744,7 +5744,7 @@ ggplot(data = stats, aes(x = abTiter.trend, y = -log10(fdr), fill = color, shape
   facet_grid(TFH~level1Root, scale = "free") +
   theme_bw() +
   scale_fill_manual(values = colors$significantAndStudyGroup) +
-  labs(x = "ab Titer correlation", y = "-log10(p-value)", title = "Ab Titer trends", fill = "Group and significance") +
+  labs(x = "ab Titer slope", y = "-log10(fdr)", title = "Correlation of pctParent ~ abTiter from linear model", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
   xlim(-xlimit, xlimit) +
@@ -5765,7 +5765,7 @@ ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color, sh
   facet_grid(TFH~level1Root) +
   theme_bw() +
   scale_fill_manual(values = colors$significantAndStudyGroup) +
-  labs(x = "ab Titer correlation", y = "-log10(p-value)", title = "Ab Titer correlation coefficients", fill = "Group and significance") +
+  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiter)", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
   xlim(-xlimit, xlimit) +
@@ -5785,13 +5785,13 @@ xlimit = max(abs(stats$abTiter.trend))
 stats$color = ifelse(stats$fdr < 0.05, "significant", "not significant")
 
 ggplot(data = stats, aes(x = abTiter.trend, y = -log10(fdr), fill = color, shape = compartment)) +
-  geom_point(color = "black", alpha = 0.8) +
   geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
   geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8) +
   facet_grid(TFH~condition, scale = "free") +
   theme_bw() +
   scale_fill_manual(values = colors$significance) +
-  labs(x = "ab Titer correlation", y = "-log10(p-value)", title = "Ab Titer trends", fill = "Group and significance") +
+  labs(x = "ab Titer slope", y = "-log10(fdr)", title = "Correlation of pctParent ~ abTiter from linear model", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
   xlim(-xlimit, xlimit) +
@@ -5806,13 +5806,13 @@ stats$color = as.character(stats$studyGroup)
 stats$color = ifelse(stats$corr.fdr < 0.05, "significant", "not significant")
 
 ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color, shape = compartment)) +
-  geom_point(color = "black", alpha = 0.8) +
   geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
   geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8) +
   facet_grid(TFH~condition, scale = "free") +
   theme_bw() +
   scale_fill_manual(values = colors$significance) +
-  labs(x = "ab Titer correlation", y = "-log10(p-value)", title = "Ab Titer correlation coefficients", fill = "Group and significance") +
+  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiter)", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
   xlim(-xlimit, xlimit) +
@@ -6083,4 +6083,154 @@ for (level1Root_ in unique(statsThLevel1$level1Root)) {
   
   saveWorkbook(wb, file = paste0("results/Tcells/Th_level1_abTiter/",paste0(level1Root_, ".xlsx")), overwrite = TRUE)
 }
+```
+
+### Visualizations
+
+
+```{r volcano plot}
+stats = allStats[["CD4T_abTiter_level1"]]
+
+xlimit = max(abs(stats$abTiter.trend))
+
+stats$color = as.character(stats$studyGroup)
+stats$color[stats$fdr > 0.05] = "not significant"
+
+colors$significantAndStudyGroup = c("not significant" = "lightgrey", colors$studyGroupShort)
+
+ggplot(data = stats, aes(x = abTiter.trend, y = -log10(fdr), fill = color, shape = compartment)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8) +
+  # facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
+  labs(x = "ab Titer slope", y = "-log10(fdr)", title = "Correlation of pctParent ~ abTiter from linear model in CD4 Tcells", fill = "Group and significance") +
+  scale_shape_manual(values = c(21, 23)) +
+  # theme(legend.position = "none") +
+  # scale_size_continuous(range = c(, 3)) +
+  geom_text_repel(data = dplyr::filter(stats, fdr < 0.05), aes(label = subset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)+ 
+  xlim(-xlimit, xlimit)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_level1_abTiter_trend.png", width = 6, height = 4.5, units = "in", dpi = 300)
+
+xlimit = max(abs(stats$correlation))
+
+stats$color = as.character(stats$studyGroup)
+stats$color[stats$corr.fdr > 0.05] = "not significant"
+
+ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color, shape = compartment)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8) +
+  # facet_grid(TFH~level1Root) +
+  theme_bw() +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
+  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiter) in CD4 T", fill = "Group and significance") +
+  scale_shape_manual(values = c(23, 21)) +
+  # theme(legend.position = "none") +
+  xlim(-xlimit, xlimit) +
+  # scale_size_continuous(range = c(, 3)) +
+  geom_text_repel(data = dplyr::filter(stats, corr.fdr < 0.05), aes(label = subset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_level1_abTiter_correlation.png", width = 6, height = 4.5, units = "in", dpi = 300)
+
+```
+
+```{r volcano plot}
+stats = allStats[["CD4T_abTiter"]]
+
+xlimit = max(abs(stats$abTiter.trend))
+
+stats$color = as.character(stats$studyGroup)
+stats$color[stats$fdr > 0.05] = "not significant"
+
+colors$significantAndStudyGroup = c("not significant" = "lightgrey", colors$studyGroupShort)
+
+ggplot(data = stats, aes(x = abTiter.trend, y = -log10(fdr), fill = color, shape = compartment)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8) +
+  facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
+  labs(x = "ab Titer slope", y = "-log10(fdr)", title = "Correlation of pctParent ~ abTiter from linear model in CD4 Tcells in IMPACD data", fill = "Group and significance") +
+  scale_shape_manual(values = c(21, 23))
+  # theme(legend.position = "none") +
+  # scale_size_continuous(range = c(, 3)) +
+  # geom_text_repel(data = dplyr::filter(stats, fdr < 0.05), aes(label = subset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)+ 
+  # xlim(-xlimit, xlimit)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_IMPACD_abTiter_trend.png", width = 10, height = 4.5, units = "in", dpi = 300)
+
+xlimit = max(abs(stats$correlation))
+
+stats$color = as.character(stats$studyGroup)
+stats$color[stats$corr.fdr > 0.05] = "not significant"
+
+ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color, shape = compartment)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8) +
+  facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
+  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiter) in CD4 T", fill = "Group and significance") +
+  scale_shape_manual(values = c(23, 21)) 
+  # theme(legend.position = "none") +
+  # xlim(-xlimit, xlimit)
+  # scale_size_continuous(range = c(, 3)) +
+  # geom_text_repel(data = dplyr::filter(stats, corr.fdr < 0.05), aes(label = subset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_IMPACD_abTiter_correlation.png", width = 10, height = 4.5, units = "in", dpi = 300)
+
+```
+
+### Scatter plot
+
+```{r make scatter plot for the promising hits}
+stats = dplyr::filter(allStats[["CD4T_abTiter_level1"]], fdr < 0.05)
+
+uniqueHits = unique(stats$subset)
+
+for (subset_ in uniqueHits) {
+
+  data = data.frame(sampleName = colnames(pctParentSP),
+                    pctParent = as.numeric(pctParentSP[subset_,]),
+                    weights = as.numeric(weightsSP[subset_,])
+  )
+  
+  # # data = dplyr::filter(data, weights != 0)
+  data = dplyr::filter(data, weights > 0)
+
+  data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+  data = merge(data, antibodyTiterData, by = "testId")
+
+  data = dplyr::filter(data, !is.na(abTiter))
+
+  emm <- emmeans(modelsAbCD4[[subset_]], ~ abTiter*studyGroup*compartment,
+                    at = list(abTiter = seq(0, max(data$abTiter), length.out = 50), 
+                              studyGroup = unique(data$studyGroup),
+                              compartment = unique(data$compartment)) )
+    
+  predictions <- as.data.frame(emm)
+    
+  
+  ggplot(data = data, aes(x = abTiter, y = pctParent, color = studyGroup)) +
+    geom_ribbon(data = predictions, aes(x = abTiter, y = emmean, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = abTiter, y = emmean, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point() +
+    theme_bw() +
+    facet_grid(~compartment) +
+    labs(x = "ab Titer", y = "pctParent", title = paste("pctParent ~ abTiter in CD4 Tcells in", subset_)) +
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) +
+    theme(legend.position = "none")
+  
+  fname = paste0("plots/Tcells/abTiterCorrelation/level1_hits/", subset_, ".png")
+    
+  ggsave(file = fname, width = 10, height = 4.5, units = "in", dpi = 300)
+}
+  
+  
 ```
