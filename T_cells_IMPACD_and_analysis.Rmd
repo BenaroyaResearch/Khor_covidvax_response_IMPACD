@@ -6289,14 +6289,79 @@ for (iSubset_ in 1:nrow(combinedSubsets))   {
 close(pb)
 
 
+x = fullPctParent$subset
+
+fullPctParent = as.matrix(dplyr::select(fullPctParent, -subset))
+rownames(fullPctParent) = x
+
 ```
 
+
+```{r add the CD4T cells}
+# Let's add the memory CD4 as well (the ones we have run our IMPACD gating on).
+# Split global and antigen compartment, and subset to SP
+names(pctParent)
+
+# reintroduce NAs again
+pctParent_ = pctParent
+pctParent_[weights == 0] = NA
+
+global = pctParent_[, str_detect(colnames(pctParent_), "SP") & !str_detect(colnames(pctParent_), "AIMpp")]
+antigen = pctParent_[, str_detect(colnames(pctParent_), "SP") & str_detect(colnames(pctParent_), "AIMpp")]
+
+# extract ALId from the column names and rename columns
+colnames(global) = str_extract(colnames(global), "AL[0-9]+")
+colnames(antigen) = str_extract(colnames(antigen), "AL[0-9]+")
+
+globalSubsets = subsets
+globalSubsets$compartment = "global"
+globalSubsets$condition = "SP"
+globalSubsets$TFHandRoot = "CD45RO+"
+globalSubsets$newPath = paste(globalSubsets$compartment, globalSubsets$TFHandRoot, globalSubsets$subset, sep = "/")
+
+# rename rows in global according to the new path
+global = global[globalSubsets$subset, ] # ensures same ordering
+rownames(global) = globalSubsets$newPath
+
+antigenSubsets = subsets
+antigenSubsets$compartment = "antigen_specific"
+antigenSubsets$condition = "SP"
+antigenSubsets$TFHandRoot = "CD45RO+"
+antigenSubsets$newPath = paste(antigenSubsets$compartment, antigenSubsets$TFHandRoot, antigenSubsets$subset, sep = "/")
+
+# rename rows in global according to the new path
+antigen = antigen[antigenSubsets$subset, ] # ensures same ordering
+rownames(antigen) = antigenSubsets$newPath
+
+
+fullPctParent = rbind(fullPctParent, global)
+fullPctParent = rbind(fullPctParent, antigen)
+
+
+
+globalSubsets = globalSubsets %>% rename(pathInCompartment = subset)
+antigenSubsets = antigenSubsets %>% rename(pathInCompartment = subset)
+
+globalSubsets$level1Root = "CD45RO+"
+antigenSubsets$level1Root = "CD45RO+"
+
+# rbind combinedSubsets with antigenSUbsets and globalSubsets, fill in the missing values with NAs
+combinedSubsets = bind_rows(combinedSubsets, globalSubsets)
+combinedSubsets = bind_rows(combinedSubsets, antigenSubsets)
+
+combinedSubsets = combinedSubsets %>% rename(cellCompartment = TFHandRoot)
+
+
+fullPctParent = fullPctParent[combinedSubsets$newPath, ]
+
+
+```
+
+
 ```{r turn into correlation matrix}
-fullPctParent_numeric = fullPctParent %>% select(-subset)
 
 # Step 2: Transpose the dataframe to make subsets the columns
-data_transposed = t(fullPctParent_numeric)
-colnames(data_transposed) = fullPctParent$subset
+data_transposed = t(fullPctParent)
 
 # calculate sd and remove cases where sd is 0, run sd with na.rm = TRUE
 # sd_ = apply(data_transposed, 2, function(x) sd(x, na.rm = TRUE))
@@ -6309,36 +6374,59 @@ cor_matrix <- cor(data_transposed, use = "pairwise.complete.obs", method = "pear
 
 col_fun <- colorRamp2(c(-1, 0, 1), c("blue", "white", "red"))
 
-# Create the heatmap using ComplexHeatmap
-Heatmap(cor_matrix, 
-        name = "Correlation",
-        # col = col_fun,
-        show_row_dend = TRUE, 
-        show_column_dend = TRUE,
-        show_row_names = TRUE,
-        show_column_names = TRUE,
-        row_names_gp = gpar(fontsize = 10),
-        column_names_gp = gpar(fontsize = 10),
-        heatmap_legend_param = list(title = "Correlation", at = c(-1, 0, 1), 
-                                    labels = c("Low", "Medium", "High")),
-        top_annotation = HeatmapAnnotation(foo = anno_text(colnames(cor_matrix), 
-                                                           rot = 90, just = "left")),
-        column_title = "Heatmap of Correlation Matrix",
-        row_title = "Subsets")
 
-  hm = Heatmap(cor_matrix, 
-               show_column_names = FALSE, 
-               show_row_names = FALSE, 
-               cluster_columns = FALSE, 
-               name = "z scaled pct parent", # legend 
-               # top_annotation = ha, 
-               col = col_fun, 
-               cluster_rows = FALSE, 
-               column_title = "correlation matrix", # title
-               show_row_dend = FALSE,
-               na_col = "grey")
+hm = Heatmap(cor_matrix, 
+             show_column_names = FALSE, 
+             show_row_names = FALSE, 
+             cluster_columns = FALSE, 
+             name = "z scaled pct parent", # legend 
+             # top_annotation = ha, 
+             col = col_fun, 
+             cluster_rows = FALSE, 
+             column_title = "correlation matrix", # title
+             show_row_dend = FALSE,
+             na_col = "grey")
 
 print(hm)
   
 ```
 
+
+```{r wgnca}
+powers = c(1:20) # A range of powers to test
+sft = pickSoftThreshold(cor_matrix, powerVector = powers, verbose = 5)
+
+plot(sft$fitIndices[,1], -sign(sft$fitIndices[,3])*sft$fitIndices[,2],
+     xlab="Soft Threshold (power)", ylab="Scale Free Topology Model Fit, signed R^2",
+     type="n")
+text(sft$fitIndices[,1], -sign(sft$fitIndices[,3])*sft$fitIndices[,2],
+     labels=powers, col="red")
+abline(h=0.9,col="red")
+
+# pick the first max
+softPower = 7 # Choose a power based on the plot above
+adjacency = adjacency(cor_matrix, power = softPower)
+
+
+TOM = TOMsimilarity(adjacency)
+dissTOM = 1 - TOM
+
+# Hierarchical clustering
+geneTree = hclust(as.dist(dissTOM), method = "average")
+
+# Identify modules using dynamic tree cut
+dynamicMods = cutreeDynamic(dendro = geneTree, distM = dissTOM,
+                            deepSplit = 2, pamRespectsDendro = FALSE,
+                            minClusterSize = 30)
+
+# Convert module labels to colors for plotting
+moduleColors = labels2colors(dynamicMods)
+
+# Plot the dendrogram and the module colors
+plotDendroAndColors(geneTree, moduleColors, "Module colors",
+                    dendroLabels = FALSE, hang = 0.03,
+                    addGuide = TRUE, guideHang = 0.05)
+
+
+
+```
