@@ -5095,7 +5095,7 @@ uniqueSubsetsTFH$TFHandRoot[uniqueSubsetsTFH$depth == 0] = paste0(uniqueSubsetsT
 uniqueSubsetsTFH$TFHandRoot[uniqueSubsetsTFH$TFHandRoot == "TFH_TFH"] = "TFH"
 uniqueSubsetsTFH$TFHandRoot[uniqueSubsetsTFH$TFHandRoot == "non-TFH_non-TFH"] = "non-TFH"
 
-countsTFH = dplyr::filter(countsTFH, !is.na(PercentParent))
+# countsTFH = dplyr::filter(countsTFH, !is.na(PercentParent))
 
 countsTFH$TFHandRoot = paste0(countsTFH$TFH, "_", countsTFH$level1Root)
 countsTFH$TFHandRoot[countsTFH$depth == 0] = paste0(countsTFH$TFH[countsTFH$depth == 0], "_", countsTFH$thSubset[countsTFH$depth == 0])
@@ -6234,3 +6234,63 @@ for (subset_ in uniqueHits) {
   
   
 ```
+
+# Network approaches
+
+## Construct counts matrices
+
+```{r make counts matrices}
+
+# in order to use any network approaches we need to be able to use correlation matrices.
+# These are constructed from counts matrices. I am going to construct a matrix that contains 
+# the counts of each subset that we have gated for so far - rows are subsets, columns are samples.
+# Since we have so many different rootpaths, I am going to have to rename the subsets a bit, so that
+# we don't have duplicate names.
+
+# Start with the Th cells
+
+# start an empty matrix with column names based on the unique(designSP$AlId)
+# this approach is probably not very effective, but will do for now
+fullPctParent= c()
+
+ALIs = unique(designSP$ALId)
+
+combinedSubsets = rbind(dplyr::mutate(uniqueSubsetsTFH, compartment = "global"), dplyr::mutate(uniqueSubsetsTFH, compartment = "antigen_specific"))
+combinedSubsets$condition = "SP"
+combinedSubsets$newPath = paste(combinedSubsets$compartment, uniqueSubsetsTFH$TFHandRoot, uniqueSubsetsTFH$leafNode, sep = "/")
+combinedSubsets$newPath = gsub("/$", "", combinedSubsets$newPath)
+
+
+# when using countsTFH from the environment I ran into an issue with subsetting - apparently I had 
+# removed some entries (probably NAs). So I reloaded the data from the file (sections above),and that seems to work.
+pb <- txtProgressBar(min = 0, max = nrow(combinedSubsets), style = 3)
+i = 0
+for (iSubset_ in 1:nrow(combinedSubsets))   {
+  compartment_ = combinedSubsets$compartment[iSubset_]
+  condition_ = combinedSubsets$condition[iSubset_]
+  pathInCompartment_ = combinedSubsets$pathInCompartment[iSubset_]
+  
+  
+  thisSubset = dplyr::filter(countsTFH, pathInCompartment == pathInCompartment_, compartment == compartment_, condition == condition_)
+  thisSubset$pctToModel[thisSubset$weight == 0] = NA
+
+  thisSubset_wide <- dplyr::select(thisSubset, ALId, pctToModel) %>%
+  pivot_wider(names_from = ALId, values_from = pctToModel)
+  
+  thisSubset_wide = as.data.frame(thisSubset_wide[, ALIs])
+  thisSubset_wide$subset = combinedSubsets$newPath[iSubset_]
+  
+  fullPctParent = rbind(fullPctParent, thisSubset_wide)
+  
+  i = i + 1
+  setTxtProgressBar(pb, i)
+}
+
+close(pb)
+
+
+
+
+```
+
+
