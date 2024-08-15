@@ -6289,8 +6289,56 @@ for (iSubset_ in 1:nrow(combinedSubsets))   {
 close(pb)
 
 
-
-
 ```
 
+```{r turn into correlation matrix}
+fullPctParent_numeric = fullPctParent %>% select(-subset)
+
+# Step 2: Transpose the dataframe to make subsets the columns
+data_transposed = t(fullPctParent_numeric)
+colnames(data_transposed) = fullPctParent$subset
+
+# calculate sd and remove cases where sd is 0, run sd with na.rm = TRUE
+# sd_ = apply(data_transposed, 2, function(x) sd(x, na.rm = TRUE))
+# 
+# data_transposed = data_transposed[, sd_ != 0]
+
+cor_matrix <- cor(data_transposed, use = "pairwise.complete.obs", method = "pearson")
+
+
+
+col_fun <- colorRamp2(c(-1, 0, 1), c("blue", "white", "red"))
+
+# Create the heatmap using ComplexHeatmap
+Heatmap(cor_matrix, 
+        name = "Correlation",
+        # col = col_fun,
+        show_row_dend = TRUE, 
+        show_column_dend = TRUE,
+        show_row_names = TRUE,
+        show_column_names = TRUE,
+        row_names_gp = gpar(fontsize = 10),
+        column_names_gp = gpar(fontsize = 10),
+        heatmap_legend_param = list(title = "Correlation", at = c(-1, 0, 1), 
+                                    labels = c("Low", "Medium", "High")),
+        top_annotation = HeatmapAnnotation(foo = anno_text(colnames(cor_matrix), 
+                                                           rot = 90, just = "left")),
+        column_title = "Heatmap of Correlation Matrix",
+        row_title = "Subsets")
+
+  hm = Heatmap(cor_matrix, 
+               show_column_names = FALSE, 
+               show_row_names = FALSE, 
+               cluster_columns = FALSE, 
+               name = "z scaled pct parent", # legend 
+               # top_annotation = ha, 
+               col = col_fun, 
+               cluster_rows = FALSE, 
+               column_title = "correlation matrix", # title
+               show_row_dend = FALSE,
+               na_col = "grey")
+
+print(hm)
+  
+```
 
