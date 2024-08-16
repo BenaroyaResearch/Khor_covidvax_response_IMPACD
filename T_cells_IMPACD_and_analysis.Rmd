@@ -5868,6 +5868,8 @@ for (subset_ in row.names(pctParentSP)) {
   data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
   data = merge(data, antibodyTiterData, by = "testId")
   
+  data = dplyr::filter(data, timePoint == "T3")
+  
   fit = glm(pctParent ~ compartment*studyGroup*abTiter, data = data, weights = data$weight)
   modelsAbCD4[[subset_]] = fit
   
@@ -6063,28 +6065,6 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_abTiter_all_stats.xlsx"
 
 ```
 
-```{r repeat for the smaller subset}
-for (level1Root_ in unique(statsThLevel1$level1Root)) {
-  wb <- createWorkbook()
-  stats_ = dplyr::filter(statsThLevel1, level1Root == level1Root_)
-  
-  stats_$compartment_TFH = paste0(stats_$compartment, "_", stats_$TFH)
-  
-  for (sheet_ in unique(stats_$compartment_TFH)) {
-    sheetName = sheet_
-    top.table = dplyr::filter(stats_, compartment_TFH == sheet_) %>%
-      dplyr::select(-compartment_TFH) %>%
-      dplyr::arrange(fdr)
-    
-    # Write results to Excel file
-    addWorksheet(wb, sheetName = sheetName)
-    writeData(wb, sheet = sheetName, x = top.table)
-  }
-  
-  saveWorkbook(wb, file = paste0("results/Tcells/Th_level1_abTiter/",paste0(level1Root_, ".xlsx")), overwrite = TRUE)
-}
-```
-
 ### Visualizations
 
 
@@ -6189,7 +6169,7 @@ ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_IMPACD_abTiter_corre
 ### Scatter plot
 
 ```{r make scatter plot for the promising hits}
-stats = dplyr::filter(allStats[["CD4T_abTiter_level1"]], fdr < 0.05)
+stats = dplyr::filter(allStats[["CD4T_abTiter_level1"]], p.value < 0.1)
 
 uniqueHits = unique(stats$subset)
 
@@ -6205,6 +6185,7 @@ for (subset_ in uniqueHits) {
 
   data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
   data = merge(data, antibodyTiterData, by = "testId")
+  data = dplyr::filter(data, timePoint == "T3")
 
   data = dplyr::filter(data, !is.na(abTiter))
 
@@ -6228,6 +6209,55 @@ for (subset_ in uniqueHits) {
     theme(legend.position = "none")
   
   fname = paste0("plots/Tcells/abTiterCorrelation/level1_hits/", subset_, ".png")
+    
+  ggsave(file = fname, width = 10, height = 4.5, units = "in", dpi = 300)
+}
+  
+  
+```
+
+
+```{r make scatter plot for the promising hits}
+stats = dplyr::filter(allStats[["CD4T_abTiter"]], fdr < 0.05)
+
+uniqueHits = unique(stats$subset)
+
+for (subset_ in uniqueHits) {
+
+  data = data.frame(sampleName = colnames(pctParentSP),
+                    pctParent = as.numeric(pctParentSP[subset_,]),
+                    weights = as.numeric(weightsSP[subset_,])
+  )
+  
+  # # data = dplyr::filter(data, weights != 0)
+  data = dplyr::filter(data, weights > 0)
+
+  data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+  data = merge(data, antibodyTiterData, by = "testId")
+  data = dplyr::filter(data, timePoint == "T3")
+
+  data = dplyr::filter(data, !is.na(abTiter))
+
+  emm <- emmeans(modelsAbCD4[[subset_]], ~ abTiter*studyGroup*compartment,
+                    at = list(abTiter = seq(0, max(data$abTiter), length.out = 50), 
+                              studyGroup = unique(data$studyGroup),
+                              compartment = unique(data$compartment)) )
+    
+  predictions <- as.data.frame(emm)
+    
+  
+  ggScatter = ggplot(data = data, aes(x = abTiter, y = pctParent, color = studyGroup)) +
+    geom_ribbon(data = predictions, aes(x = abTiter, y = emmean, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = abTiter, y = emmean, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point() +
+    theme_bw() +
+    facet_grid(~compartment) +
+    labs(x = "ab Titer", y = "pctParent", title = paste("pctParent ~ abTiter in CD4 Tcells in", subset_)) +
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) +
+    theme(legend.position = "none")
+  
+  fname = paste0("plots/Tcells/abTiterCorrelation/IMPACD_hits/", subset_, ".png")
     
   ggsave(file = fname, width = 10, height = 4.5, units = "in", dpi = 300)
 }
@@ -6370,20 +6400,29 @@ data_transposed = t(fullPctParent)
 
 cor_matrix <- cor(data_transposed, use = "pairwise.complete.obs", method = "pearson")
 
-
+library(RColorBrewer)
 
 col_fun <- colorRamp2(c(-1, 0, 1), c("blue", "white", "red"))
 
-  ha <- HeatmapAnnotation(df = list(cellSubset = combinedSubsets$cellCompartment,
-                                    compartment = combinedSubsets$compartment,
-                                    leafNode = combinedSubsets$leafNode)
-                          # , 
-                          # col = list(patientType = colors$studyGroup,
-                          #            timePoint = colors$timePoint,
-                          #            compartment = colors$compartment,
-                          #            sex = colors$sex,
-                          #            age = colors$ageAtDraw)
-  )
+annotationColors = list(
+  cellSubset = colorRampPalette(brewer.pal(12, "Set3"))(length(unique(combinedSubsets$cellCompartment)) ),
+  compartment = colors$compartment,
+  leafNode =  colorRampPalette(brewer.pal(12, "Set3"))(length(unique(combinedSubsets$leafNode)) )
+)
+
+ha <- HeatmapAnnotation(df = list(cellSubset = combinedSubsets$cellCompartment,
+                                  compartment = combinedSubsets$compartment,
+                                  leafNode = combinedSubsets$leafNode)
+                        ,
+                        col = annotationColors
+)
+
+ra <- rowAnnotation(df = list(cellSubset = combinedSubsets$cellCompartment,
+                                  compartment = combinedSubsets$compartment,
+                                  leafNode = combinedSubsets$leafNode)
+                        ,
+                        col = annotationColors
+)
   
 
 
@@ -6394,6 +6433,7 @@ hm = Heatmap(cor_matrix,
              cluster_columns = FALSE, 
              name = "correlation coefficient", # legend 
              top_annotation = ha,
+             left_annotation = ra,
              col = col_fun, 
              cluster_rows = FALSE, 
              column_title = "correlation matrix", # title
