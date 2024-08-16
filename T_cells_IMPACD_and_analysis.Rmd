@@ -6257,9 +6257,9 @@ for (subset_ in uniqueHits) {
     scale_color_manual(values = colors$studyGroupShort) +
     theme(legend.position = "none")
   
-  fname = paste0("plots/Tcells/abTiterCorrelation/IMPACD_hits/", subset_, ".png")
+  fname = paste0("plots/Tcells/abTiterCorrelation/IMPACD_hits/", str_replace_all(subset_, "/", ""), ".png")
     
-  ggsave(file = fname, width = 10, height = 4.5, units = "in", dpi = 300)
+  ggsave(file = fname, plot = ggScatter, width = 10, height = 4.5, units = "in", dpi = 300)
 }
   
   
