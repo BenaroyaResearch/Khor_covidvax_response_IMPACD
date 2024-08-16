@@ -6374,13 +6374,26 @@ cor_matrix <- cor(data_transposed, use = "pairwise.complete.obs", method = "pear
 
 col_fun <- colorRamp2(c(-1, 0, 1), c("blue", "white", "red"))
 
+  ha <- HeatmapAnnotation(df = list(cellSubset = combinedSubsets$cellCompartment,
+                                    compartment = combinedSubsets$compartment,
+                                    leafNode = combinedSubsets$leafNode)
+                          # , 
+                          # col = list(patientType = colors$studyGroup,
+                          #            timePoint = colors$timePoint,
+                          #            compartment = colors$compartment,
+                          #            sex = colors$sex,
+                          #            age = colors$ageAtDraw)
+  )
+  
+
+
 
 hm = Heatmap(cor_matrix, 
              show_column_names = FALSE, 
              show_row_names = FALSE, 
              cluster_columns = FALSE, 
-             name = "z scaled pct parent", # legend 
-             # top_annotation = ha, 
+             name = "correlation coefficient", # legend 
+             top_annotation = ha,
              col = col_fun, 
              cluster_rows = FALSE, 
              column_title = "correlation matrix", # title
@@ -6388,6 +6401,13 @@ hm = Heatmap(cor_matrix,
              na_col = "grey")
 
 print(hm)
+
+# save to png
+dir.create("plots/integratedAnalysis", showWarnings = FALSE, recursive = TRUE)
+png("plots/integratedAnalysis/correlation_matrix_Tcells.png", width = 1200, height = 1000)
+print(hm)
+dev.off()
+
   
 ```
 
