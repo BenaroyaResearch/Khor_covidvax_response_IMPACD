@@ -6562,7 +6562,7 @@ for (level1Root_ in unique(statsThLevel1$level1Root)) {
 
 ### Visualizations
 
-
+#### Volcanos
 ```{r volcano plot}
 stats = allStats[["Th_abTiterT2_level1"]]
 stats = dplyr::filter(stats, !is.na(pctToModel.trend), !is.na(fdr))
@@ -6664,7 +6664,7 @@ ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color)) +
 ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_subsets_abTiterT2_correlation.png", width = 10, height = 5, units = "in", dpi = 300)
 
 ```
-
+#### Scatter plots
 
 ```{r make scatter plot for the promising hits}
 stats = dplyr::filter(allStats[["Th_abTiterT2"]], fdr < 0.05 | corr.fdr < 0.05)
@@ -6956,7 +6956,7 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_abTiterT2_T1subsets_all
 
 ### Visualizations
 
-
+#### Volcanos
 ```{r volcano plot}
 stats = allStats[["CD4T_abTiterT2_level1"]]
 
@@ -7058,7 +7058,7 @@ ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_IMPACD_abTiterT2_cor
 
 ```
 
-### Scatter plot
+#### Scatter plot
 
 ```{r make scatter plot for the promising hits}
 stats = dplyr::filter(allStats[["CD4T_abTiter_level1"]], p.value < 0.1 | corr.p.value < 0.1)
