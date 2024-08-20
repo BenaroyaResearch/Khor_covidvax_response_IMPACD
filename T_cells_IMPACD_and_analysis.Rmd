@@ -5456,7 +5456,7 @@ for (condition_ in c("SP", "DM")) {
 ```
 
 
-# Ab titer correlation with T cell subsets
+# Ab titer correlation with T cell subsets T3 exclusively
 
 ```{r load the ab titer data}
 antibodyTiterData = read.table("tables/ab_titer.csv", sep = ",", header = TRUE, row.names = NULL)
@@ -5469,6 +5469,40 @@ design$testId[!(design$testId %in% antibodyTiterData$testId)]
 
 design = merge(design, antibodyTiterData, by = "testId")
 countsTFH = merge(countsTFH, antibodyTiterData, by = "testId")
+
+
+```
+
+```{r}
+# add T2 AB titer to all design rows
+abTiterSummary= dplyr::select(design, khorLabId, timePoint, abTiter) %>% distinct()
+
+temp_ = merge(dplyr::filter(abTiterSummary, timePoint == "T2") %>% dplyr::select(-timePoint, abTiterT2 = abTiter), 
+              dplyr::filter(abTiterSummary, timePoint == "T3") %>% dplyr::select(-timePoint, abTiterT3 = abTiter),
+              by = "khorLabId", all.x = TRUE, all.y = TRUE)
+
+design = merge(design, temp_, by = "khorLabId", all.x = TRUE)
+
+designSP = merge(designSP, temp_, by = "khorLabId", all.x = TRUE)
+
+design$abTiterT2Response = ifelse(design$abTiterT2 > 100, "Good responder", "Bad responder")
+designSP$abTiterT2Response = ifelse(designSP$abTiterT2 > 100, "Good responder", "Bad responder")
+```
+
+
+```{r abTiterT2T3 plots}
+
+# plot the correlation between T2 and T3 ab titers
+data_ = dplyr::select(design, abTiterT2, abTiterT3, abTiterT2Response, studyGroup) %>% distinct()
+
+ggplot(data_, aes(x = abTiterT2, y = abTiterT3)) + 
+  geom_point(aes(fill = studyGroup, shape = abTiterT2Response)) + 
+  labs(x = "Ab titer at T2", y = "Ab titer at T3", title = "Correlation between T2 and T3 Ab titers") + 
+  theme_bw() + 
+  scale_fill_manual(values = c(colors$studyGroupShort)) +
+  scale_shape_manual(values = c(21, 24))
+
+ggsave("plots/abTiter/abTiter_T2_vs_T3.png", width = 5, height = 4, dpi = 300)
 
 
 ```
@@ -6234,7 +6268,7 @@ for (subset_ in uniqueHits) {
 
   data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
   data = merge(data, antibodyTiterData, by = "testId")
-  data = dplyr::filter(data, timePoint == "T3")
+  data = dplyr::filter(data, timePoint == "T3", weights > 0)
 
   data = dplyr::filter(data, !is.na(abTiter))
 
@@ -6264,6 +6298,465 @@ for (subset_ in uniqueHits) {
   
   
 ```
+
+# Predictors for abTiter response - T1 subsets vs T2 AbTiter
+## CD45RO+
+```{r data overview}
+table(designSP$timePoint, designSP$abTiterT2Response)
+
+```
+
+
+
+```{r run the analysis}
+modelsAbCD4T2 = list()
+#initialize a progress bar
+pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+i = 0
+
+zeroCounts = c()
+# instead of checking this here, we should probably count the pct parents and parent and actual counts, add them as columns to the cellSubsets data frame and then loop over that
+
+cor_results = c()
+
+
+for (subset_ in row.names(pctParentSP)) {
+  # update the progress bar
+  i = i + 1
+  setTxtProgressBar(pb, i)
+  
+  # using the spike normalization
+  # data = data.frame(sampleName = colnames(pctParentNormalized),
+  #                   # pctParent = as.numeric(pctParent[subset_,])/100,# for beta regression
+  #                   pctParentNormalized = as.numeric(pctParentNormalized[subset_,]), # for other modeling
+  #                   weights = as.numeric(weightsNormalized[subset_,])
+  # )
+  
+  data = data.frame(sampleName = colnames(pctParentSP),
+                    pctParent = as.numeric(pctParentSP[subset_,]),
+                    weights = as.numeric(weightsSP[subset_,])
+  )
+  
+  # # data = dplyr::filter(data, weights != 0)
+  data$weights[data$weights == 0] = 1e-10
+  
+  if (sum(data$pctParent) == 0) {
+    zeroCounts = c(zeroCounts, subset_)
+    next
+  }
+  
+  # data = merge(data, designSPNormalized, by.x = "sampleName", by.y = "sampleNameSPNormalized")
+  data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+  data = merge(data, antibodyTiterData, by = "testId")
+  
+  data = dplyr::filter(data, timePoint == "T1")
+  data = dplyr::filter(data, !is.na(abTiterT2Response))
+  
+  data$abTiterT2Response = as.factor(data$abTiterT2Response)
+
+  fit = glm(abTiterT2Response ~ compartment*studyGroup*pctParent, data = data, weights = data$weight, family = "quasibinomial")
+  modelsAbCD4T2[[subset_]] = fit
+  
+    #also do correlations
+  suppressMessages(
+  tryCatch({
+    cor_results_ = data %>%
+          group_by(compartment, studyGroup, condition) %>%
+          summarise(correlation = cor(pctParent, abTiterT2, use = "complete.obs"), 
+                    corr.p.value = cor.test(pctParent, abTiterT2)$p.value)
+  }, error = function(e) {
+    cor_results_ = data %>%
+          group_by(compartment, studyGroup, condition) %>%
+          summarise(correlation = NA, corr.p.value = NA)
+  })
+  )
+  cor_results_$subset = subset_
+
+  cor_results = rbind(cor_results, cor_results_)
+}
+# close the progress bar
+close(pb)
+```
+
+```{r generate contrasts for the models}
+stats = c()
+
+pb <- txtProgressBar(min = 0, max = length(modelsAbCD4T2), style = 3)
+i = 0
+emm_options("msg.interaction" = FALSE)
+for (subset_ in names(modelsAbCD4T2) ) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    model_ = modelsAbCD4T2[[subset_]]
+    
+    
+    trend_ = emtrends(model_, 
+                     ~ compartment*studyGroup, var = "pctParent",
+                     )
+    
+    trend_ = test(trend_)
+    
+    trend_$subset = subset_
+    
+    # if pctParent is a column, remove it
+    if ("pctParent" %in% colnames(trend_)) {
+      trend_$pctParent = NULL
+    }
+    
+    stats = rbind(stats, trend_)
+}
+# close the progress bar
+close(pb)
+emm_options("msg.interaction" = TRUE)
+
+```
+
+```{r combine with modifier}
+# merge with correlations
+stats = left_join(stats, cor_results, by = c("subset" = "subset", "studyGroup" = "studyGroup", "compartment" = "compartment"))
+
+stats = merge(stats, subsets, by = "subset")
+
+```
+
+```{r expand the stats}
+stats$timePoint = "T1"
+stats$comparison = paste(stats$timePoint, stats$compartment, stats$condition, stats$studyGroup, sep = "_")
+comparisons = unique(stats$comparison)
+
+print(comparisons)
+
+pb <- txtProgressBar(min = 0, max = length(comparisons), style = 3)
+i = 0
+
+summaryStats = c()
+for (comparison_ in comparisons) {
+
+  stats_ = stats %>% 
+    dplyr::filter(comparison == comparison_) %>%
+    dplyr::select(comparison, subset, timePoint, compartment, studyGroup, condition)
+  
+  control_group_ = unique(stats_$studyGroup)
+  compartment_ = unique(stats_$compartment)
+  timePoint_ = unique(stats_$timePoint)
+  condition_ = unique(stats_$condition)
+  
+  control_samples = dplyr::filter(designSP, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+  
+  counts_control = popCounts[stats_$subset, control_samples]
+  
+  pctParent_control = pctParent[stats_$subset, control_samples]
+
+  weights_control = weights[stats_$subset, control_samples]
+  
+  # calculate the median and sd of the counts
+  # we have to make sure that we do this based on only the samples that had a 
+  # nonzero count in the parent population (which is what we use the weights for)
+  for (iSubset in 1:nrow(stats_) ) {
+    controls_idx = weights_control[iSubset, ] > 0
+    
+    counts_control_subset = as.numeric(counts_control[iSubset, controls_idx])
+    
+    pctParent_control_subset = as.numeric(pctParent_control[iSubset, controls_idx])
+
+    stats_$medianCounts[iSubset] = median(counts_control_subset)
+    stats_$meanCounts[iSubset] =   mean(counts_control_subset)
+    stats_$sdCounts[iSubset] =     sd(counts_control_subset)
+  
+    stats_$medianPctParent[iSubset] = median(pctParent_control_subset)
+    stats_$meanPctParent[iSubset] =   mean(pctParent_control_subset)
+    stats_$sdPctParent[iSubset] =     sd(pctParent_control_subset)
+    
+  }
+
+  #merge into stats
+  summaryStats = rbind(summaryStats, stats_)
+  i = i + 1
+  setTxtProgressBar(pb, i)
+}
+
+close(pb)
+
+summaryStats = dplyr::select(summaryStats, -timePoint, -compartment, -condition, -studyGroup)
+
+stats = merge(stats, summaryStats, by = c("comparison", "subset"))
+
+```
+
+```{r run multiple test correction and split out level 1 results}
+
+
+
+
+# for each unique contrast run multiple test correction on the p-values
+for (comparison_ in unique(stats$comparison)) {
+  stats$fdr[stats$comparison == comparison_] = p.adjust(stats$p.value[stats$comparison == comparison_], method = "BH")
+  stats$corr.fdr[stats$comparison == comparison_] = p.adjust(stats$corr.p.value[stats$comparison == comparison_], method = "BH")
+}
+
+level1Results = c()
+
+for (comparison_ in unique(stats$comparison)) {
+  level1Results_ = dplyr::filter(stats, comparison == comparison_, depth == 1)
+  level1Results_$fdr = p.adjust(level1Results_$p.value, method = "BH")
+  level1Results_$corr.fdr = p.adjust(level1Results_$corr.p.value, method = "BH")
+  level1Results = rbind(level1Results, level1Results_)
+}
+
+
+stats = dplyr::relocate(stats, fdr, .after = p.value)
+stats = dplyr::relocate(stats, corr.fdr, .after = corr.p.value)
+level1Results = dplyr::relocate(level1Results, fdr, .after = p.value)
+level1Results = dplyr::relocate(level1Results, corr.fdr, .after = corr.p.value)
+```
+
+```{r make an "all stats structure"}
+# allStats = list()
+allStats[["CD4T_abTiterT2"]] = stats
+allStats[["CD4T_abTiterT2_level1"]] = level1Results
+```
+
+### Save to spread sheet
+
+```{r write results to excel files}
+
+wb <- createWorkbook()
+for (comparison_ in unique(level1Results$comparison)) {
+  top.table = dplyr::filter(level1Results, comparison == comparison_) %>%
+    dplyr::select(-modifier1, -modifier2) %>%
+    dplyr::arrange(fdr)
+  
+  # if (nrow(top.table) == 0) {
+  #   next
+  # }
+
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_abTiterT2_T1subsets_level1_stats.xlsx"), overwrite = TRUE)
+
+wb <- createWorkbook()
+for (comparison_ in unique(stats$comparison)) {
+  
+  top.table = dplyr::filter(stats, comparison == comparison_) %>%
+    dplyr::arrange(fdr)
+  
+  # Write results to Excel file
+  addWorksheet(wb, sheetName = comparison_)
+  writeData(wb, sheet = comparison_, x = top.table)
+  
+}
+saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_abTiterT2_T1subsets_all_stats.xlsx"), overwrite = TRUE)
+
+
+```
+
+### Visualizations
+
+
+```{r volcano plot}
+stats = allStats[["CD4T_abTiterT2_level1"]]
+
+xlimit = max(abs(stats$abTiter.trend))
+
+stats = dplyr::filter(stats, !is.na(fdr))
+stats$color = as.character(stats$studyGroup)
+stats$color[stats$fdr > 0.05] = "not significant"
+
+colors$significantAndStudyGroup = c("not significant" = "lightgrey", colors$studyGroupShort)
+
+ggplot(data = stats, aes(x = pctParent.trend, y = -log10(fdr), fill = color, shape = compartment)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8) +
+  # facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
+  labs(x = "ab Titer slope", y = "-log10(fdr)", title = "Correlation of abTiterT2 ~ pctParent from linear model in CD4 Tcells", fill = "Group and significance") +
+  scale_shape_manual(values = c(21, 23)) +
+  # theme(legend.position = "none") +
+  # scale_size_continuous(range = c(, 3)) +
+  geom_text_repel(data = dplyr::filter(stats, fdr < 0.05), aes(label = subset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)+ 
+  xlim(-xlimit, xlimit)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_level1_abTiterT2_trend.png", width = 6, height = 4.5, units = "in", dpi = 300)
+
+xlimit = max(abs(stats$correlation))
+
+stats$color = as.character(stats$studyGroup)
+stats$color[stats$corr.fdr > 0.05] = "not significant"
+
+ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color, shape = compartment)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8) +
+  # facet_grid(TFH~level1Root) +
+  theme_bw() +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
+  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiterT2 ) in CD4 T", fill = "Group and significance") +
+  scale_shape_manual(values = c(23, 21)) +
+  # theme(legend.position = "none") +
+  xlim(-xlimit, xlimit) +
+  # scale_size_continuous(range = c(, 3)) +
+  geom_text_repel(data = dplyr::filter(stats, corr.fdr < 0.05), aes(label = subset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_level1_abTiter2_correlation.png", width = 6, height = 4.5, units = "in", dpi = 300)
+
+```
+
+```{r volcano plot}
+stats = allStats[["CD4T_abTiterT2"]]
+
+# xlimit = max(abs(stats$abTiter.trend))
+
+stats = dplyr::filter(stats, !is.na(fdr))
+
+stats$color = as.character(stats$studyGroup)
+stats$color[stats$fdr > 0.05] = "not significant"
+
+colors$significantAndStudyGroup = c("not significant" = "lightgrey", colors$studyGroupShort)
+
+ggplot(data = stats, aes(x = pctParent.trend, y = -log10(fdr), fill = color)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
+  labs(x = "ab Titer slope", y = "-log10(fdr)", title = "Correlation of abTiterT2 ~ pctParent from linear model in CD4 Tcells in IMPACD data", fill = "Group and significance") +
+  scale_shape_manual(values = c(21, 23))
+  # theme(legend.position = "none") +
+  # scale_size_continuous(range = c(, 3)) +
+  # geom_text_repel(data = dplyr::filter(stats, fdr < 0.05), aes(label = subset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)+ 
+  # xlim(-xlimit, xlimit)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_IMPACD_abTiterT2_trend.png", width = 10, height = 4.5, units = "in", dpi = 300)
+
+xlimit = max(abs(stats$correlation))
+
+stats$color = as.character(stats$studyGroup)
+stats$color[stats$corr.fdr > 0.05] = "not significant"
+
+ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
+  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiterT2) in CD4 T", fill = "Group and significance") +
+  scale_shape_manual(values = c(23, 21)) 
+  # theme(legend.position = "none") +
+  # xlim(-xlimit, xlimit)
+  # scale_size_continuous(range = c(, 3)) +
+  # geom_text_repel(data = dplyr::filter(stats, corr.fdr < 0.05), aes(label = subset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)
+
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_IMPACD_abTiterT2_correlation.png", width = 10, height = 4.5, units = "in", dpi = 300)
+
+```
+
+### Scatter plot
+
+```{r make scatter plot for the promising hits}
+stats = dplyr::filter(allStats[["CD4T_abTiter_level1"]], p.value < 0.1 | corr.p.value < 0.1)
+
+uniqueHits = unique(stats$subset)
+
+for (subset_ in uniqueHits) {
+
+  data = data.frame(sampleName = colnames(pctParentSP),
+                    pctParent = as.numeric(pctParentSP[subset_,]),
+                    weights = as.numeric(weightsSP[subset_,])
+  )
+  
+  # # data = dplyr::filter(data, weights != 0)
+  data = dplyr::filter(data, weights > 0)
+
+  data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+  data = dplyr::filter(data, timePoint == "T1")
+
+  data = dplyr::filter(data, !is.na(abTiterT2))
+
+  # emm <- emmeans(modelsAbCD4T2[[subset_]], ~ pctParent*studyGroup*compartment,
+  #                   at = list(pctParent = seq(min(data$pctParent), max(data$pctParent), length.out = 50), 
+  #                             studyGroup = unique(data$studyGroup),
+  #                             compartment = unique(data$compartment)) )
+  #   
+  # predictions <- as.data.frame(emm)
+    
+  
+  ggplot(data = data, aes(x = as.factor(abTiterT2Response), y = pctParent)) +
+    # geom_ribbon(data = predictions, aes(x = abTiter, y = emmean, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    # geom_line(data = predictions, aes(x = abTiter, y = emmean, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) +
+    geom_jitter(aes(fill = studyGroup,), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+    theme_bw() +
+    facet_grid(~compartment) +
+    labs(x = "ab Titer response", y = "pctParent", title = paste("abTiterResponse ~ pctParent in CD4 Tcells in", subset_)) +
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) +
+    theme(legend.position = "none")
+  
+  fname = paste0("plots/Tcells/abTiterCorrelation/T2_response_level1_hits/", subset_, ".png")
+    
+  ggsave(file = fname, width = 10, height = 4.5, units = "in", dpi = 300)
+}
+  
+  
+```
+
+
+```{r make scatter plot for the promising hits}
+stats = dplyr::filter(allStats[["CD4T_abTiter"]], fdr < 0.05)
+
+uniqueHits = unique(stats$subset)
+
+for (subset_ in uniqueHits) {
+
+  data = data.frame(sampleName = colnames(pctParentSP),
+                    pctParent = as.numeric(pctParentSP[subset_,]),
+                    weights = as.numeric(weightsSP[subset_,])
+  )
+  
+  # # data = dplyr::filter(data, weights != 0)
+  data = dplyr::filter(data, weights > 0)
+
+  data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+  data = merge(data, antibodyTiterData, by = "testId")
+  data = dplyr::filter(data, timePoint == "T3", weights > 0)
+
+  data = dplyr::filter(data, !is.na(abTiter))
+
+  emm <- emmeans(modelsAbCD4[[subset_]], ~ abTiter*studyGroup*compartment,
+                    at = list(abTiter = seq(0, max(data$abTiter), length.out = 50), 
+                              studyGroup = unique(data$studyGroup),
+                              compartment = unique(data$compartment)) )
+    
+  predictions <- as.data.frame(emm)
+    
+  
+  ggScatter = ggplot(data = data, aes(x = abTiter, y = pctParent, color = studyGroup)) +
+    geom_ribbon(data = predictions, aes(x = abTiter, y = emmean, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = abTiter, y = emmean, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point() +
+    theme_bw() +
+    facet_grid(~compartment) +
+    labs(x = "ab Titer", y = "pctParent", title = paste("pctParent ~ abTiter in CD4 Tcells in", subset_)) +
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) +
+    theme(legend.position = "none")
+  
+  fname = paste0("plots/Tcells/abTiterCorrelation/IMPACD_hits/", str_replace_all(subset_, "/", ""), ".png")
+    
+  ggsave(file = fname, plot = ggScatter, width = 10, height = 4.5, units = "in", dpi = 300)
+}
+  
+  
+```
+
 
 # Network approaches
 
