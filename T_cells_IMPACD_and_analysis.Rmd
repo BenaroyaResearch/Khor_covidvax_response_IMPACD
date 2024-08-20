@@ -6792,7 +6792,7 @@ for (subset_ in row.names(pctParentSP)) {
   
   data$abTiterT2Response = as.factor(data$abTiterT2Response)
 
-  fit = glm(abTiterT2Response ~ studyGroup*pctParent, data = data, weights = data$weight, family = "quasibinomial")
+  fit = glm(pctParent ~ studyGroup*abTiterT2Response, data = data, weights = data$weight)
   modelsAbCD4T2[[subset_]] = fit
   
     #also do correlations
@@ -6829,24 +6829,29 @@ for (subset_ in names(modelsAbCD4T2) ) {
     model_ = modelsAbCD4T2[[subset_]]
     
     tryCatch({
-      trend_ = emtrends(model_, 
-                       ~ studyGroup, var = "pctParent",
-                       )
+        emm = emmeans(model_, ~ studyGroup * abTiterT2Response, cov.reduce = mean)
+        coefs = as.data.frame(emmeans(model_, ~ abTiterT2Response | studyGroup, cov.reduce = mean))
+
+        
+        contrasts_ = contrast(emm, method = "pairwise", by = c("studyGroup"))
+        contrasts_ = as.data.frame(contrasts_)
+
+        contrasts_$subset = subset_
       
-      trend_ = test(trend_)
+        contrasts_$foldChange = NA
+         
+        for (j in 1:nrow(contrasts_)) {
+          studyGroup_ = contrasts_$studyGroup[j]
+          contrasts_$foldChange[j] = dplyr::filter(coefs, studyGroup == studyGroup_, abTiterT2Response == "Good responder")$emmean / dplyr::filter(coefs, studyGroup == studyGroup_, abTiterT2Response == "Bad responder")$emmean
+         }
       
     }, error = function(e) {
-      trend_ = data.frame(studyGroup = NA, pctParent.trend = NA, SE = NA, df = NA, z.ratio = NA, p.value = NA)
+      contrasts_ = data.frame(studyGroup = NA, subset = subset_, estimate = NA, SE = NA, df = NA, t.ratio = NA, p.value = NA)
     })
 
-    trend_$subset = subset_
+  
     
-    # if pctParent is a column, remove it
-    if ("pctParent" %in% colnames(trend_)) {
-      trend_$pctParent = NULL
-    }
-    
-    stats = rbind(stats, trend_)
+    stats = rbind(stats, contrasts_)
 }
 # close the progress bar
 close(pb)
