@@ -6665,6 +6665,42 @@ ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_subsets_abTiterT2_corr
 
 ```
 
+
+```{r make scatter plot for the promising hits}
+stats = dplyr::filter(allStats[["Th_abTiterT2"]], fdr < 0.05 | corr.fdr < 0.05)
+
+for (iHit in 1:nrow(stats)) {
+  
+  subset_ = stats$subset[iHit]
+  TFHandRoot_ = stats$TFHandRoot[iHit]
+  
+  data = dplyr::filter(countsTFH, pathInCompartment == subset_, condition %in% c("SP", "DM"), timePoint == "T1", compartment == "global", TFHandRoot == TFHandRoot_)
+
+  data = dplyr::filter(data, !is.na(abTiterT2))
+
+
+  ggScatter = ggplot(data = data, aes(x = as.factor(abTiterT2Response), y = pctToModel)) +
+    # geom_ribbon(data = predictions, aes(x = abTiter, y = emmean, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    # geom_line(data = predictions, aes(x = abTiter, y = emmean, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_boxplot(aes(fill = studyGroup), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) +
+    geom_jitter(aes(fill = studyGroup,), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+    theme_bw() +
+    facet_grid(~compartment) +
+    labs(x = "ab Titer response", y = "pctParent", title = paste("abTiterT2Response ~ pctTFH in global, T1", subset_)) +
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort) +
+    theme(legend.position = "none")
+  
+  fname = paste0("plots/Tcells/abTiterCorrelation/Th_abTiter2_hits/", str_replace_all(subset_, "/", ""), ".png")
+    
+  ggsave(file = fname, plot = ggScatter, width = 5, height = 4.5, units = "in", dpi = 300)
+}
+  
+  
+```
+
+
+
 ## CD45RO+
 
 ```{r run the analysis}
