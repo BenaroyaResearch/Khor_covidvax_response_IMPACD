@@ -6729,7 +6729,7 @@ for (TFHandRoot_ in uniqueTFHandRoots) {
   
   fname = paste0("plots/Tcells/abTiterCorrelation/Th_abTiter2_hits/", str_replace_all(TFHandRoot_, "/", ""), ".png")
     
-  ggsave(file = fname, plot = ggScatter, width = 4, height = 0.5+3*nHits, units = "in", dpi = 300)
+  ggsave(file = fname, plot = ggScatter, width = 4, height = 0.1+2*nHits, units = "in", dpi = 300)
 }
   
   
@@ -7313,7 +7313,7 @@ fullPctParent = fullPctParent[combinedSubsets$newPath, ]
 
 ```
 
-
+## Heatmap of full data
 ```{r turn into correlation matrix}
 
 # Step 2: Transpose the dataframe to make subsets the columns
@@ -7335,6 +7335,9 @@ annotationColors = list(
   compartment = colors$compartment,
   leafNode =  colorRampPalette(brewer.pal(12, "Set3"))(length(unique(combinedSubsets$leafNode)) )
 )
+
+names(annotationColors$cellSubset) = unique(combinedSubsets$cellCompartment)
+names(annotationColors$leafNode) = unique(combinedSubsets$leafNode)
 
 ha <- HeatmapAnnotation(df = list(cellSubset = combinedSubsets$cellCompartment,
                                   compartment = combinedSubsets$compartment,
@@ -7376,6 +7379,43 @@ dev.off()
 
   
 ```
+
+##  heatmaps of downset data
+```{r turn into correlation matrix}
+
+for (studyGroup_ in unique(design$studyGroup)) {
+  for (timePoint_ in unique(design$timePoint)) {
+    
+    ALIds_ = dplyr::filter(design, studyGroup == studyGroup_ & timePoint == timePoint_) %>% pull(ALId) %>% unique()
+    
+    data_ = fullPctParent[, ALIds_]
+    
+    cor_matrix <- cor(t(data_), use = "pairwise.complete.obs", method = "pearson")
+    
+    hm_ = Heatmap(cor_matrix, 
+             show_column_names = FALSE, 
+             show_row_names = FALSE, 
+             cluster_columns = FALSE, 
+             name = paste0("correlation matrix for ", studyGroup_, " at ", timePoint_),
+             top_annotation = ha,
+             left_annotation = ra,
+             col = col_fun, 
+             cluster_rows = FALSE, 
+             column_title = paste0(studyGroup_, " at ", timePoint_), # title
+             show_row_dend = FALSE,
+             na_col = "grey")
+    
+    # combine the TC heatmaps
+    png(paste0("plots/integratedAnalysis/correlation_", studyGroup_, " at ", timePoint_, ".png"), width = 13, height = 10, units = "in", res = 500)
+    print(hm_)
+    dev.off()
+  }
+}
+
+  
+```
+
+
 
 
 ```{r wgnca}
