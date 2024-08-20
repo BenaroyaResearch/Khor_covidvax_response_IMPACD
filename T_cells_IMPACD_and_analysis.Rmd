@@ -7412,7 +7412,6 @@ for (studyGroup_ in unique(design$studyGroup)) {
   }
 }
 
-  
 ```
 
 
