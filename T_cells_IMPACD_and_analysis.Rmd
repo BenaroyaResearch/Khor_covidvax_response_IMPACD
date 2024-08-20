@@ -6622,7 +6622,7 @@ stats = dplyr::filter(stats, !is.na(pctToModel.trend), !is.na(fdr))
 
 # xlimit = max(abs(stats$abTiter.trend))
 
-stats$color = ifelse(stats$fdr < 0.05, "significant", "not significant")
+stats$color = as.character(stats$studyGroup)
 stats$color[stats$fdr > 0.05] = "not significant"
 
 ggplot(data = stats, aes(x = pctToModel.trend, y = -log10(fdr), fill = color)) +
@@ -6631,7 +6631,7 @@ ggplot(data = stats, aes(x = pctToModel.trend, y = -log10(fdr), fill = color)) +
   geom_point(color = "black", alpha = 0.8, shape = 21) +
   facet_grid(TFH~condition, scale = "fixed") +
   theme_bw() +
-  scale_fill_manual(values = colors$significance) +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
   labs(x = "pctTFH slope", y = "-log10(fdr)", title = "abTiterT2 ~ pctTFH with Th subsets from global T1", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
@@ -6653,7 +6653,7 @@ ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color)) +
   geom_point(color = "black", alpha = 0.8, shape = 21) +
   facet_grid(TFH~condition, scale = "free") +
   theme_bw() +
-  scale_fill_manual(values = colors$significance) +
+  scale_fill_manual(values = colors$significantAndStudyGroup) +
   labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiter at T2) of Th subsets at T1 ", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
@@ -6708,24 +6708,24 @@ for (subset_ in row.names(pctParentSP)) {
   data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
   data = merge(data, antibodyTiterData, by = "testId")
   
-  data = dplyr::filter(data, timePoint == "T1")
+  data = dplyr::filter(data, timePoint == "T1", compartment == "global")
   data = dplyr::filter(data, !is.na(abTiterT2Response))
   
   data$abTiterT2Response = as.factor(data$abTiterT2Response)
 
-  fit = glm(abTiterT2Response ~ compartment*studyGroup*pctParent, data = data, weights = data$weight, family = "quasibinomial")
+  fit = glm(abTiterT2Response ~ studyGroup*pctParent, data = data, weights = data$weight, family = "quasibinomial")
   modelsAbCD4T2[[subset_]] = fit
   
     #also do correlations
   suppressMessages(
   tryCatch({
     cor_results_ = data %>%
-          group_by(compartment, studyGroup, condition) %>%
+          group_by(studyGroup, condition) %>%
           summarise(correlation = cor(pctParent, abTiterT2, use = "complete.obs"), 
                     corr.p.value = cor.test(pctParent, abTiterT2)$p.value)
   }, error = function(e) {
     cor_results_ = data %>%
-          group_by(compartment, studyGroup, condition) %>%
+          group_by(studyGroup, condition) %>%
           summarise(correlation = NA, corr.p.value = NA)
   })
   )
@@ -6749,13 +6749,17 @@ for (subset_ in names(modelsAbCD4T2) ) {
     
     model_ = modelsAbCD4T2[[subset_]]
     
-    
-    trend_ = emtrends(model_, 
-                     ~ compartment*studyGroup, var = "pctParent",
-                     )
-    
-    trend_ = test(trend_)
-    
+    tryCatch({
+      trend_ = emtrends(model_, 
+                       ~ studyGroup, var = "pctParent",
+                       )
+      
+      trend_ = test(trend_)
+      
+    }, error = function(e) {
+      trend_ = data.frame(studyGroup = NA, pctParent.trend = NA, SE = NA, df = NA, z.ratio = NA, p.value = NA)
+    })
+
     trend_$subset = subset_
     
     # if pctParent is a column, remove it
@@ -6773,7 +6777,7 @@ emm_options("msg.interaction" = TRUE)
 
 ```{r combine with modifier}
 # merge with correlations
-stats = left_join(stats, cor_results, by = c("subset" = "subset", "studyGroup" = "studyGroup", "compartment" = "compartment"))
+stats = left_join(stats, cor_results, by = c("subset" = "subset", "studyGroup" = "studyGroup"))
 
 stats = merge(stats, subsets, by = "subset")
 
@@ -6781,6 +6785,8 @@ stats = merge(stats, subsets, by = "subset")
 
 ```{r expand the stats}
 stats$timePoint = "T1"
+stats$compartment = "global"
+stats$condition = "SP"
 stats$comparison = paste(stats$timePoint, stats$compartment, stats$condition, stats$studyGroup, sep = "_")
 comparisons = unique(stats$comparison)
 
@@ -6844,7 +6850,6 @@ stats = merge(stats, summaryStats, by = c("comparison", "subset"))
 ```
 
 ```{r run multiple test correction and split out level 1 results}
-
 
 
 
