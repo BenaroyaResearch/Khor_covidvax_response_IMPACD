@@ -7043,7 +7043,7 @@ ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color)) +
   # facet_grid(TFH~level1Root) +
   theme_bw() +
   scale_fill_manual(values = colors$significantAndStudyGroup) +
-  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "cor(pctParent, abTiterT2 ) in CD4 T for global T1 subsets", fill = "Group and significance") +
+  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "cor(pctParent, abTiterT2 ) in CD4 T for global T1 SP subsets", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
   xlim(-xlimit, xlimit) +
@@ -7056,17 +7056,17 @@ ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_level1_abTiter2_corr
 
 ```{r volcano plot}
 stats = allStats[["CD4T_abTiterT2"]]
+stats = dplyr::filter(stats, !is.na(foldChange), !is.na(fdr), medianCounts > 20, foldChange > 0)
 
-# xlimit = max(abs(stats$abTiter.trend))
+xlimit = max(abs(log2(stats$foldChange)))
 
-stats = dplyr::filter(stats, !is.na(fdr))
 
 stats$color = as.character(stats$studyGroup)
 stats$color[stats$fdr > 0.05] = "not significant"
 
 colors$significantAndStudyGroup = c("not significant" = "lightgrey", colors$studyGroupShort)
 
-ggplot(data = stats, aes(x = pctParent.trend, y = -log10(fdr), fill = color)) +
+ggplot(data = stats, aes(x = log2(foldChange), y = -log10(fdr), fill = color)) +
   geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
   geom_vline(xintercept = 0, linetype = 1, color = "grey") +
   geom_point(color = "black", alpha = 0.8, shape = 21) +
@@ -7078,9 +7078,9 @@ ggplot(data = stats, aes(x = pctParent.trend, y = -log10(fdr), fill = color)) +
   # theme(legend.position = "none") +
   # scale_size_continuous(range = c(, 3)) +
   # geom_text_repel(data = dplyr::filter(stats, fdr < 0.05), aes(label = subset), color = "black", size = 2, box.padding = 0.5, point.padding = 0.2, segment.color = "black", segment.size = 0.3, segment.alpha = 1, min.segment.length = 0, max.overlaps = Inf)+ 
-  xlim(-100, 100)
+  xlim(-5, 5)
 
-ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_IMPACD_abTiterT2_trend.png", width = 10, height = 4.5, units = "in", dpi = 300)
+ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_CD4T_IMPACD_abTiterT2_trend.png", width = 5, height = 4.5, units = "in", dpi = 300)
 
 xlimit = max(abs(stats$correlation))
 
@@ -7142,12 +7142,12 @@ for (subset_ in uniqueHits) {
     geom_jitter(aes(fill = studyGroup,), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
     theme_bw() +
     facet_grid(~compartment) +
-    labs(x = "ab Titer response", y = "pctParent", title = paste("significant abTiterT2 ~ pctParent global", subset_), "T1") +
+    labs(x = "ab Titer response", y = "pctParent", title = paste("significant pctParent at T1 ~ abTiter respoinse at T2 global, DM", subset_)) +
     scale_fill_manual(values = colors$studyGroupShort) +
     scale_color_manual(values = colors$studyGroupShort) +
     theme(legend.position = "none")
   
-  fname = paste0("plots/Tcells/abTiterCorrelation/T2_response_level1_hits/", subset_, ".png")
+  fname = paste0("plots/Tcells/abTiterCorrelation/CD45RO+_hits/", subset_, ".png")
     
   ggsave(file = fname, width = 5, height = 4.5, units = "in", dpi = 300)
 }
@@ -7157,7 +7157,7 @@ for (subset_ in uniqueHits) {
 
 
 ```{r make scatter plot for the promising hits}
-stats = dplyr::filter(allStats[["CD4T_abTiterT2"]], fdr < 0.05 | corr.fdr < 0.05)
+stats = dplyr::filter(allStats[["CD4T_abTiterT2"]], fdr < 0.05 | corr.fdr < 0.05, medianCounts > 20)
 
 uniqueHits = unique(stats$subset)
 
@@ -7191,12 +7191,12 @@ for (subset_ in uniqueHits) {
     geom_jitter(aes(fill = studyGroup,), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
     theme_bw() +
     facet_grid(~compartment) +
-    labs(x = "ab Titer response", y = "pctParent", title = paste("abTiterT2Response ~ pctParent in CD4 Tcells in global, T1", subset_)) +
+    labs(x = "ab Titer response", y = "pctParent", title = paste("pctParent at T1 ~ abTiterResponse at T2 in CD4 Tcells in global, DM", subset_)) +
     scale_fill_manual(values = colors$studyGroupShort) +
     scale_color_manual(values = colors$studyGroupShort) +
     theme(legend.position = "none")
   
-  fname = paste0("plots/Tcells/abTiterCorrelation/IMPACD_abTiter2_hits/", str_replace_all(subset_, "/", ""), ".png")
+  fname = paste0("plots/Tcells/abTiterCorrelation/CD45RO+_hits/", str_replace_all(subset_, "/", ""), ".png")
     
   ggsave(file = fname, plot = ggScatter, width = 5, height = 4.5, units = "in", dpi = 300)
 }
