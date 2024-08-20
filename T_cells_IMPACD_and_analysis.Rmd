@@ -7142,7 +7142,7 @@ for (subset_ in uniqueHits) {
     geom_jitter(aes(fill = studyGroup,), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
     theme_bw() +
     facet_grid(~compartment) +
-    labs(x = "ab Titer response", y = "pctParent", title = paste("significant pctParent at T1 ~ abTiter respoinse at T2 global, DM", subset_)) +
+    labs(x = "ab Titer response", y = "pctParent", title = paste0("pctParent at T1 ~ abTiter response at T2 global, DM\n", subset_)) +
     scale_fill_manual(values = colors$studyGroupShort) +
     scale_color_manual(values = colors$studyGroupShort) +
     theme(legend.position = "none")
@@ -7191,7 +7191,7 @@ for (subset_ in uniqueHits) {
     geom_jitter(aes(fill = studyGroup,), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
     theme_bw() +
     facet_grid(~compartment) +
-    labs(x = "ab Titer response", y = "pctParent", title = paste("pctParent at T1 ~ abTiterResponse at T2 in CD4 Tcells in global, DM", subset_)) +
+    labs(x = "ab Titer response", y = "pctParent", title = paste0("pctParent at T1 ~ abTiterResponse at T2 in CD4 Tcells in global, DM\n", subset_)) +
     scale_fill_manual(values = colors$studyGroupShort) +
     scale_color_manual(values = colors$studyGroupShort) +
     theme(legend.position = "none")
