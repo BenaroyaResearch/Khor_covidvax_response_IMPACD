@@ -7089,7 +7089,7 @@ for (subset_ in uniqueHits) {
   data = dplyr::filter(data, weights > 0)
 
   data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
-  data = dplyr::filter(data, timePoint == "T1", weights > 0)
+  data = dplyr::filter(data, timePoint == "T1", weights > 0, compartment == "global")
 
   data = dplyr::filter(data, !is.na(abTiterT2))
 
@@ -7115,7 +7115,7 @@ for (subset_ in uniqueHits) {
   
   fname = paste0("plots/Tcells/abTiterCorrelation/IMPACD_abTiter2_hits/", str_replace_all(subset_, "/", ""), ".png")
     
-  ggsave(file = fname, plot = ggScatter, width = 10, height = 4.5, units = "in", dpi = 300)
+  ggsave(file = fname, plot = ggScatter, width = 5, height = 4.5, units = "in", dpi = 300)
 }
   
   
