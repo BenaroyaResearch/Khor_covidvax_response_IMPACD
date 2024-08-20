@@ -6328,7 +6328,7 @@ for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
   setTxtProgressBar(pb, i)
 
   # Model SP
-  data = dplyr::filter(countsTFH, pathInCompartment == subset_, condition %in% c("SP", "DM"), timePoint == "T1")
+  data = dplyr::filter(countsTFH, pathInCompartment == subset_, condition %in% c("SP", "DM"), timePoint == "T1", compartment == "global")
   
   # # data = dplyr::filter(data, weights != 0)
   data$weight[data$weight == 0] = 1e-10
@@ -6339,19 +6339,19 @@ for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
     data_ = dplyr::filter(data_, !is.na(abTiterT2Response))
     data_$abTiterT2Response = as.factor(data_$abTiterT2Response)
     
-    fit = glm(abTiterT2Response ~ compartment*studyGroup*condition*pctToModel, data = data_, weights = data_$weight, family = "binomial")
+    fit = glm(abTiterT2Response ~ studyGroup*condition*pctToModel, data = data_, weights = data_$weight, family = "binomial")
     modelsAbT2[[TFHandRoot_]][[subset_]] = fit
     
     #also do correlations
     suppressMessages(
     tryCatch({
       cor_results_ = data_ %>%
-            group_by(compartment, studyGroup, condition) %>%
+            group_by(studyGroup, condition) %>%
             summarise(correlation = cor(pctToModel, abTiter, use = "complete.obs"), 
                       corr.p.value = cor.test(pctToModel, abTiter)$p.value)
     }, error = function(e) {
       cor_results_ = data_ %>%
-            group_by(compartment, studyGroup, condition) %>%
+            group_by(studyGroup, condition) %>%
             summarise(correlation = NA, p_value = NA)
     })
     )
@@ -6389,7 +6389,7 @@ for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
       
       tryCatch({
         trend_ = emtrends(model_, 
-                       ~ compartment*studyGroup*condition, var = "pctToModel",
+                       ~ studyGroup*condition, var = "pctToModel",
                        )
         
               trend_ = test(trend_)
@@ -6403,8 +6403,7 @@ for (subset_ in uniqueSubsetsTFH$pathInCompartment) {
         }
       
       }, error = function(e) {
-        trend_ = data.frame(subset = subset_, TFHandRoot = TFHandRoot_, studyGroup = NA, condition = NA, compartment = NA, 
-                            pctToModel = NA, SE = NA, df = NA, contrast = NA, p.value = NA, lower.CL = NA, upper.CL = NA)
+        trend_ = data.frame(subset = subset_, TFHandRoot = TFHandRoot_, studyGroup = NA, condition = NA, pctToModel = NA, SE = NA, df = NA, contrast = NA, p.value = NA, lower.CL = NA, upper.CL = NA)
       })
     
       stats = rbind(stats, trend_)
@@ -6419,7 +6418,7 @@ emm_options("msg.interaction" = TRUE)
 
 ```{r combine with modifier}
 # merge with correlations
-stats = left_join(stats, cor_results, by = c("subset" = "subset", "TFHandRoot" = "TFHandRoot", "studyGroup" = "studyGroup", "condition" = "condition", "compartment" = "compartment"))
+stats = left_join(stats, cor_results, by = c("subset" = "subset", "TFHandRoot" = "TFHandRoot", "studyGroup" = "studyGroup", "condition" = "condition"))
 
 stats = left_join(stats, uniqueSubsetsTFH, by = c("subset" = "pathInCompartment", "TFHandRoot" = "TFHandRoot"))
 
@@ -6427,10 +6426,11 @@ stats = left_join(stats, uniqueSubsetsTFH, by = c("subset" = "pathInCompartment"
 
 
 ```{r expand the stats}
-stats$comparison = paste(stats$TFHandRoot, stats$condition, stats$studyGroup, "T1", stats$compartment, sep = "_")
+stats$comparison = paste(stats$TFHandRoot, stats$studyGroup, "T1", stats$condition, sep = "_")
 comparisons = unique(stats$comparison)
 
 stats$timePoint = "T1"
+stats$compartment = "global"
 
 print(unique(comparisons))
 
@@ -6578,14 +6578,14 @@ stats$level1Root[stats$level1Root %in% c("non-TFH", "TFH")] = "CXCR5"
 
 stats$label = paste0(stats$level1Root, "/", stats$leafNode)
 
-ggplot(data = stats, aes(x = pctToModel.trend, y = -log10(fdr), fill = color, shape = compartment, size = log10(meanCounts))) +
-  geom_point(color = "black", alpha = 0.8) +
+ggplot(data = stats, aes(x = pctToModel.trend, y = -log10(fdr), fill = color)) +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
   geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
   geom_vline(xintercept = 0, linetype = 1, color = "grey") +
   facet_grid(TFH~level1Root, scale = "free") +
   theme_bw() +
   scale_fill_manual(values = colors$significantAndStudyGroup) +
-  labs(x = "pctParent slope", y = "-log10(fdr)", title = "Correlation of abTiterT2 ~ pctParent from linear model", fill = "Group and significance") +
+  labs(x = "pctParent slope", y = "-log10(fdr)", title = "abTiterT2 ~ pctParent in global compartment, subsets from T1", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
   xlim(-10, 10) +
@@ -6598,14 +6598,14 @@ ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_level1_abTiterT2_trend
 stats$color = as.character(stats$studyGroup)
 stats$color[stats$corr.fdr > 0.05] = "not significant"
 
-ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color, shape = compartment)) +
-  geom_point(color = "black", alpha = 0.8) +
+ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color)) +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
   geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
   geom_vline(xintercept = 0, linetype = 1, color = "grey") +
   facet_grid(TFH~level1Root) +
   theme_bw() +
   scale_fill_manual(values = colors$significantAndStudyGroup) +
-  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiter)", fill = "Group and significance") +
+  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiter), global subsets from T1", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
   xlim(-1, 1) +
@@ -6623,15 +6623,16 @@ stats = dplyr::filter(stats, !is.na(pctToModel.trend), !is.na(fdr))
 # xlimit = max(abs(stats$abTiter.trend))
 
 stats$color = ifelse(stats$fdr < 0.05, "significant", "not significant")
+stats$color[stats$fdr > 0.05] = "not significant"
 
-ggplot(data = stats, aes(x = pctToModel.trend, y = -log10(fdr), fill = color, shape = compartment)) +
+ggplot(data = stats, aes(x = pctToModel.trend, y = -log10(fdr), fill = color)) +
   geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
   geom_vline(xintercept = 0, linetype = 1, color = "grey") +
-  geom_point(color = "black", alpha = 0.8) +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
   facet_grid(TFH~condition, scale = "fixed") +
   theme_bw() +
   scale_fill_manual(values = colors$significance) +
-  labs(x = "pctTFH slope", y = "-log10(fdr)", title = "Correlation of abTiterT2 ~ pctTFH from linear model", fill = "Group and significance") +
+  labs(x = "pctTFH slope", y = "-log10(fdr)", title = "abTiterT2 ~ pctTFH with Th subsets from global T1", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
   xlim(-10, 10) +
@@ -6643,16 +6644,17 @@ ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_subsets_abTiterT2_tren
 xlimit = max(abs(stats$correlation))
 
 stats$color = as.character(stats$studyGroup)
-stats$color = ifelse(stats$corr.fdr < 0.05, "significant", "not significant")
+# stats$color = ifelse(stats$corr.fdr < 0.05, "significant", "not significant")
+stats$color[stats$corr.fdr > 0.05] = "not significant"
 
-ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color, shape = compartment)) +
+ggplot(data = stats, aes(x = correlation, y = -log10(corr.fdr), fill = color)) +
   geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
   geom_vline(xintercept = 0, linetype = 1, color = "grey") +
-  geom_point(color = "black", alpha = 0.8) +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
   facet_grid(TFH~condition, scale = "free") +
   theme_bw() +
   scale_fill_manual(values = colors$significance) +
-  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiter)", fill = "Group and significance") +
+  labs(x = "Pearson correlation", y = "-log10(fdr)", title = "Pearson correlation cor(pctParent, abTiter at T2) of Th subsets at T1 ", fill = "Group and significance") +
   scale_shape_manual(values = c(23, 21)) +
   # theme(legend.position = "none") +
   xlim(-1, 1) +
