@@ -6576,7 +6576,7 @@ for (level1Root_ in unique(statsThLevel1$level1Root)) {
 #### Volcanos
 ```{r volcano plot}
 stats = allStats[["Th_abTiterT2_level1"]]
-stats = dplyr::filter(stats, !is.na(foldChange), !is.na(fdr), medianPctParent > 10, condition == "DM")
+stats = dplyr::filter(stats, !is.na(foldChange), !is.na(fdr), medianCounts > 10, condition == "DM")
 
 xlimit = max(abs(log2(stats$foldChange)))
 
@@ -6629,7 +6629,7 @@ ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_level1_abTiterT2_corre
 
 ```{r volcano plot}
 stats = allStats[["Th_abTiterT2"]]
-stats = dplyr::filter(stats, !is.na(foldChange), !is.na(fdr), medianPctParent > 10, condition == "DM")
+stats = dplyr::filter(stats, !is.na(foldChange), !is.na(fdr), medianCounts > 10, condition == "DM")
 
 xlimit = max(abs(log2(stats$foldChange)))
 stats$color = as.character(stats$studyGroup)
@@ -6677,7 +6677,7 @@ ggsave(file = "plots/Tcells/abTiterCorrelation/volcano_Th_subsets_abTiterT2_corr
 #### Scatter plots
 
 ```{r make scatter plot for the promising hits}
-stats = dplyr::filter(allStats[["Th_abTiterT2"]], fdr < 0.05 | corr.fdr < 0.05)
+stats = dplyr::filter(allStats[["Th_abTiterT2"]], fdr < 0.05 | corr.fdr < 0.05, medianCounts > 10)
 
 for (iHit in 1:nrow(stats)) {
   
@@ -6711,7 +6711,7 @@ for (iHit in 1:nrow(stats)) {
 
 
 ```{r make scatter plot for the promising hits}
-stats = dplyr::filter(allStats[["Th_abTiterT2_level1"]], fdr < 0.05 | corr.fdr < 0.05, medianPctParent > 10)
+stats = dplyr::filter(allStats[["Th_abTiterT2_level1"]], fdr < 0.05 | corr.fdr < 0.05, medianCounts > 10)
 
 uniqueTFHandRoots = unique(stats$TFHandRoot)
 
@@ -6849,7 +6849,6 @@ for (subset_ in names(modelsAbCD4T2) ) {
       contrasts_ = data.frame(studyGroup = NA, subset = subset_, estimate = NA, SE = NA, df = NA, t.ratio = NA, p.value = NA)
     })
 
-  
     
     stats = rbind(stats, contrasts_)
 }
@@ -7007,23 +7006,23 @@ saveWorkbook(wb, file = paste0("results/Tcells/","Tcells_abTiterT2_T1subsets_all
 #### Volcanos
 ```{r volcano plot}
 stats = allStats[["CD4T_abTiterT2_level1"]]
+stats = dplyr::filter(stats, !is.na(foldChange), !is.na(fdr), medianCounts > 10)
 
-xlimit = max(abs(stats$pctParent.trend))
+xlimit = max(abs(log2(stats$foldChange)))
 
-stats = dplyr::filter(stats, !is.na(fdr))
 stats$color = as.character(stats$studyGroup)
 stats$color[stats$fdr > 0.05] = "not significant"
 
 colors$significantAndStudyGroup = c("not significant" = "lightgrey", colors$studyGroupShort)
 
-ggplot(data = stats, aes(x = pctParent.trend, y = -log10(fdr), fill = color)) +
+ggplot(data = stats, aes(x = log2(foldChange), y = -log10(fdr), fill = color)) +
   geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
   geom_vline(xintercept = 0, linetype = 1, color = "grey") +
   geom_point(color = "black", alpha = 0.8, shape = 21) +
   # facet_grid(~compartment, scale = "free") +
   theme_bw() +
   scale_fill_manual(values = colors$significantAndStudyGroup) +
-  labs(x = "ab Titer slope", y = "-log10(fdr)", title = "abTiterT2 ~ pctParent in CD4 Tcells for global T1 subsets", fill = "Group and significance") +
+  labs(x = "log2 FC (Good Responder / Bad Responder)", y = "-log10(fdr)", title = "pctParent at T1 ~ abTiterResponse at T2 in global, SP level 1 CD45RO+", fill = "Group and significance") +
   scale_shape_manual(values = c(21, 23)) +
   # theme(legend.position = "none") +
   # scale_size_continuous(range = c(, 3)) +
