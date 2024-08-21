@@ -7469,3 +7469,173 @@ plotDendroAndColors(geneTree, moduleColors, "Module colors",
 
 
 ```
+
+
+
+# Plots for systems talk
+
+```{r volcano plot IMPACD}
+
+stats = allStats[["DS_vs_TC"]]
+stats$log2FoldChange = log2(stats$foldChange)
+
+
+stats$direction = ifelse(stats$fdr < 0.05 & stats$log2FoldChange > 0, "up",
+                         ifelse(stats$fdr < 0.05 & stats$log2FoldChange < 0, "down", "ns"))
+stats$direction = factor(stats$direction, levels = c("up", "down", "ns"))
+
+colors$direction = c("up" = "#E85433", "down" = "#3369E8", "ns" = "lightgrey")
+
+stats_ = dplyr::filter(stats, timePoint == "T1", compartment == "global", meanCountsControl > 20)
+
+xlim = max(abs(stats_$log2FoldChange))
+ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  # facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$direction) +
+  labs(
+    x = expression(log[2]~FC~"(DS / TC)"), 
+    y = expression(-log[10]~FDR), 
+    title = "DS vs TC at T1 in global compartment",
+    fill = "Direction"
+  ) +
+  xlim(c(-xlim, xlim))
+
+ggsave("plots/forTalk/IMPACD_volcano_T1_global.png", width = 5, height = 4, dpi = 500)
+
+subsets_ = c("CD161+/CXCR3+/ICOS+", "CD39+/CD127+/CRTH2+", "CD39+/TIGIT+/CD25+")
+
+data = c()
+for (subset_ in subsets_) {
+  data = rbind(data, 
+           data.frame(sampleName = colnames(pctParentSP),
+                    pctParent = as.numeric(pctParentSP[subset_,]),
+                    subset = subset_
+                    )
+  )
+}
+data = as.data.frame(data)
+data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+  
+data = dplyr::filter(data, timePoint == "T1", compartment == "global")
+
+ggplot(data) + 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = studyGroup, y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # add data points
+  geom_jitter(aes(fill = studyGroup, x = studyGroup, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  theme_bw() +
+  facet_grid(subset~., scales = "free") +
+  scale_fill_manual(values = colors$studyGroupShort)  +
+  # hide legend
+  theme(legend.position = "none") +
+  labs(x = "Study group", y = "Percent parent %", fill = "study group", color = "fit")
+
+ggsave("plots/forTalk/IMPACD_boxplot_T1_global.png", width = 3, height = 5, dpi = 500)
+
+
+```
+
+```{r volcano plot IMPACD}
+
+stats_ = dplyr::filter(stats, timePoint == "T2", meanCountsControl > 20)
+
+xlim = max(abs(stats_$log2FoldChange))
+ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$direction) +
+  labs(
+    x = expression(log[2]~FC~"(DS / TC)"), 
+    y = expression(-log[10]~FDR), 
+    title = "DS vs TC at T2 in antigen specific and global compartment",
+    fill = "Direction"
+  ) +
+  xlim(c(-xlim, xlim))
+
+ggsave("plots/forTalk/IMPACD_volcano_T2_global_and_ag_specific.png", width = 8, height = 4, dpi = 500)
+
+stats_ = dplyr::filter(stats, timePoint == "T3", meanCountsControl > 20)
+
+xlim = max(abs(stats_$log2FoldChange))
+ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$direction) +
+  labs(
+    x = expression(log[2]~FC~"(DS / TC)"), 
+    y = expression(-log[10]~FDR), 
+    title = "DS vs TC at T3 in antigen specific and global compartment",
+    fill = "Direction"
+  ) +
+  xlim(c(-xlim, xlim))
+
+ggsave("plots/forTalk/IMPACD_volcano_T3_global_and_ag_specific.png", width = 8, height = 4, dpi = 500)
+```
+
+
+```{r volcano plot IMPACD}
+
+stats = allStats[["female_vs_male"]]
+stats$log2FoldChange = log2(stats$foldChange)
+
+
+stats$direction = ifelse(stats$fdr < 0.05 & stats$log2FoldChange > 0, "up",
+                         ifelse(stats$fdr < 0.05 & stats$log2FoldChange < 0, "down", "ns"))
+stats$direction = factor(stats$direction, levels = c("up", "down", "ns"))
+
+stats_ = dplyr::filter(stats, medianCountsControl > 20, compartment == "global")
+
+xlim = max(abs(stats_$log2FoldChange))
+ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  facet_grid(~studyGroup, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$direction) +
+  labs(
+    x = expression(log[2]~FC~"(female / male)"), 
+    y = expression(-log[10]~FDR), 
+    title = "F vs M in DS across all time points",
+    fill = "Direction"
+  ) +
+  xlim(c(-xlim, xlim))
+
+ggsave("plots/forTalk/IMPACD_volcano_sex.png", width = 8, height = 4, dpi = 500)
+
+subset_ = "CD39+/CD154+"
+
+data = data.frame(sampleName = colnames(pctParentSP),
+                  pctParent = as.numeric(pctParentSP[subset_,]),
+                  subset = subset_
+                  )
+
+data = as.data.frame(data)
+data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+  
+data = dplyr::filter(data, timePoint == "T1", compartment == "global")
+
+ggplot(data) + 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = studyGroup, y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # add data points
+  geom_jitter(aes(fill = studyGroup, x = studyGroup, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  theme_bw() +
+  facet_grid(subset~., scales = "free") +
+  scale_fill_manual(values = colors$studyGroupShort)  +
+  # hide legend
+  theme(legend.position = "none") +
+  labs(x = "Study group", y = "Percent parent %", fill = "study group", color = "fit")
+
+ggsave("plots/forTalk/IMPACD_boxplot_T1_global.png", width = 3, height = 5, dpi = 500)
+```
