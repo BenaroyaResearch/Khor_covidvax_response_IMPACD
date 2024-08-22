@@ -5628,3 +5628,41 @@ figs[[3]] = ggplot() +
 }
 
 ```
+
+
+
+```{r aging volcano}
+stats = T1_age_tests_DS_vs_TC
+
+stats$direction = ifelse(stats$pValue < 0.05 & stats$meanAgeDifference > 0, "older",
+                         ifelse(stats$pValue < 0.05 & stats$meanAgeDifference < 0, "younger", "ns"))
+stats$direction = factor(stats$direction, levels = c("older", "younger", "ns"))
+
+colors$direction = c("up" = "#E85433", "down" = "#3369E8", "ns" = "lightgrey")
+
+colors$directionAging = colors$direction
+names(colors$directionAging) = c("older", "younger", "ns")
+
+
+xlim = max(abs(stats$meanAgeDifference))
+ggplot(data = stats, aes(x = meanAgeDifference, y = -log10(pValue), fill = direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  # facet_grid(~studyGroup, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$directionAging) +
+  labs(
+    x = expression(age[immune] - age[biological]), 
+    y = expression(-log[10]~FDR), 
+    title = "Subsets that show altered aging in DS",
+    fill = "Immune age"
+  ) +
+  xlim(c(-xlim, xlim))
+
+ggsave("../plots/forTalk/IMPACD_volcano_aging_BCcells.png", width = 5, height = 4, dpi = 500)
+
+
+```
+
+
