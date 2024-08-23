@@ -39,8 +39,8 @@ library(ggrepel)
 library(readxl) # open excels
 library(circlize) # color gradients
 
-library(flowWorkspace)
-library(CytoML)
+# library(flowWorkspace)
+# library(CytoML)
 # library(IMPACD)
 
 library(UpSetR)
@@ -7327,6 +7327,86 @@ fullPctParent = fullPctParent[combinedSubsets$newPath, ]
 
 ```
 
+
+```{r load Bcell data}
+load("data/Bcell_data_for_network.RData")
+
+designBcells = BcellData[[3]]
+pctParentsBcells = BcellData[[1]]
+
+global = pctParentsBcells[, !str_detect(colnames(pctParentsBcells), "antigen_specific")]
+antigen = pctParentsBcells[, str_detect(colnames(pctParentsBcells), "antigen_specific")]
+
+# extract ALId from the column names and rename columns
+colnames(global) = str_extract(colnames(global), "AL[0-9]+")
+colnames(antigen) = str_extract(colnames(antigen), "AL[0-9]+")
+
+# need to do this for the Bcells
+# globalSubsets = subsets
+# globalSubsets$compartment = "global"
+# globalSubsets$condition = "SP"
+# globalSubsets$TFHandRoot = "CD45RO+"
+# globalSubsets$newPath = paste(globalSubsets$compartment, globalSubsets$TFHandRoot, globalSubsets$subset, sep = "/")
+# 
+# # rename rows in global according to the new path
+# global = global[globalSubsets$subset, ] # ensures same ordering
+# rownames(global) = globalSubsets$newPath
+# 
+# antigenSubsets = subsets
+# antigenSubsets$compartment = "antigen_specific"
+# antigenSubsets$condition = "SP"
+# antigenSubsets$TFHandRoot = "CD45RO+"
+# antigenSubsets$newPath = paste(antigenSubsets$compartment, antigenSubsets$TFHandRoot, antigenSubsets$subset, sep = "/")
+# 
+# # rename rows in global according to the new path
+# antigen = antigen[antigenSubsets$subset, ] # ensures same ordering
+# rownames(antigen) = antigenSubsets$newPath
+
+globalSubsets = data.frame(pathInCompartment = rownames(global), compartment = "global", TFHandRoot = "Bcells",
+                           cellType = "B", newPath =  paste0("Bcells/global/", rownames(global)) )
+antigenSubsets = data.frame(pathInCompartment = rownames(antigen), compartment = "antigen_specific", TFHandRoot = "Bcells",
+                           cellType = "B", newPath =  paste0("Bcells/antigen_specific/", rownames(antigen)) )
+
+rownames(antigen) = paste0("Bcells/antigen_specific/", rownames(antigen))
+rownames(global) = paste0("Bcells/global/", rownames(global))
+
+
+
+fullPctParent = rbind(fullPctParent, global)
+fullPctParent = rbind(fullPctParent, antigen)
+
+Bsubsets = bind_rows(globalSubsets, antigenSubsets)
+
+Bsubsets$depth = str_count(Bsubsets$pathInCompartment, "/") + 1
+
+Bsubsets$leafNode = NA
+
+for (iSubset in 1:nrow(Bsubsets)) {
+  if (Bsubsets$depth[iSubset] == 1) {
+    Bsubsets$leafNode[iSubset] = Bsubsets$pathInCompartment[iSubset]
+  } else if (Bsubsets$depth[iSubset] == 2){
+    Bsubsets$leafNode[iSubset] = str_split(Bsubsets$pathInCompartment[iSubset], "/")[[1]][2]
+  } else if (Bsubsets$depth[iSubset] == 3){
+    Bsubsets$leafNode[iSubset] = str_split(Bsubsets$pathInCompartment[iSubset], "/")[[1]][3]
+  }
+}
+
+
+# rbind combinedSubsets with antigenSUbsets and globalSubsets, fill in the missing values with NAs
+combinedSubsets$cellType = "T"
+combinedSubsets = bind_rows(combinedSubsets, Bsubsets)
+
+nrow(combinedSubsets)
+nrow(fullPctParent)
+
+fullPctParent = fullPctParent[combinedSubsets$newPath, ]
+nrow(fullPctParent)
+
+combinedSubsets$cellCompartment[is.na(combinedSubsets$cellCompartment)] = "Bcells"
+
+
+```
+
 ## Heatmap of full data
 ```{r turn into correlation matrix}
 
@@ -7340,14 +7420,19 @@ data_transposed = t(fullPctParent)
 
 cor_matrix <- cor(data_transposed, use = "pairwise.complete.obs", method = "pearson")
 
+
+
 library(RColorBrewer)
 
 col_fun <- colorRamp2(c(-1, 0, 1), c("blue", "white", "red"))
+colors$cellType = c("B" = "#1F58F5", "T" = "#F54220")
+
 
 annotationColors = list(
   cellSubset = colorRampPalette(brewer.pal(12, "Set3"))(length(unique(combinedSubsets$cellCompartment)) ),
   compartment = colors$compartment,
-  leafNode =  colorRampPalette(brewer.pal(12, "Set3"))(length(unique(combinedSubsets$leafNode)) )
+  leafNode =  colorRampPalette(brewer.pal(12, "Set3"))(length(unique(combinedSubsets$leafNode)) ),
+  cellType = colors$cellType
 )
 
 names(annotationColors$cellSubset) = unique(combinedSubsets$cellCompartment)
@@ -7355,14 +7440,16 @@ names(annotationColors$leafNode) = unique(combinedSubsets$leafNode)
 
 ha <- HeatmapAnnotation(df = list(cellSubset = combinedSubsets$cellCompartment,
                                   compartment = combinedSubsets$compartment,
-                                  leafNode = combinedSubsets$leafNode)
+                                  leafNode = combinedSubsets$leafNode,
+                                  cellType = combinedSubsets$cellType)
                         ,
                         col = annotationColors
 )
 
 ra <- rowAnnotation(df = list(cellSubset = combinedSubsets$cellCompartment,
                                   compartment = combinedSubsets$compartment,
-                                  leafNode = combinedSubsets$leafNode)
+                                  leafNode = combinedSubsets$leafNode,
+                                  cellType = combinedSubsets$cellType)
                         ,
                         col = annotationColors
 )
@@ -7387,7 +7474,7 @@ print(hm)
 
 # save to png
 dir.create("plots/integratedAnalysis", showWarnings = FALSE, recursive = TRUE)
-png("plots/integratedAnalysis/correlation_matrix_Tcells.png", width = 1200, height = 1000)
+png("plots/integratedAnalysis/correlation_matrix_T_and_B_cells.png", width = 1200, height = 1000)
 print(hm)
 dev.off()
 
@@ -7420,7 +7507,7 @@ for (studyGroup_ in unique(design$studyGroup)) {
              na_col = "grey")
     
     # combine the TC heatmaps
-    png(paste0("plots/integratedAnalysis/correlation_", studyGroup_, " at ", timePoint_, ".png"), width = 13, height = 10, units = "in", res = 500)
+    png(paste0("plots/integratedAnalysis/correlation_T_and_B_cells", studyGroup_, " at ", timePoint_, ".png"), width = 13, height = 10, units = "in", res = 500)
     print(hm_)
     dev.off()
   }
@@ -7486,7 +7573,7 @@ stats$direction = factor(stats$direction, levels = c("up", "down", "ns"))
 
 colors$direction = c("up" = "#E85433", "down" = "#3369E8", "ns" = "lightgrey")
 
-stats_ = dplyr::filter(stats, timePoint == "T1", compartment == "global", meanCountsControl > 20)
+stats_ = dplyr::filter(stats, timePoint == "T1", compartment == "global", medianCountsStudy >= 10 | medianCountsControl >= 10)
 
 xlim = max(abs(stats_$log2FoldChange))
 ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = direction)) +
@@ -7541,7 +7628,7 @@ ggsave("plots/forTalk/IMPACD_boxplot_T1_global.png", width = 3, height = 5, dpi 
 
 ```{r volcano plot IMPACD}
 
-stats_ = dplyr::filter(stats, timePoint == "T2", meanCountsControl > 20)
+stats_ = dplyr::filter(stats, timePoint == "T2", medianCountsStudy >= 10 | medianCountsControl >= 10)
 
 xlim = max(abs(stats_$log2FoldChange))
 ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = direction)) +
@@ -7561,7 +7648,7 @@ ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = directio
 
 ggsave("plots/forTalk/IMPACD_volcano_T2_global_and_ag_specific.png", width = 8, height = 4, dpi = 500)
 
-stats_ = dplyr::filter(stats, timePoint == "T3", meanCountsControl > 20)
+stats_ = dplyr::filter(stats, timePoint == "T3", , medianCountsStudy >= 10 | medianCountsControl >= 10)
 
 xlim = max(abs(stats_$log2FoldChange))
 ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = direction)) +
@@ -7580,6 +7667,29 @@ ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = directio
   xlim(c(-xlim, xlim))
 
 ggsave("plots/forTalk/IMPACD_volcano_T3_global_and_ag_specific.png", width = 8, height = 4, dpi = 500)
+
+stats_ = dplyr::filter(stats, timePoint == "T3", , medianCountsStudy >= 10 | medianCountsControl >= 10, compartment == "antigen_specific")
+xlim = max(abs(stats_$log2FoldChange))
+ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  # facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$direction) +
+  labs(
+    x = expression(log[2]~FC~"(DS / TC)"), 
+    y = expression(-log[10]~FDR), 
+    title = "DS vs TC at T3 in antigen specific and global compartment",
+    fill = "Direction"
+  ) +
+  xlim(c(-1.5, 1.5))+
+  ylim(c(0,12))
+
+ggsave("plots/forTalk/IMPACD_volcano_T3_ag_specific.png", width = 5, height = 4, dpi = 500)
+
+
+
 ```
 
 
@@ -7613,29 +7723,102 @@ ggplot(data = stats_, aes(x = log2(foldChange), y = -log10(fdr), fill = directio
 
 ggsave("plots/forTalk/IMPACD_volcano_sex.png", width = 8, height = 4, dpi = 500)
 
-subset_ = "CD39+/CD154+"
 
-data = data.frame(sampleName = colnames(pctParentSP),
-                  pctParent = as.numeric(pctParentSP[subset_,]),
-                  subset = subset_
-                  )
-
-data = as.data.frame(data)
-data = merge(data, designSP, by.x = "sampleName", by.y = "sampleNameRoot")
+x = unique(dplyr::filter(stats_, studyGroup == "TC", fdr < 0.1)$subset)
+y = unique(dplyr::filter(stats_, studyGroup == "DS", fdr < 0.1)$subset)
   
-data = dplyr::filter(data, timePoint == "T1", compartment == "global")
+venn_ = venn.diagram(
+  x = list(
+    TC = x,
+    DS = y
+  ),
+  category.names = c("TC", "DS"),
+  filename = NULL,
+  output = TRUE,
+  main = paste("Overlap of significant hits at", timePoint_),
+  fill = colors$studyGroupShort,
+  alpha = 0.5,
+  cex = 1,
+  cat.cex = 0.8,
+  cat.pos = 0,
+  cat.dist = 0.05,
+  main.cex = 1,
+  margin = 0.05,
+  disable.logging = TRUE
+)
 
-ggplot(data) + 
-  # most bottom layer is boxplot
-  geom_boxplot(aes(fill = studyGroup, x = studyGroup, y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
-  # add data points
-  geom_jitter(aes(fill = studyGroup, x = studyGroup, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+
+# Draw the plot directly to the R plotting window
+grid.newpage()
+grid.draw(venn_)
+  
+png(filename = "plots/forTalk/IMPACD_sex_venn.png", width = 4, height = 4, units = "in", res = 600)
+grid.draw(venn_)
+dev.off()
+
+```
+
+```{r aging}
+
+
+stats = allStats[["age_trends"]]
+
+stats$direction = ifelse(stats$fdr < 0.05 & stats$ageAtDraw.trend > 0, "increase",
+                         ifelse(stats$fdr < 0.05 & stats$ageAtDraw.trend < 0, "decrease", "ns"))
+stats$direction = factor(stats$direction, levels = c("increase", "decrease", "ns"))
+
+colors$directionAge = colors$direction
+names(colors$directionAge) = c("increase", "decrease", "ns")
+
+stats_ = dplyr::filter(stats, medianCounts > 20, timePoint == "T1", compartment == "global", studyGroup == "TC")
+
+xlim = max(abs(stats_$ageAtDraw.trend))
+ggplot(data = stats_, aes(x = ageAtDraw.trend, y = -log10(fdr), fill = direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  facet_grid(~studyGroup, scale = "free") +
   theme_bw() +
-  facet_grid(subset~., scales = "free") +
-  scale_fill_manual(values = colors$studyGroupShort)  +
-  # hide legend
-  theme(legend.position = "none") +
-  labs(x = "Study group", y = "Percent parent %", fill = "study group", color = "fit")
+  scale_fill_manual(values = colors$directionAge) +
+  labs(
+    x = expression("trend with age"), 
+    y = expression(-log[10]~FDR), 
+    title = "Subsets changing with age in TC",
+    fill = "Change with increasing age"
+  ) +
+  xlim(c(-xlim, xlim))
 
-ggsave("plots/forTalk/IMPACD_boxplot_T1_global.png", width = 3, height = 5, dpi = 500)
+ggsave("plots/forTalk/IMPACD_volcano_age.png", width = 6, height = 4, dpi = 500)
+
+
+stats = allStats[["aging"]]
+
+stats$direction = ifelse(stats$pValue < 0.05 & stats$meanAgeDifference > 0, "older",
+                         ifelse(stats$pValue < 0.05 & stats$meanAgeDifference < 0, "younger", "ns"))
+stats$direction = factor(stats$direction, levels = c("older", "younger", "ns"))
+
+colors$directionAging = colors$direction
+names(colors$directionAging) = c("older", "younger", "ns")
+
+
+stats_ = dplyr::filter(stats, timePoint == "T1")
+xlim = max(abs(stats_$meanAgeDifference))
+ggplot(data = stats_, aes(x = meanAgeDifference, y = -log10(pValue), fill = direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  facet_grid(~studyGroup, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$directionAging) +
+  labs(
+    x = expression(age[immune] - age[biological]), 
+    y = expression(-log[10]~FDR), 
+    title = "Subsets that show altered aging in DS",
+    fill = "Immune age"
+  ) +
+  xlim(c(-xlim, xlim))
+
+ggsave("plots/forTalk/IMPACD_volcano_aging.png", width = 5, height = 4, dpi = 500)
+
+
 ```
