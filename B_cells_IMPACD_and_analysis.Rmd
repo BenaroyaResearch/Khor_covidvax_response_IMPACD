@@ -5691,7 +5691,7 @@ ggplot(data = stats_, aes(x = log2FC, y = -log10(fdr), fill = direction)) +
     title = "DS vs TC at T3 in antigen specific compartment",
     fill = "Direction"
   ) +
-  xlim(c(-xlim, xlim)) +
+  xlim(c(-1.5, 1.5)) +
   ylim(c(0, 12))
 
 ggsave("../plots/forTalk/IMPACD_volcano_T3_antigen_specific_BCcells.png", width = 5, height = 4, dpi = 500)
