@@ -5643,13 +5643,13 @@ colors$direction = c("up" = "#E85433", "down" = "#3369E8", "ns" = "lightgrey")
 colors$directionAging = colors$direction
 names(colors$directionAging) = c("older", "younger", "ns")
 
-
+stats$studyGroup = "DS"
 xlim = max(abs(stats$meanAgeDifference))
 ggplot(data = stats, aes(x = meanAgeDifference, y = -log10(pValue), fill = direction)) +
   geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
   geom_vline(xintercept = 0, linetype = 1, color = "grey") +
   geom_point(color = "black", alpha = 0.8, shape = 21) +
-  # facet_grid(~studyGroup, scale = "free") +
+  facet_grid(~studyGroup, scale = "free") +
   theme_bw() +
   scale_fill_manual(values = colors$directionAging) +
   labs(
@@ -5661,6 +5661,41 @@ ggplot(data = stats, aes(x = meanAgeDifference, y = -log10(pValue), fill = direc
   xlim(c(-xlim, xlim))
 
 ggsave("../plots/forTalk/IMPACD_volcano_aging_BCcells.png", width = 5, height = 4, dpi = 500)
+
+
+# read excel file, use sheet antigen_specific_T3_DS_vs_TC_de
+stats = read_excel("../results/Bcells/Bcells_full_stats.xlsx", sheet = "antigen_specific_T3_DS_vs_TC_de")
+
+stats$compartment = "antigen_specific"
+
+
+
+stats$direction = ifelse(stats$pValue < 0.05 & stats$log2FC > 0, "up",
+                         ifelse(stats$pValue < 0.05 & stats$log2FC < 0, "down", "ns"))
+stats$direction = factor(stats$direction, levels = c("up", "down", "ns"))
+
+colors$direction = c("up" = "#E85433", "down" = "#3369E8", "ns" = "lightgrey")
+
+stats_  = dplyr::filter(stats, medianCountsControl > 10)
+xlim = max(abs(stats_$log2FC))
+ggplot(data = stats_, aes(x = log2FC, y = -log10(fdr), fill = direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 1, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 1, color = "grey") +
+  geom_point(color = "black", alpha = 0.8, shape = 21) +
+  # facet_grid(~compartment, scale = "free") +
+  theme_bw() +
+  scale_fill_manual(values = colors$direction) +
+  labs(
+    x = expression(log[2]~FC~"(DS / TC)"), 
+    y = expression(-log[10]~FDR), 
+    title = "DS vs TC at T3 in antigen specific compartment",
+    fill = "Direction"
+  ) +
+  xlim(c(-xlim, xlim)) +
+  ylim(c(0, 12))
+
+ggsave("../plots/forTalk/IMPACD_volcano_T3_antigen_specific_BCcells.png", width = 5, height = 4, dpi = 500)
+
 
 
 ```
