@@ -7822,3 +7822,176 @@ ggsave("plots/forTalk/IMPACD_volcano_aging.png", width = 5, height = 4, dpi = 50
 
 
 ```
+
+# Antigen specific frequencies
+
+```{r build antigen specific frequency plots}
+
+antigenSpecific = dplyr::select(BcellData[[3]], ALId, timePoint, patientType, khorLabId, ageAtDraw, 
+                                sex, studyGroup, RBD_count, PreBcells, RBDperMil) %>% 
+  distinct() %>% 
+  dplyr::rename("antigen_specifcCellCount" = "RBD_count", "globalCellCount" = "PreBcells", "antigen_specificPerMil" = "RBDperMil") %>%
+  dplyr::mutate(cellSubset= "Bcells",
+                cellType = "B")
+
+# RO+ counts
+# there is probably a better way to do this, but this will do for now
+RO_counts = dplyr::filter(counts, Population %in% c("/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_AIM++"), condition == "SP")
+
+RO_counts = merge(dplyr::select(RO_counts, -condition), 
+                  dplyr::select(designSP, -compartment, -root, -ALId_compartment, -ALId_root, -sampleNameRoot) %>% distinct(), by.x = "name", by.y = "fcsName") %>%
+  dplyr::mutate(cellSubset = "RO+", 
+                cellType = "T", 
+                antigen_specificPerMil = Count / ParentCount * 1e6) %>%
+  dplyr::rename("globalCellCount" = "ParentCount", "antigen_specifcCellCount" = "Count") %>%
+  select(ALId, timePoint, patientType, khorLabId, ageAtDraw, sex, studyGroup, globalCellCount, antigen_specifcCellCount, antigen_specificPerMil, cellSubset, cellType)
+
+antigenSpecific = rbind(antigenSpecific, RO_counts)
+
+# Th subsets
+subsets_ = dplyr::filter(subsetsTFH, depth == 0)
+
+subsets_$cellSubset = ifelse(subsets_$thSubset == "CXCR5", 
+                             paste("RO+", subsets_$TFH, sep = "/"),
+                             paste("RO+", subsets_$TFH, subsets_$thSubset, sep = "/"))
+
+
+
+for (subset_ in unique(unique(subsets_$cellSubset))) {
+  ag_subset_ = dplyr::filter(subsets_, cellSubset == subset_, compartment == "antigen_specific")
+  global_subset_ = dplyr::filter(subsets_, cellSubset == subset_, compartment == "global")
+  
+  ag_ = dplyr::filter(countsTFH, Population == ag_subset_$path, condition == "SP") %>%
+    dplyr::select(ALId, timePoint, patientType, khorLabId, ageAtDraw, sex, studyGroup, Count) %>%
+    dplyr::rename("antigen_specifcCellCount" = "Count")
+  
+  global_ = dplyr::filter(countsTFH, Population == global_subset_$path, condition == "SP") %>%
+    dplyr::select(ALId, Count) %>%
+    dplyr::rename("globalCellCount" = "Count")
+
+  ag_ = merge(ag_, global_, by = "ALId")
+  ag_$cellSubset = subset_
+  ag_$cellType = "T"
+  ag_$antigen_specificPerMil = ag_$antigen_specifcCellCount / ag_$globalCellCount * 1e6
+  
+  
+  antigenSpecific = rbind(antigenSpecific, ag_)
+  
+}
+
+antigenSpecific$cellSubset = factor(antigenSpecific$cellSubset, levels = unique(antigenSpecific$cellSubset))
+
+```
+
+## Boxplot
+
+```{r making antigen specific boxplots}
+
+ggplot(antigenSpecific) + 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = timePoint, y = antigen_specifcCellCount), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # add data points
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specifcCellCount), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  theme_bw() +
+  facet_grid(cellSubset~., scales = "free") +
+  scale_fill_manual(values = colors$studyGroupShort)  +
+  # hide legend
+  theme(legend.position = "none") +
+  labs(x = "Time point", y = "#antigen-specific  cells\n(/1m cells of same subset)", fill = "study group", color = "fit")
+
+
+
+height_ = length(unique(antigenSpecific$cellSubset)) * 2
+ggsave("plots/antigenSpecificFrequencies.png", width = 4, height = height_, dpi = 500)
+
+```
+
+## DS vs TC stats
+
+```{r calculate stats for antigen specific frequencies}
+
+
+# make a list with empty lists, where each entry corresponds to one of unique(uniqueSubsetsTFH$TFHandRoot)
+modelsAgFrequencies = vector("list", length(unique(antigenSpecific$cellSubset)) )
+names(modelsAgFrequencies) = unique(antigenSpecific$cellSubset)
+
+pb <- txtProgressBar(min = 0, max = length(unique(antigenSpecific$cellSubset)), style = 3)
+i = 0
+
+for (subset_ in unique(antigenSpecific$cellSubset))  {
+  
+  # update the progress bar
+  i = i + 1
+  setTxtProgressBar(pb, i)
+
+  # Model SP
+  data_ = dplyr::filter(antigenSpecific, cellSubset == subset_)
+  
+  # # data = dplyr::filter(data, weights != 0)
+  data_$weight = log10(data_$globalCellCount)
+    
+  fit = glm(antigen_specificPerMil ~ studyGroup*timePoint, data = data_, weights = data_$weight)
+  modelsAgFrequencies[[subset_]] = fit
+}
+
+
+# close the progress bar
+close(pb)
+
+
+
+```
+
+
+```{r generate contrasts between studyGroups for the models}
+stats = c()
+
+pb <- txtProgressBar(min = 0, max = length(unique(antigenSpecific$cellSubset)), style = 3)
+i = 0
+
+
+emm_options("msg.interaction" = FALSE)
+for (subset_ in unique(antigenSpecific$cellSubset)) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    model_ = modelsAgFrequencies[[subset_]]
+
+
+        
+    emm = emmeans(model_, ~ timePoint * studyGroup, cov.reduce = mean)
+    coefs = as.data.frame(emmeans(model_, ~ studyGroup | timePoint * studyGroup, cov.reduce = mean))
+
+        
+    contrasts_ = contrast(emm, method = "pairwise", by = c("timePoint"))
+    contrasts_ = as.data.frame(contrasts_)
+
+    contrasts_$subset = subset_
+      
+    contrasts_$foldChange = NA
+     
+    for (j in 1:nrow(contrasts_)) {
+      timePoint_ = contrasts_$timePoint[j]
+      contrasts_$foldChange[j] = dplyr::filter(coefs, studyGroup == "DS", timePoint == timePoint_)$emmean / 
+        dplyr::filter(coefs, studyGroup == "TC", timePoint == timePoint_)$emmean
+     }
+    
+    stats = rbind(stats, contrasts_)
+      
+}
+# close the progress bar
+close(pb)
+emm_options("msg.interaction" = TRUE)
+
+```
+
+
+```{r combine with modifier}
+# merge with correlations
+stats = left_join(stats, cor_results, by = c("subset" = "subset", "TFHandRoot" = "TFHandRoot", "studyGroup" = "studyGroup", "condition" = "condition"))
+
+stats = left_join(stats, uniqueSubsetsTFH, by = c("subset" = "pathInCompartment", "TFHandRoot" = "TFHandRoot"))
+
+```
+
+
