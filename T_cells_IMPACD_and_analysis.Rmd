@@ -8390,3 +8390,64 @@ height_ = length(unique(data_$cellSubset)) * 2
 ggsave("plots/antigenSpecificFrequencies_with_Tx_vs_Ty_stats.png", width = 4, height = height_, dpi = 500)
 
 ```
+
+
+# Circular barplots
+
+```{r circular barplots start}
+# Bernard had the idea to visualize the data in a circular barplot. I am going to try to do that here.
+# From what I understand, the idea is to use go by leafnodes and studygroup/timePoint - everytime a leafnode is median >= 10, we count it as 1.
+# We are also going to count how many times each leafnode appears.
+
+
+stats = allStats[["DS_vs_TC"]]
+
+# summarize data, group by leafnode, studyGroup and timePoint
+summary = group_by(stats, leafNode, timePoint, compartment) %>%
+    summarize(nLeafnodes = n(), nTC = sum(medianCountsControl >= 10, na.rm = T), nDS = sum(medianCountsStudy >= 10, na.rm = T))
+
+# make a barplot
+leafsInTC = ggplot(summary) + 
+    geom_bar(aes(x = leafNode, y = nTC, fill = leafNode), stat = "identity") + 
+    facet_grid(compartment~timePoint, scales = "free") +
+    coord_polar() +
+    theme_minimal() + 
+    theme(axis.text.x = element_blank(), axis.ticks = element_blank()) +
+    scale_fill_manual(values = annotationColors$leafNode) + 
+    labs(x = "", y = "", fill = "Leaf node") + 
+    ggtitle("Populated leaf nodes in TC") +
+    # center title
+    theme(plot.title = element_text(hjust = 0.5)) +
+    # hide axis labels
+    theme(axis.text.x = element_blank(), axis.text.y = element_blank(), axis.ticks = element_blank(), axis.title.x = element_blank(), axis.title.y = element_blank()) +
+    # set ylim to be the same
+    scale_y_continuous(limits = c(0, max(summary$nLeafnodes)))
+
+# repeat for DS
+leafsInDS = ggplot(summary) + 
+    geom_bar(aes(x = leafNode, y = nDS, fill = leafNode), stat = "identity") + 
+    facet_grid(compartment~timePoint, scales = "free") +
+    coord_polar() +
+    theme_minimal() + 
+    theme(axis.text.x = element_blank(), axis.ticks = element_blank()) +
+    scale_fill_manual(values = annotationColors$leafNode) + 
+    labs(x = "", y = "", fill = "Leaf node") + 
+    ggtitle("Populated leaf nodes in DS") +
+    # center title
+    theme(plot.title = element_text(hjust = 0.5)) +
+    # hide axis labels
+    theme(axis.text.x = element_blank(), axis.text.y = element_blank(), axis.ticks = element_blank(), axis.title.x = element_blank(), axis.title.y = element_blank()) +
+    # set ylim to be the same
+    scale_y_continuous(limits = c(0, max(summary$nLeafnodes)))
+
+library(gridExtra)
+
+# Make one figure with subplots
+grid.arrange(leafsInTC, leafsInDS, ncol = 1)
+
+ggsave("plots/Tcells/circularPlot_leafNodes_in_DS_and_TC.png", plot = grid.arrange(leafsInTC, leafsInDS, ncol = 1), width = 12, height = 10, dpi = 500)
+
+
+
+
+```
