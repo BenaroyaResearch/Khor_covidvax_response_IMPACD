@@ -7825,12 +7825,14 @@ ggsave("plots/forTalk/IMPACD_volcano_aging.png", width = 5, height = 4, dpi = 50
 
 # Antigen specific frequencies
 
+## Calculate frequencies
+
 ```{r build antigen specific frequency plots}
 
 antigenSpecific = dplyr::select(BcellData[[3]], ALId, timePoint, patientType, khorLabId, ageAtDraw, 
                                 sex, studyGroup, RBD_count, PreBcells, RBDperMil) %>% 
   distinct() %>% 
-  dplyr::rename("antigen_specifcCellCount" = "RBD_count", "globalCellCount" = "PreBcells", "antigen_specificPerMil" = "RBDperMil") %>%
+  dplyr::rename("antigen_specificCellCount" = "RBD_count", "globalCellCount" = "PreBcells", "antigen_specificPerMil" = "RBDperMil") %>%
   dplyr::mutate(cellSubset= "Bcells",
                 cellType = "B")
 
@@ -7843,8 +7845,8 @@ RO_counts = merge(dplyr::select(RO_counts, -condition),
   dplyr::mutate(cellSubset = "RO+", 
                 cellType = "T", 
                 antigen_specificPerMil = Count / ParentCount * 1e6) %>%
-  dplyr::rename("globalCellCount" = "ParentCount", "antigen_specifcCellCount" = "Count") %>%
-  select(ALId, timePoint, patientType, khorLabId, ageAtDraw, sex, studyGroup, globalCellCount, antigen_specifcCellCount, antigen_specificPerMil, cellSubset, cellType)
+  dplyr::rename("globalCellCount" = "ParentCount", "antigen_specificCellCount" = "Count") %>%
+  select(ALId, timePoint, patientType, khorLabId, ageAtDraw, sex, studyGroup, globalCellCount, antigen_specificCellCount, antigen_specificPerMil, cellSubset, cellType)
 
 antigenSpecific = rbind(antigenSpecific, RO_counts)
 
@@ -7855,7 +7857,7 @@ subsets_$cellSubset = ifelse(subsets_$thSubset == "CXCR5",
                              paste("RO+", subsets_$TFH, sep = "/"),
                              paste("RO+", subsets_$TFH, subsets_$thSubset, sep = "/"))
 
-
+IMPACD_subsets = c()
 
 for (subset_ in unique(unique(subsets_$cellSubset))) {
   ag_subset_ = dplyr::filter(subsets_, cellSubset == subset_, compartment == "antigen_specific")
@@ -7863,21 +7865,26 @@ for (subset_ in unique(unique(subsets_$cellSubset))) {
   
   ag_ = dplyr::filter(countsTFH, Population == ag_subset_$path, condition == "SP") %>%
     dplyr::select(ALId, timePoint, patientType, khorLabId, ageAtDraw, sex, studyGroup, Count) %>%
-    dplyr::rename("antigen_specifcCellCount" = "Count")
+    dplyr::rename("antigen_specificCellCount" = "Count")
   
   global_ = dplyr::filter(countsTFH, Population == global_subset_$path, condition == "SP") %>%
     dplyr::select(ALId, Count) %>%
     dplyr::rename("globalCellCount" = "Count")
-
+  # 
   ag_ = merge(ag_, global_, by = "ALId")
+  ag_ = merge(ag_, dplyr::select(RO_counts, ALId, totalAntigen_specificCellCount = antigen_specificCellCount), by = "ALId")
   ag_$cellSubset = subset_
   ag_$cellType = "T"
-  ag_$antigen_specificPerMil = ag_$antigen_specifcCellCount / ag_$globalCellCount * 1e6
+  ag_$antigen_specificPerMil = ag_$antigen_specificCellCount / ag_$totalAntigen_specificCellCount * 1e6
   
   
-  antigenSpecific = rbind(antigenSpecific, ag_)
+  IMPACD_subsets = rbind(IMPACD_subsets, ag_)
   
 }
+
+antigenSpecific$totalAntigen_specificCellCount = antigenSpecific$antigen_specificCellCount
+
+antigenSpecific = rbind(antigenSpecific, IMPACD_subsets)
 
 antigenSpecific$cellSubset = factor(antigenSpecific$cellSubset, levels = unique(antigenSpecific$cellSubset))
 
@@ -8018,8 +8025,8 @@ for (comparison_ in comparisons) {
   # nonzero count in the parent population (which is what we use the weights for)
   for (iSubset in 1:nrow(stats_) ) {
     
-    counts_control_subset = dplyr::filter(counts_control, cellSubset == stats_$subset[iSubset])$antigen_specifcCellCount
-    counts_study_subset = dplyr::filter(counts_study, cellSubset == stats_$subset[iSubset])$antigen_specifcCellCount
+    counts_control_subset = dplyr::filter(counts_control, cellSubset == stats_$subset[iSubset])$antigen_specificCellCount
+    counts_study_subset = dplyr::filter(counts_study, cellSubset == stats_$subset[iSubset])$antigen_specificCellCount
     
     pctParent_control_subset = dplyr::filter(counts_control, cellSubset == stats_$subset[iSubset], globalCellCount > 0)$antigen_specificPerMil
     pctParent_study_subset = dplyr::filter(counts_study, cellSubset == stats_$subset[iSubset], globalCellCount > 0)$antigen_specificPerMil
@@ -8126,8 +8133,8 @@ for (iSubset in 1:nrow(stats) ) {
   Tx = unlist(str_split(stats_$contrast, " - "))[1]
   Ty = unlist(str_split(stats_$contrast, " - "))[2]
   
-  counts_control_subset = dplyr::filter(antigenSpecific, cellSubset == subset_, timePoint == Tx, studyGroup == studyGroup_)$antigen_specifcCellCount
-  counts_study_subset = dplyr::filter(antigenSpecific, cellSubset == subset_, timePoint == Ty, studyGroup == studyGroup_)$antigen_specifcCellCount
+  counts_control_subset = dplyr::filter(antigenSpecific, cellSubset == subset_, timePoint == Tx, studyGroup == studyGroup_)$antigen_specificCellCount
+  counts_study_subset = dplyr::filter(antigenSpecific, cellSubset == subset_, timePoint == Ty, studyGroup == studyGroup_)$antigen_specificCellCount
   
   pctParent_control_subset = dplyr::filter(antigenSpecific, cellSubset == subset_, timePoint == Tx, studyGroup == studyGroup_, globalCellCount > 0)$antigen_specificPerMil
   pctParent_study_subset = dplyr::filter(antigenSpecific, cellSubset == subset_, timePoint == Ty, studyGroup == studyGroup_, globalCellCount > 0)$antigen_specificPerMil
@@ -8195,7 +8202,7 @@ saveWorkbook(wb, file = paste0("results/","antigen_specific_frequencies.xlsx"), 
 # add the stats for adding signficance symbols
 stats = allStats[["antigenSpecificFrequencies_DS_vs_TC"]]
 
-stats$signif_position = pmax(stats$medianPerMilControl, stats$sdPerMilControl) + 0.5*pmax(stats$medianPerMilStudy, stats$sdPerMilStudy)
+stats$signif_position = pmax(stats$medianPerMilControl, stats$medianPerMilStudy) + 1*pmax(stats$sdPerMilControl, stats$sdPerMilStudy)
 
 # stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
 stats$signif_symbol = stats$signif_position + 10
