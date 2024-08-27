@@ -8049,4 +8049,141 @@ stats = merge(stats, summaryStats, by = c("comparison", "subset"))
 ```
 
 
+```{r make an "all stats structure"}
+# allStats = list()
+
+allStats[["antigenSpecificFrequencies_DS_vs_TC"]] = stats
+```
+
+## Tx vs Ty by study group
+
+
+```{r generate contrasts between studyGroups for the models}
+stats = c()
+
+pb <- txtProgressBar(min = 0, max = length(unique(antigenSpecific$cellSubset)), style = 3)
+i = 0
+
+
+emm_options("msg.interaction" = FALSE)
+for (subset_ in unique(antigenSpecific$cellSubset)) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    model_ = modelsAgFrequencies[[subset_]]
+
+
+        
+    emm = emmeans(model_, ~ timePoint * studyGroup, cov.reduce = mean)
+    coefs = as.data.frame(emmeans(model_, ~ studyGroup | timePoint * studyGroup, cov.reduce = mean))
+
+        
+    contrasts_ = contrast(emm, method = "pairwise", by = c("studyGroup"))
+    contrasts_ = as.data.frame(contrasts_)
+
+    contrasts_$subset = subset_
+      
+    contrasts_$foldChange = NA
+     
+    for (j in 1:nrow(contrasts_)) {
+      studyGroup_ = contrasts_$studyGroup[j]
+      
+      # split contrasts_$contrast to get the two timepoints
+      Tx = unlist(str_split(contrasts_$contrast[j], " - "))[1]
+      Ty = unlist(str_split(contrasts_$contrast[j], " - "))[2]
+      
+      contrasts_$foldChange[j] = dplyr::filter(coefs, studyGroup == studyGroup_, timePoint == Tx)$emmean / 
+        dplyr::filter(coefs, studyGroup == studyGroup_, timePoint == Ty)$emmean
+      
+     }
+    
+    stats = rbind(stats, contrasts_)
+    
+      
+}
+# close the progress bar
+close(pb)
+emm_options("msg.interaction" = TRUE)
+
+```
+
+
+
+```{r expand the stats}
+stats$comparison = stats$timePoint
+comparisons = unique(stats$comparison)
+
+summaryStats = c()
+
+for (iSubset in 1:nrow(stats) ) {
+    
+  stats_ = stats[iSubset,] %>% dplyr::select(contrast, subset, studyGroup)
+    
+  subset_ = stats_$subset
+  studyGroup_ = stats_$studyGroup
+  Tx = unlist(str_split(stats_$contrast, " - "))[1]
+  Ty = unlist(str_split(stats_$contrast, " - "))[2]
+  
+  counts_control_subset = dplyr::filter(antigenSpecific, cellSubset == subset_, timePoint == Tx, studyGroup == studyGroup_)$antigen_specifcCellCount
+  counts_study_subset = dplyr::filter(antigenSpecific, cellSubset == subset_, timePoint == Ty, studyGroup == studyGroup_)$antigen_specifcCellCount
+  
+  pctParent_control_subset = dplyr::filter(antigenSpecific, cellSubset == subset_, timePoint == Tx, studyGroup == studyGroup_, globalCellCount > 0)$antigen_specificPerMil
+  pctParent_study_subset = dplyr::filter(antigenSpecific, cellSubset == subset_, timePoint == Ty, studyGroup == studyGroup_, globalCellCount > 0)$antigen_specificPerMil
+  
+  stats_$medianCountsControl = median(counts_control_subset)
+  stats_$meanCountsControl =   mean(counts_control_subset)
+  stats_$sdCountsControl =     sd(counts_control_subset)
+  stats_$medianCountsStudy =   median(counts_study_subset)
+  stats_$meanCountsStudy =     mean(counts_study_subset)
+  stats_$sdCountsStudy =       sd(counts_study_subset)
+
+  stats_$medianPerMilControl = median(pctParent_control_subset)
+  stats_$meanPerMilControl =   mean(pctParent_control_subset)
+  stats_$sdPerMilControl =     sd(pctParent_control_subset)
+  stats_$medianPerMilStudy =   median(pctParent_study_subset)
+  stats_$meanPerMilStudy =   mean(pctParent_study_subset)
+  stats_$sdPerMilStudy =       sd(pctParent_study_subset)
+    
+  summaryStats = rbind(summaryStats, stats_)
+}
+
+
+stats = merge(stats, summaryStats, by = c("contrast", "subset", "studyGroup"))
+
+```
+
+
+```{r make an "all stats structure"}
+# allStats = list()
+
+allStats[["antigenSpecificFrequencies_Tx_vs_Ty"]] = stats
+```
+
+## Save to spread sheet
+
+```{r write results to excel files}
+
+wb <- createWorkbook()
+top.table = allStats[["antigenSpecificFrequencies_DS_vs_TC"]] %>%
+  dplyr::arrange(p.value)
+  
+# Write results to Excel file
+sheetName_ = "DS_vs_TC"
+addWorksheet(wb, sheetName = sheetName_)
+writeData(wb, sheet = sheetName_, x = top.table)
+
+top.table = allStats[["antigenSpecificFrequencies_Tx_vs_Ty"]] %>%
+  dplyr::arrange(p.value)
+  
+# Write results to Excel file
+sheetName_ = "Tx_vs_Ty"
+addWorksheet(wb, sheetName = sheetName_)
+writeData(wb, sheet = sheetName_, x = top.table)
+
+saveWorkbook(wb, file = paste0("results/","antigen_specific_frequencies.xlsx"), overwrite = TRUE)
+
+
+
+
+```
 
