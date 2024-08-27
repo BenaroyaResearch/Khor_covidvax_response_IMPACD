@@ -7974,9 +7974,11 @@ for (subset_ in unique(antigenSpecific$cellSubset)) {
       timePoint_ = contrasts_$timePoint[j]
       contrasts_$foldChange[j] = dplyr::filter(coefs, studyGroup == "DS", timePoint == timePoint_)$emmean / 
         dplyr::filter(coefs, studyGroup == "TC", timePoint == timePoint_)$emmean
+      
      }
     
     stats = rbind(stats, contrasts_)
+    
       
 }
 # close the progress bar
@@ -7986,12 +7988,65 @@ emm_options("msg.interaction" = TRUE)
 ```
 
 
-```{r combine with modifier}
-# merge with correlations
-stats = left_join(stats, cor_results, by = c("subset" = "subset", "TFHandRoot" = "TFHandRoot", "studyGroup" = "studyGroup", "condition" = "condition"))
 
-stats = left_join(stats, uniqueSubsetsTFH, by = c("subset" = "pathInCompartment", "TFHandRoot" = "TFHandRoot"))
+```{r expand the stats}
+stats$comparison = stats$timePoint
+comparisons = unique(stats$comparison)
+
+summaryStats = c()
+for (comparison_ in comparisons) {
+  control_group_ = "TC"
+  study_group_ = "DS"
+  
+  stats_ = stats %>% 
+    dplyr::filter(comparison == comparison_) %>%
+    dplyr::select(comparison, subset, timePoint)
+  
+  timePoint_ = unique(stats_$timePoint)
+  
+  control_samples = unique(dplyr::filter(designSP, studyGroup == control_group_, timePoint == timePoint_)$ALId)
+  study_samples = unique(dplyr::filter(designSP, studyGroup == study_group_, timePoint == timePoint_)$ALId)
+  
+  
+  counts_control = dplyr::filter(antigenSpecific, ALId %in% control_samples)
+  counts_study = dplyr::filter(antigenSpecific, ALId %in% study_samples)
+  
+  # calculate the median and sd of the counts
+  # we have to make sure that we do this based on only the samples that had a 
+  # nonzero count in the parent population (which is what we use the weights for)
+  for (iSubset in 1:nrow(stats_) ) {
+    
+    counts_control_subset = dplyr::filter(counts_control, cellSubset == stats_$subset[iSubset])$antigen_specifcCellCount
+    counts_study_subset = dplyr::filter(counts_study, cellSubset == stats_$subset[iSubset])$antigen_specifcCellCount
+    
+    pctParent_control_subset = dplyr::filter(counts_control, cellSubset == stats_$subset[iSubset], globalCellCount > 0)$antigen_specificPerMil
+    pctParent_study_subset = dplyr::filter(counts_study, cellSubset == stats_$subset[iSubset], globalCellCount > 0)$antigen_specificPerMil
+    
+    stats_$medianCountsControl[iSubset] = median(counts_control_subset)
+    stats_$meanCountsControl[iSubset] =   mean(counts_control_subset)
+    stats_$sdCountsControl[iSubset] =     sd(counts_control_subset)
+    stats_$medianCountsStudy[iSubset] =   median(counts_study_subset)
+    stats_$meanCountsStudy[iSubset] =     mean(counts_study_subset)
+    stats_$sdCountsStudy[iSubset] =       sd(counts_study_subset)
+  
+    stats_$medianPerMilControl[iSubset] = median(pctParent_control_subset)
+    stats_$meanPerMilControl[iSubset] =   mean(pctParent_control_subset)
+    stats_$sdPerMilControl[iSubset] =     sd(pctParent_control_subset)
+    stats_$medianPerMilStudy[iSubset] =   median(pctParent_study_subset)
+    stats_$meanPerMilStudy[iSubset] =   mean(pctParent_study_subset)
+    stats_$sdPerMilStudy[iSubset] =       sd(pctParent_study_subset)
+    
+  }
+
+  #merge into stats
+  summaryStats = rbind(summaryStats, stats_)
+}
+
+summaryStats = dplyr::select(summaryStats, -timePoint)
+
+stats = merge(stats, summaryStats, by = c("comparison", "subset"))
 
 ```
+
 
 
