@@ -8201,7 +8201,6 @@ stats$signif_position = pmax(stats$medianPerMilControl, stats$sdPerMilControl) +
 stats$signif_symbol = stats$signif_position + 10
 stats$label = if_else(stats$p.value < 0.005, "**", if_else(stats$p.value < 0.05, "*", ""))
 
-stats = dplyr::filter(stats, label != "")
 
 ```
 
@@ -8209,27 +8208,33 @@ stats = dplyr::filter(stats, label != "")
 data_ = antigenSpecific
 # data_ = dplyr::filter(data_$cellSubset == "Bcells")
 data_ = dplyr::filter(data_, !is.na(antigen_specificPerMil) & antigen_specificPerMil > 0)
+
+stats$alpha = ifelse(stats$medianCountsControl >= 10 | stats$medianCountsStudy >= 10, "pass", "nopass")
+
+data_ = left_join(data_, dplyr::select(stats, cellSubset = subset, alpha, timePoint), by = c("cellSubset", "timePoint") ) 
+
 data_$timePoint = as.numeric(gsub("T", "", data_$timePoint))
 
-stats_ = stats
+stats_ = dplyr::filter(stats, label != "")
 # stats_ = dplyr::filter(stats_$cellSubset == "Bcells")
-stats_$cellSubset = stats$subset
+stats_$cellSubset = stats_$subset
 stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
 
-stats_$alpha = ifelse(stats_$medianCountsControl >= 10 | stats_$medianCountsStudy >= 10, 0.7, 0.4)
 
-data_ = left_join(data_, dplyr::select(stats_, cellSubset, alpha, timePoint), by = c("cellSubset", "timePoint") ) 
 
+
+alphaScale = c("pass" = 0.5, "nopass" = 0.2)
 
 ggplot(data_) + 
   # most bottom layer is boxplot
-  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = antigen_specificPerMil, alpha = alpha-0.1), color = "black", outlier.shape = NA, position = dodge) + 
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = antigen_specificPerMil, alpha = alpha), color = "black", outlier.shape = NA, position = dodge) + 
   # add data points
   geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil, alpha = alpha), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
   theme_bw() +
   facet_grid(cellSubset~., scales = "free") +
   scale_fill_manual(values = colors$studyGroupShort)  +
   # hide legend
+  scale_alpha_manual(values = alphaScale)+ 
   theme(legend.position = "none") +
   labs(x = "Time point", y = "log10(#antigen-specific  cells)\n(/1m cells of same subset)", fill = "study group", color = "fit") +
   geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
@@ -8299,6 +8304,7 @@ ggplot(data_) +
   theme_bw() +
   facet_grid(cellSubset~studyGroup, scales = "free") +
   scale_fill_manual(values = colors$studyGroupShort)  +
+  scale_alpha_identity() + 
   # hide legend
   theme(legend.position = "none") +
   labs(x = "Time point", y = "log10(#antigen-specific  cells)\n(/1m cells of same subset)", fill = "study group", color = "fit") +
