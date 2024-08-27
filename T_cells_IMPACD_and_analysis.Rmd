@@ -8262,7 +8262,6 @@ stats$signif_position = pmax(stats$medianPerMilControl, stats$sdPerMilControl) +
 stats$signif_symbol = stats$signif_position + 50
 stats$label = if_else(stats$p.value < 0.005, "**", if_else(stats$p.value < 0.05, "*", ""))
 
-stats = dplyr::filter(stats, label != "")
 
 ```
 
@@ -8280,7 +8279,7 @@ stats_$Ty = as.numeric(gsub("T", "", stats_$Ty))
 stats_$timePoint = (stats_$Ty - stats_$Tx)/2 + stats_$Tx
 
 # stats_ = dplyr::filter(stats_$cellSubset == "Bcells")
-stats_$cellSubset = stats$subset
+stats_$cellSubset = stats_$subset
 stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
 
 # Since I am mapping back timepoint data, I need to get this info in the right way.
@@ -8291,20 +8290,21 @@ myAlphas = rbind(myAlphas,
 
 myAlphas = distinct(myAlphas)
 
-myAlphas$alpha = ifelse(myAlphas$medianCounts >= 10, 0.7, 0.3)
+myAlphas$alpha = ifelse(myAlphas$medianCounts >= 10, "pass", "nopass")
 
 
 data_ = left_join(data_, myAlphas, by = c("cellSubset", "studyGroup", "timePoint") )
+stats_ = dplyr::filter(stats_, label != "")
 
 ggplot(data_) + 
   # most bottom layer is boxplot
   geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = antigen_specificPerMil, alpha = alpha), color = "black", outlier.shape = NA, position = dodge) + 
   # add data points
-  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil, alpha = alpha+0.2), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil, alpha = alpha), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
   theme_bw() +
   facet_grid(cellSubset~studyGroup, scales = "free") +
   scale_fill_manual(values = colors$studyGroupShort)  +
-  scale_alpha_identity() + 
+  scale_alpha_manual(values = alphaScale) + 
   # hide legend
   theme(legend.position = "none") +
   labs(x = "Time point", y = "log10(#antigen-specific  cells)\n(/1m cells of same subset)", fill = "study group", color = "fit") +
