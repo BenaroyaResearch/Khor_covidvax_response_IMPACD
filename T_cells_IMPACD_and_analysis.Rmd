@@ -7909,7 +7909,7 @@ ggsave("plots/antigenSpecificFrequencies.png", width = 4, height = height_, dpi 
 ## DS vs TC stats
 
 ```{r calculate stats for antigen specific frequencies}
-
+ 
 
 # make a list with empty lists, where each entry corresponds to one of unique(uniqueSubsetsTFH$TFHandRoot)
 modelsAgFrequencies = vector("list", length(unique(antigenSpecific$cellSubset)) )
@@ -7930,8 +7930,10 @@ for (subset_ in unique(antigenSpecific$cellSubset))  {
   # # data = dplyr::filter(data, weights != 0)
   data_$weight = log10(data_$globalCellCount)
     
+  data_$antigen_specificPerMil = log10(data_$antigen_specificPerMil+0.01)
   fit = glm(antigen_specificPerMil ~ studyGroup*timePoint, data = data_, weights = data_$weight)
   modelsAgFrequencies[[subset_]] = fit
+  
 }
 
 
@@ -8183,7 +8185,72 @@ writeData(wb, sheet = sheetName_, x = top.table)
 saveWorkbook(wb, file = paste0("results/","antigen_specific_frequencies.xlsx"), overwrite = TRUE)
 
 
+```
 
+## Visualize with boxplots
+
+
+```{r box plots with DS vs TC}
+
+# add the stats for adding signficance symbols
+stats = allStats[["antigenSpecificFrequencies_DS_vs_TC"]]
+
+stats$signif_position = pmax(stats$medianPerMilControl, stats$sdPerMilControl) + 2*pmax(stats$medianPerMilStudy, stats$sdPerMilStudy)
+
+# stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
+stats$signif_symbol = stats$signif_position + 2
+stats$label = if_else(stats$fdr < 0.005, "**", if_else(stats$fdr < 0.05, "*", ""))
+
+stats = dplyr::filter(stats, label != "")
 
 ```
 
+```{r level1 th the boxplots}
+
+level1Roots = unique(countsTFH$level1Root)
+level1Roots = level1Roots[!is.na(level1Roots)]
+
+
+for (condition_ in c("SP", "DM")) {
+  for (th_ in level1Roots) {
+
+    title = paste0("Level 1 in ", th_, " in ",  condition_, " treatment")
+    fname = paste0("level1_", th_, "_", condition_, ".png")
+    
+    data_ = dplyr::filter(countsTFH, condition == condition_, level1Root == th_, depth == 1, weight > 0)
+    data_$compartment_TFH = interaction(data_$compartment, data_$TFH, sep = " + ")
+    data_$timePoint = as.numeric(gsub("T", "", data_$timePoint))
+    
+    stats_ = dplyr::filter(stats, condition == condition_, compartment == compartment_, level1Root == th_ )
+    stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
+    stats_$compartment_TFH = interaction(stats_$compartment, stats_$TFH, sep = " + ")
+    
+    # side way version for ppt
+    ggLevel1_ = ggplot(data_)+ 
+        # most bottom layer is boxplot
+        geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = PercentParent) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+        # add data points
+        geom_jitter(aes(fill = studyGroup, x = timePoint, y = PercentParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+        facet_grid(leafNode~compartment_TFH , scales = "free") +
+        theme_bw() +
+        scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
+        # trick R to color the predictions in a different color than the data points so that we can see it
+        scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
+        geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+        geom_segment(data = stats_, aes(x = timePoint - bar_width,
+                                        xend = timePoint + bar_width, y = signif_position, yend = signif_position), linewidth = 0.8) +
+        labs(x = "Time point", y = "Percent Parent", fill = "Study group", title = title) +
+        scale_x_discrete(labels = timepoint_labels)
+    
+    width = 2+2*length(unique(data_$compartment_TFH))
+    height = 1+ 2* length(unique(data_$leafNode))
+    
+    ggsave(paste0("plots/Tcells/Th/level1/", fname), plot = ggLevel1_, width = width, height = height, dpi = 300)
+  }
+}
+
+```
+
+
+
+```
