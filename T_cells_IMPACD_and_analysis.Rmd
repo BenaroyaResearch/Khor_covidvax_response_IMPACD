@@ -8223,7 +8223,7 @@ data_ = left_join(data_, dplyr::select(stats_, cellSubset, alpha, timePoint), by
 
 ggplot(data_) + 
   # most bottom layer is boxplot
-  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = antigen_specificPerMil, alpha = alpha), color = "black", outlier.shape = NA, position = dodge) + 
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = antigen_specificPerMil, alpha = alpha-0.1), color = "black", outlier.shape = NA, position = dodge) + 
   # add data points
   geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil, alpha = alpha), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
   theme_bw() +
@@ -8277,17 +8277,25 @@ stats_$timePoint = (stats_$Ty - stats_$Tx)/2 + stats_$Tx
 # stats_ = dplyr::filter(stats_$cellSubset == "Bcells")
 stats_$cellSubset = stats$subset
 stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
-stats_$alpha = ifelse(stats_$stats_$medianCountsControl >= 10 | stats_$stats_$medianCountsStudy >= 10, 0.7, 0.4)
 
-myAlpha = dplyr::select(stats_, cellSubset, timePoint = Tx)
+# Since I am mapping back timepoint data, I need to get this info in the right way.
+# I was using Tx as the control group and Ty as study. So I am going to find all "uniques)
+myAlphas = dplyr::select(stats_, cellSubset, studyGroup, timePoint = Tx, medianCounts = medianCountsControl)
+myAlphas = rbind(myAlphas,
+                 dplyr::select(stats_, cellSubset, studyGroup, timePoint = Ty, medianCounts = medianCountsStudy))
 
-data_ = left_join(data_, dplyr::select(stats_, cellSubset, alpha), by = c("cellSubset", )
+myAlphas = distinct(myAlphas)
+
+myAlphas$alpha = ifelse(myAlphas$medianCounts >= 10, 0.7, 0.3)
+
+
+data_ = left_join(data_, myAlphas, by = c("cellSubset", "studyGroup", "timePoint") )
 
 ggplot(data_) + 
   # most bottom layer is boxplot
   geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = antigen_specificPerMil, alpha = alpha), color = "black", outlier.shape = NA, position = dodge) + 
   # add data points
-  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil, alpha = alpha), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil, alpha = alpha+0.2), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
   theme_bw() +
   facet_grid(cellSubset~studyGroup, scales = "free") +
   scale_fill_manual(values = colors$studyGroupShort)  +
