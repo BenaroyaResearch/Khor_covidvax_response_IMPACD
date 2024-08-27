@@ -7701,11 +7701,11 @@ y = dplyr::filter(stats, timePoint == "T2", medianCountsStudy >= 10 | medianCoun
 z = dplyr::filter(stats, timePoint == "T3", medianCountsStudy >= 10 | medianCountsControl >= 10) %>% 
   dplyr::select(timePoint, compartment, subset, foldChange, fdr, log2FoldChange, direction)
 
-xy = merge(x, y, by = c("compartment", "subset"))
+data_ = merge(x, y, by = c("compartment", "subset"))
 
-lim = (max(abs(xy$log2FoldChange.x)), max(abs(xy$log2FoldChange.y)))
+lim = max(max(abs(data_$log2FoldChange.x)), max(abs(data_$log2FoldChange.y)))
 
-ggplot(data = dplyr::arrange(xy, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldChange.x, y = log2FoldChange.y, color = direction.x, fill = direction.y)) +
+ggplot(data = dplyr::arrange(data_, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldChange.x, y = log2FoldChange.y, color = direction.x, fill = direction.y)) +
   geom_point(shape = 21) +
   geom_abline(intercept = 0, slope = 1, linetype = 2) +
   theme_bw() +
@@ -7716,7 +7716,44 @@ ggplot(data = dplyr::arrange(xy, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldChan
   xlim(c(-lim, lim)) +
   ylim(c(-lim, lim))
 
+ggsave("plots/forTalk/IMPACD_effect_sizes_T1_vs_T2.png", width = 8.5, height = 4, dpi = 500)
+ggsave("plots/Tcells/DS_vs_TC/IMPACD_effect_sizes_T1_vs_T2.png", width = 8.5, height = 4, dpi = 500)
 
+data_ = merge(x, z, by = c("compartment", "subset"))
+
+lim = max(max(abs(data_$log2FoldChange.x)), max(abs(data_$log2FoldChange.y)))
+
+ggplot(data = dplyr::arrange(data_, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldChange.x, y = log2FoldChange.y, color = direction.x, fill = direction.y)) +
+  geom_point(shape = 21) +
+  geom_abline(intercept = 0, slope = 1, linetype = 2) +
+  theme_bw() +
+  facet_grid(~compartment) +
+  labs(x = paste0("log2FC @ ", unique(xy$timePoint.x)), y = paste0("log2FC @ ", unique(xy$timePoint.y)), color = paste0("Change @ ", unique(xy$timePoint.x)), fill = paste0("Change @ ", unique(xy$timePoint.y))) +
+  scale_color_manual(values = colors$direction) +
+  scale_fill_manual(values = colors$direction) +
+  xlim(c(-lim, lim)) +
+  ylim(c(-lim, lim))
+
+ggsave("plots/forTalk/IMPACD_effect_sizes_T1_vs_T3.png", width = 8.5, height = 4, dpi = 500)
+ggsave("plots/Tcells/DS_vs_TC/IMPACD_effect_sizes_T1_vs_T3.png", width = 8.5, height = 4, dpi = 500)
+
+data_ = merge(y, z, by = c("compartment", "subset"))
+
+lim = max(max(abs(data_$log2FoldChange.x)), max(abs(data_$log2FoldChange.y)))
+
+ggplot(data = dplyr::arrange(data_, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldChange.x, y = log2FoldChange.y, color = direction.x, fill = direction.y)) +
+  geom_point(shape = 21) +
+  geom_abline(intercept = 0, slope = 1, linetype = 2) +
+  theme_bw() +
+  facet_grid(~compartment) +
+  labs(x = paste0("log2FC @ ", unique(xy$timePoint.x)), y = paste0("log2FC @ ", unique(xy$timePoint.y)), color = paste0("Change @ ", unique(xy$timePoint.x)), fill = paste0("Change @ ", unique(xy$timePoint.y))) +
+  scale_color_manual(values = colors$direction) +
+  scale_fill_manual(values = colors$direction) +
+  xlim(c(-lim, lim)) +
+  ylim(c(-lim, lim))
+
+ggsave("plots/forTalk/IMPACD_effect_sizes_T2_vs_T3.png", width = 8.5, height = 4, dpi = 500)
+ggsave("plots/Tcells/DS_vs_TC/IMPACD_effect_sizes_T2_vs_T3.png", width = 8.5, height = 4, dpi = 500)
 
 
 ```
@@ -8230,7 +8267,7 @@ saveWorkbook(wb, file = paste0("results/","antigen_specific_frequencies.xlsx"), 
 # add the stats for adding signficance symbols
 stats = allStats[["antigenSpecificFrequencies_DS_vs_TC"]]
 
-stats$signif_position = pmax(stats$medianPerMilControl, stats$medianPerMilStudy) + 2*pmax(stats$sdPerMilControl, stats$sdPerMilStudy)
+stats$signif_position = pmax(stats$meanPerMilControl, stats$meanPerMilStudy) + 1*pmax(stats$sdPerMilControl, stats$sdPerMilStudy)
 
 # stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
 stats$signif_symbol = stats$signif_position + 10
@@ -8254,8 +8291,6 @@ stats_ = dplyr::filter(stats, label != "")
 # stats_ = dplyr::filter(stats_$cellSubset == "Bcells")
 stats_$cellSubset = stats_$subset
 stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
-
-
 
 
 alphaScale = c("pass" = 0.5, "nopass" = 0.2)
@@ -8291,7 +8326,7 @@ ggsave("plots/antigenSpecificFrequencies_with_DS_vs_TC_stats.png", width = 4, he
 # add the stats for adding signficance symbols
 stats = allStats[["antigenSpecificFrequencies_Tx_vs_Ty"]]
 
-stats$signif_position = pmax(stats$medianPerMilControl, stats$medianPerMilStudy) + 2*pmax(stats$sdPerMilControl, stats$sdPerMilStudy)
+stats$signif_position = pmax(stats$meanPerMilControl, stats$meanPerMilStudy) + 1*pmax(stats$sdPerMilControl, stats$sdPerMilStudy)
 
 # stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
 stats$signif_symbol = stats$signif_position + 50
