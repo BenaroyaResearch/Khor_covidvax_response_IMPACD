@@ -8272,12 +8272,15 @@ stats_$timePoint = (stats_$Ty - stats_$Tx)/2 + stats_$Tx
 # stats_ = dplyr::filter(stats_$cellSubset == "Bcells")
 stats_$cellSubset = stats$subset
 stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
+stats_$alpha = ifelse(stats_$medianPerMilControl >= 10 | stats_$medianPerMilStudy >= 10, 0.7, 0.4)
+
+data_ = merge(data_, dplyr::select(stats_, cellSubset, alpha), by = "cellSubset")
 
 ggplot(data_) + 
   # most bottom layer is boxplot
-  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = antigen_specificPerMil), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = antigen_specificPerMil, alpha = alpha), color = "black", outlier.shape = NA, position = dodge) + 
   # add data points
-  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil, alpha = alpha), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
   theme_bw() +
   facet_grid(cellSubset~studyGroup, scales = "free") +
   scale_fill_manual(values = colors$studyGroupShort)  +
@@ -8292,7 +8295,7 @@ ggplot(data_) +
 
 
 
-height_ = length(unique(antigenSpecific$cellSubset)) * 2
+height_ = length(unique(data_$cellSubset)) * 2
 ggsave("plots/antigenSpecificFrequencies_with_Tx_vs_Ty_stats.png", width = 4, height = height_, dpi = 500)
 
 ```
