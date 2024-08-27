@@ -7887,17 +7887,18 @@ antigenSpecific$cellSubset = factor(antigenSpecific$cellSubset, levels = unique(
 
 ```{r making antigen specific boxplots}
 
-ggplot(antigenSpecific) + 
+ggplot(dplyr::filter(antigenSpecific, !(is.na(antigen_specificPerMil)) & antigen_specificPerMil > 0 ) ) + 
   # most bottom layer is boxplot
-  geom_boxplot(aes(fill = studyGroup, x = timePoint, y = antigen_specifcCellCount), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  geom_boxplot(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
   # add data points
-  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specifcCellCount), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
   theme_bw() +
   facet_grid(cellSubset~., scales = "free") +
   scale_fill_manual(values = colors$studyGroupShort)  +
   # hide legend
   theme(legend.position = "none") +
-  labs(x = "Time point", y = "#antigen-specific  cells\n(/1m cells of same subset)", fill = "study group", color = "fit")
+  labs(x = "Time point", y = "log10(#antigen-specific  cells)\n(/1m cells of same subset)", fill = "study group", color = "fit") + 
+  scale_y_log10()
 
 
 
@@ -7928,7 +7929,6 @@ for (subset_ in unique(antigenSpecific$cellSubset))  {
   data_ = dplyr::filter(antigenSpecific, cellSubset == subset_)
   
   # # data = dplyr::filter(data, weights != 0)
-  data_$weight = log10(data_$globalCellCount)
     
   data_$antigen_specificPerMil = log10(data_$antigen_specificPerMil+0.01)
   fit = glm(antigen_specificPerMil ~ studyGroup*timePoint, data = data_, weights = data_$weight)
@@ -7974,8 +7974,8 @@ for (subset_ in unique(antigenSpecific$cellSubset)) {
      
     for (j in 1:nrow(contrasts_)) {
       timePoint_ = contrasts_$timePoint[j]
-      contrasts_$foldChange[j] = dplyr::filter(coefs, studyGroup == "DS", timePoint == timePoint_)$emmean / 
-        dplyr::filter(coefs, studyGroup == "TC", timePoint == timePoint_)$emmean
+      contrasts_$foldChange[j] = 10^dplyr::filter(coefs, studyGroup == "DS", timePoint == timePoint_)$emmean / 
+        10^dplyr::filter(coefs, studyGroup == "TC", timePoint == timePoint_)$emmean
       
      }
     
@@ -8094,8 +8094,8 @@ for (subset_ in unique(antigenSpecific$cellSubset)) {
       Tx = unlist(str_split(contrasts_$contrast[j], " - "))[1]
       Ty = unlist(str_split(contrasts_$contrast[j], " - "))[2]
       
-      contrasts_$foldChange[j] = dplyr::filter(coefs, studyGroup == studyGroup_, timePoint == Tx)$emmean / 
-        dplyr::filter(coefs, studyGroup == studyGroup_, timePoint == Ty)$emmean
+      contrasts_$foldChange[j] = 10^dplyr::filter(coefs, studyGroup == studyGroup_, timePoint == Tx)$emmean / 
+        10^dplyr::filter(coefs, studyGroup == studyGroup_, timePoint == Ty)$emmean
       
      }
     
@@ -8189,68 +8189,110 @@ saveWorkbook(wb, file = paste0("results/","antigen_specific_frequencies.xlsx"), 
 
 ## Visualize with boxplots
 
-
+### DS vs TC
 ```{r box plots with DS vs TC}
 
 # add the stats for adding signficance symbols
 stats = allStats[["antigenSpecificFrequencies_DS_vs_TC"]]
 
-stats$signif_position = pmax(stats$medianPerMilControl, stats$sdPerMilControl) + 2*pmax(stats$medianPerMilStudy, stats$sdPerMilStudy)
+stats$signif_position = pmax(stats$medianPerMilControl, stats$sdPerMilControl) + 0.5*pmax(stats$medianPerMilStudy, stats$sdPerMilStudy)
 
 # stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
-stats$signif_symbol = stats$signif_position + 2
-stats$label = if_else(stats$fdr < 0.005, "**", if_else(stats$fdr < 0.05, "*", ""))
+stats$signif_symbol = stats$signif_position + 10
+stats$label = if_else(stats$p.value < 0.005, "**", if_else(stats$p.value < 0.05, "*", ""))
 
 stats = dplyr::filter(stats, label != "")
 
 ```
 
-```{r level1 th the boxplots}
+```{r ds vs tc boxplots with stats}
+data_ = antigenSpecific
+# data_ = dplyr::filter(data_$cellSubset == "Bcells")
+data_ = dplyr::filter(data_, !is.na(antigen_specificPerMil) & antigen_specificPerMil > 0)
+data_$timePoint = as.numeric(gsub("T", "", data_$timePoint))
 
-level1Roots = unique(countsTFH$level1Root)
-level1Roots = level1Roots[!is.na(level1Roots)]
+stats_ = stats
+# stats_ = dplyr::filter(stats_$cellSubset == "Bcells")
+stats_$cellSubset = stats$subset
+stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
 
-
-for (condition_ in c("SP", "DM")) {
-  for (th_ in level1Roots) {
-
-    title = paste0("Level 1 in ", th_, " in ",  condition_, " treatment")
-    fname = paste0("level1_", th_, "_", condition_, ".png")
-    
-    data_ = dplyr::filter(countsTFH, condition == condition_, level1Root == th_, depth == 1, weight > 0)
-    data_$compartment_TFH = interaction(data_$compartment, data_$TFH, sep = " + ")
-    data_$timePoint = as.numeric(gsub("T", "", data_$timePoint))
-    
-    stats_ = dplyr::filter(stats, condition == condition_, compartment == compartment_, level1Root == th_ )
-    stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
-    stats_$compartment_TFH = interaction(stats_$compartment, stats_$TFH, sep = " + ")
-    
-    # side way version for ppt
-    ggLevel1_ = ggplot(data_)+ 
-        # most bottom layer is boxplot
-        geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = PercentParent) , color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
-        # add data points
-        geom_jitter(aes(fill = studyGroup, x = timePoint, y = PercentParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
-        facet_grid(leafNode~compartment_TFH , scales = "free") +
-        theme_bw() +
-        scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))  +
-        # trick R to color the predictions in a different color than the data points so that we can see it
-        scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit, colors$sex))+
-        geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+ggplot(data_) + 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = antigen_specificPerMil), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # add data points
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  theme_bw() +
+  facet_grid(cellSubset~., scales = "free") +
+  scale_fill_manual(values = colors$studyGroupShort)  +
+  # hide legend
+  theme(legend.position = "none") +
+  labs(x = "Time point", y = "log10(#antigen-specific  cells)\n(/1m cells of same subset)", fill = "study group", color = "fit") +
+  geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
         geom_segment(data = stats_, aes(x = timePoint - bar_width,
                                         xend = timePoint + bar_width, y = signif_position, yend = signif_position), linewidth = 0.8) +
-        labs(x = "Time point", y = "Percent Parent", fill = "Study group", title = title) +
-        scale_x_discrete(labels = timepoint_labels)
-    
-    width = 2+2*length(unique(data_$compartment_TFH))
-    height = 1+ 2* length(unique(data_$leafNode))
-    
-    ggsave(paste0("plots/Tcells/Th/level1/", fname), plot = ggLevel1_, width = width, height = height, dpi = 300)
-  }
-}
+  scale_y_log10() + 
+  scale_x_discrete(labels = timepoint_labels)
+
+
+
+height_ = length(unique(antigenSpecific$cellSubset)) * 2
+ggsave("plots/antigenSpecificFrequencies_with_DS_vs_TC_stats.png", width = 4, height = height_, dpi = 500)
 
 ```
 
+### Tx vs Ty
+```{r box plots with Tx vs Ty}
 
+# add the stats for adding signficance symbols
+stats = allStats[["antigenSpecificFrequencies_Tx_vs_Ty"]]
+
+stats$signif_position = pmax(stats$medianPerMilControl, stats$sdPerMilControl) + 2*pmax(stats$medianPerMilStudy, stats$sdPerMilStudy)
+
+# stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
+stats$signif_symbol = stats$signif_position + 50
+stats$label = if_else(stats$p.value < 0.005, "**", if_else(stats$p.value < 0.05, "*", ""))
+
+stats = dplyr::filter(stats, label != "")
+
+```
+
+```{r ds vs tc boxplots with stats}
+data_ = antigenSpecific
+# data_ = dplyr::filter(data_$cellSubset == "Bcells")
+data_ = dplyr::filter(data_, !is.na(antigen_specificPerMil) & antigen_specificPerMil > 0)
+data_$timePoint = as.numeric(gsub("T", "", data_$timePoint))
+
+stats_ = stats
+stats_$Tx = sapply(str_split(stats_$contrast, " - "), function(x) unlist(x)[[1]])
+stats_$Ty = sapply(str_split(stats_$contrast, " - "), function(x) unlist(x)[[2]])
+stats_$Tx = as.numeric(gsub("T", "", stats_$Tx))
+stats_$Ty = as.numeric(gsub("T", "", stats_$Ty))
+stats_$timePoint = (stats_$Ty - stats_$Tx)/2 + stats_$Tx
+
+# stats_ = dplyr::filter(stats_$cellSubset == "Bcells")
+stats_$cellSubset = stats$subset
+stats_$timePoint = as.numeric(gsub("T", "", stats_$timePoint))
+
+ggplot(data_) + 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = as.factor(timePoint), y = antigen_specificPerMil), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # add data points
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = antigen_specificPerMil), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  theme_bw() +
+  facet_grid(cellSubset~studyGroup, scales = "free") +
+  scale_fill_manual(values = colors$studyGroupShort)  +
+  # hide legend
+  theme(legend.position = "none") +
+  labs(x = "Time point", y = "log10(#antigen-specific  cells)\n(/1m cells of same subset)", fill = "study group", color = "fit") +
+  geom_text(data = stats_, aes(x = timePoint, y = signif_symbol, label = label), size = 6, vjust = 0.5, color = colors$direction["down"]) +
+        geom_segment(data = stats_, aes(x = Tx,
+                                        xend = Ty, y = signif_position, yend = signif_position), linewidth = 0.8, color = colors$direction["down"]) +
+  scale_y_log10() + 
+  scale_x_discrete(labels = timepoint_labels)
+
+
+
+height_ = length(unique(antigenSpecific$cellSubset)) * 2
+ggsave("plots/antigenSpecificFrequencies_with_Tx_vs_Ty_stats.png", width = 4, height = height_, dpi = 500)
 
 ```
