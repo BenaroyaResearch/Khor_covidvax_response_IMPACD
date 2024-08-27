@@ -7692,6 +7692,34 @@ ggsave("plots/forTalk/IMPACD_volcano_T3_ag_specific.png", width = 5, height = 4,
 
 ```
 
+```{r plot effectsizes between time points}
+
+x = dplyr::filter(stats, timePoint == "T1", medianCountsStudy >= 10 | medianCountsControl >= 10) %>% 
+  dplyr::select(timePoint, compartment, subset, foldChange, fdr, log2FoldChange, direction)
+y = dplyr::filter(stats, timePoint == "T2", medianCountsStudy >= 10 | medianCountsControl >= 10) %>% 
+  dplyr::select(timePoint, compartment, subset, foldChange, fdr, log2FoldChange, direction)
+z = dplyr::filter(stats, timePoint == "T3", medianCountsStudy >= 10 | medianCountsControl >= 10) %>% 
+  dplyr::select(timePoint, compartment, subset, foldChange, fdr, log2FoldChange, direction)
+
+xy = merge(x, y, by = c("compartment", "subset"))
+
+lim = (max(abs(xy$log2FoldChange.x)), max(abs(xy$log2FoldChange.y)))
+
+ggplot(data = dplyr::arrange(xy, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldChange.x, y = log2FoldChange.y, color = direction.x, fill = direction.y)) +
+  geom_point(shape = 21) +
+  geom_abline(intercept = 0, slope = 1, linetype = 2) +
+  theme_bw() +
+  facet_grid(~compartment) +
+  labs(x = paste0("log2FC @ ", unique(xy$timePoint.x)), y = paste0("log2FC @ ", unique(xy$timePoint.y)), color = paste0("Change @ ", unique(xy$timePoint.x)), fill = paste0("Change @ ", unique(xy$timePoint.y))) +
+  scale_color_manual(values = colors$direction) +
+  scale_fill_manual(values = colors$direction) +
+  xlim(c(-lim, lim)) +
+  ylim(c(-lim, lim))
+
+
+
+
+```
 
 ```{r volcano plot IMPACD}
 
@@ -8202,7 +8230,7 @@ saveWorkbook(wb, file = paste0("results/","antigen_specific_frequencies.xlsx"), 
 # add the stats for adding signficance symbols
 stats = allStats[["antigenSpecificFrequencies_DS_vs_TC"]]
 
-stats$signif_position = pmax(stats$medianPerMilControl, stats$medianPerMilStudy) + 1*pmax(stats$sdPerMilControl, stats$sdPerMilStudy)
+stats$signif_position = pmax(stats$medianPerMilControl, stats$medianPerMilStudy) + 2*pmax(stats$sdPerMilControl, stats$sdPerMilStudy)
 
 # stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
 stats$signif_symbol = stats$signif_position + 10
@@ -8263,7 +8291,7 @@ ggsave("plots/antigenSpecificFrequencies_with_DS_vs_TC_stats.png", width = 4, he
 # add the stats for adding signficance symbols
 stats = allStats[["antigenSpecificFrequencies_Tx_vs_Ty"]]
 
-stats$signif_position = pmax(stats$medianPerMilControl, stats$sdPerMilControl) + 2*pmax(stats$medianPerMilStudy, stats$sdPerMilStudy)
+stats$signif_position = pmax(stats$medianPerMilControl, stats$medianPerMilStudy) + 2*pmax(stats$sdPerMilControl, stats$sdPerMilStudy)
 
 # stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
 stats$signif_symbol = stats$signif_position + 50
