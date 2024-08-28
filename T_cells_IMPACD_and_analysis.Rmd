@@ -8553,3 +8553,14 @@ ggsave("plots/Tcells/circularPlot_leafNodes_from_stats_DS_vs_TC.png", width = 8,
 save(annotationColors, file = "data/annoColors.Rdata")
 
 ```
+
+
+# PCA and other dimensionality reduction methods
+
+```{r pca based on fullPctParent}
+
+
+
+
+
+```
