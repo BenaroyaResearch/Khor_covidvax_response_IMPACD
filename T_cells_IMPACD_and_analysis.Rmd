@@ -7712,7 +7712,7 @@ ggplot(data = dplyr::arrange(data_, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldC
   geom_abline(intercept = 0, color = "#424242", slope = 1, linetype = 4) +
   theme_bw() +
   facet_grid(~compartment) +
-  labs(x = paste0("log2FC @ ", unique(xy$timePoint.x)), y = paste0("log2FC @ ", unique(xy$timePoint.y)), color = paste0("Change @ ", unique(xy$timePoint.x)), fill = paste0("Change @ ", unique(xy$timePoint.y))) +
+  labs(x = paste0("log2FC @ ", unique(data_$timePoint.x)), y = paste0("log2FC @ ", unique(data_$timePoint.y)), color = paste0("Change @ ", unique(data_$timePoint.x)), fill = paste0("Change @ ", unique(data_$timePoint.y))) +
   scale_color_manual(values = colors$direction) +
   scale_fill_manual(values = colors$direction) +
   xlim(c(-lim, lim)) +
@@ -7732,7 +7732,7 @@ ggplot(data = dplyr::arrange(data_, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldC
   geom_abline(intercept = 0, color = "#424242", slope = 1, linetype = 4) +
   theme_bw() +
   facet_grid(~compartment) +
-  labs(x = paste0("log2FC @ ", unique(xy$timePoint.x)), y = paste0("log2FC @ ", unique(xy$timePoint.y)), color = paste0("Change @ ", unique(xy$timePoint.x)), fill = paste0("Change @ ", unique(xy$timePoint.y))) +
+  labs(x = paste0("log2FC @ ", unique(data_$timePoint.x)), y = paste0("log2FC @ ", unique(data_$timePoint.y)), color = paste0("Change @ ", unique(data_$timePoint.x)), fill = paste0("Change @ ", unique(data_$timePoint.y))) +
   scale_color_manual(values = colors$direction) +
   scale_fill_manual(values = colors$direction) +
   xlim(c(-lim, lim)) +
@@ -7752,7 +7752,7 @@ ggplot(data = dplyr::arrange(data_, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldC
   geom_abline(intercept = 0, color = "#424242", slope = 1, linetype = 4) +
   theme_bw() +
   facet_grid(~compartment) +
-  labs(x = paste0("log2FC @ ", unique(xy$timePoint.x)), y = paste0("log2FC @ ", unique(xy$timePoint.y)), color = paste0("Change @ ", unique(xy$timePoint.x)), fill = paste0("Change @ ", unique(xy$timePoint.y))) +
+  labs(x = paste0("log2FC @ ", unique(data_$timePoint.x)), y = paste0("log2FC @ ", unique(data_$timePoint.y)), color = paste0("Change @ ", unique(data_$timePoint.x)), fill = paste0("Change @ ", unique(data_$timePoint.y))) +
   scale_color_manual(values = colors$direction) +
   scale_fill_manual(values = colors$direction) +
   xlim(c(-lim, lim)) +
@@ -8322,7 +8322,7 @@ ggplot(data_) +
 
 
 height_ = length(unique(antigenSpecific$cellSubset)) * 2
-ggsave("plots/antigenSpecificFrequencies_with_DS_vs_TC_stats.png", width = 4, height = height_, dpi = 500)
+ggsave("plots/antigenSpecificFrequencies_with_DS_vs_TC_stats.png", width = 4, height = height_, dpi = 1000)
 
 ```
 
@@ -8393,13 +8393,15 @@ ggplot(data_) +
 
 
 height_ = length(unique(data_$cellSubset)) * 2
-ggsave("plots/antigenSpecificFrequencies_with_Tx_vs_Ty_stats.png", width = 4, height = height_, dpi = 500)
+ggsave("plots/antigenSpecificFrequencies_with_Tx_vs_Ty_stats.png", width = 6, height = height_, dpi = 1000)
 
 ```
 
 
 # Circular barplots
 
+
+## What nodes are populated by TC and DS cells?
 ```{r circular barplots start}
 # Bernard had the idea to visualize the data in a circular barplot. I am going to try to do that here.
 # From what I understand, the idea is to use go by leafnodes and studygroup/timePoint - everytime a leafnode is median >= 10, we count it as 1.
@@ -8499,5 +8501,54 @@ ggplot(summary2) +
     ylim(0, 100)
 
 ggsave("plots/Tcells/circularPlot_leafNodes_DS_vs_TC_v2.png", width = 8, height = 12, dpi = 500)
+
+```
+
+## What nodes are driving changes in DS vs TC?
+
+```{r calculate summary}
+
+
+stats = allStats[["DS_vs_TC"]]
+
+# summarize data, group by leafnode, studyGroup and timePoint
+summary = stats %>%
+  dplyr::filter(fdr < 0.05, medianCountsControl >= 10 | medianCountsStudy >= 10) %>%
+  group_by(leafNode, timePoint, compartment) %>%
+    summarize(nLeafnodes = n())
+
+summary_ = stats %>%
+  group_by(leafNode, timePoint, compartment) %>%
+    summarize(nTotalLeafnodes = n())
+
+summary = merge(summary, summary_, by = c("leafNode", "timePoint", "compartment"), all = TRUE)
+
+summary$nLeafnodes[is.na(summary$nLeafnodes)] = 0
+
+summary_ = summary %>%
+  group_by(timePoint, compartment) %>%
+    summarize(nTotalSignificantLeafnodes = sum(nLeafnodes))
+
+summary = merge(summary, summary_, by = c("timePoint", "compartment"), all = TRUE)
+summary$fractionPopulated = summary$nLeafnodes / summary$nTotalSignificantLeafnodes
+
+# make a barplot
+ggplot(summary) + 
+    geom_bar(aes(x = leafNode, y = fractionPopulated, fill = leafNode), stat = "identity") + 
+    facet_wrap(compartment~timePoint, scales = "free") +
+    coord_polar() +
+    theme_bw() + 
+    theme(axis.text.x = element_blank(), axis.ticks = element_blank()) +
+    scale_fill_manual(values = annotationColors$leafNode) + 
+    labs(x = "", y = "", fill = "Leaf node") + 
+    ggtitle("Terminal nodes that drive changes in DS vs TC") +
+    # center title
+    theme(plot.title = element_text(hjust = 0.5)) +
+    # hide axis labels
+    theme(axis.text.x = element_blank(), axis.text.y = element_blank(), axis.ticks = element_blank(), axis.title.x = element_blank(), axis.title.y = element_blank())
+
+ggsave("plots/Tcells/circularPlot_leafNodes_from_stats_DS_vs_TC.png", width = 8, height = 6, dpi = 500)
+
+
 
 ```
