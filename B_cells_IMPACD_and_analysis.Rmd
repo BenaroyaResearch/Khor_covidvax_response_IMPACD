@@ -5700,4 +5700,75 @@ ggsave("../plots/forTalk/IMPACD_volcano_T3_antigen_specific_BCcells.png", width 
 
 ```
 
+# Circular plot
 
+```{r calculate summary}
+x_T1 = stats_timepoint[["T1, pre, all Bcells"]]
+x_T1$timePoint = "T1"
+x_T1$compartment = "global"
+
+x_T2 = stats_timepoint[["T2, pre, all Bcells"]]
+x_T2$timePoint = "T2"
+x_T2$compartment = "global"
+
+x_T3 = stats_timepoint[["T3, pre, all Bcells"]]
+x_T3$timePoint = "T3"
+x_T3$compartment = "global"
+
+y_T1 = stats_timepoint[["T1, enriched, antigen specific"]]
+y_T1$timePoint = "T1"
+y_T1$compartment = "antige_specific"
+
+y_T2 = stats_timepoint[["T2, enriched, antigen specific"]]
+y_T2$timePoint = "T2"
+y_T2$compartment = "antige_specific"
+
+y_T3 = stats_timepoint[["T3, enriched, antigen specific"]]
+y_T3$timePoint = "T3"
+y_T3$compartment = "antige_specific"
+
+
+stats = rbind(x_T1, x_T2, x_T3, y_T1, y_T2, y_T3)
+stats = dplyr::filter(stats, depth >= 1)
+
+# summarize data, group by leafnode, studyGroup and timePoint
+summary = stats %>%
+  dplyr::filter(fdr < 0.05, group_1_median_count >= 10 | group_2_median_count >= 10) %>%
+  group_by(leafNode, timePoint, compartment) %>%
+    summarize(nLeafnodes = n())
+
+summary_ = stats %>%
+  group_by(leafNode, timePoint, compartment) %>%
+    summarize(nTotalLeafnodes = n())
+
+summary = merge(summary, summary_, by = c("leafNode", "timePoint", "compartment"), all = TRUE)
+
+summary$nLeafnodes[is.na(summary$nLeafnodes)] = 0
+
+summary_ = summary %>%
+  group_by(timePoint, compartment) %>%
+    summarize(nTotalSignificantLeafnodes = sum(nLeafnodes))
+
+summary = merge(summary, summary_, by = c("timePoint", "compartment"), all = TRUE)
+summary$fractionPopulated = summary$nLeafnodes / summary$nTotalSignificantLeafnodes
+
+# make a barplot
+ggplot(summary) + 
+    geom_bar(aes(x = leafNode, y = fractionPopulated, fill = leafNode), stat = "identity") + 
+    facet_wrap(compartment~timePoint, scales = "free") +
+    coord_polar() +
+    theme_bw() + 
+    theme(axis.text.x = element_blank(), axis.ticks = element_blank()) +
+    scale_fill_manual(values = annotationColors$leafNode) + 
+    labs(x = "", y = "", fill = "Leaf node") + 
+    ggtitle("Terminal nodes that drive changes in DS vs TC") +
+    # center title
+    theme(plot.title = element_text(hjust = 0.5)) +
+    # hide axis labels
+    theme(axis.text.x = element_blank(), axis.text.y = element_blank(), axis.ticks = element_blank(), axis.title.x = element_blank(), axis.title.y = element_blank())
+
+ggsave("plots/Tcells/circularPlot_leafNodes_from_stats_DS_vs_TC.png", width = 8, height = 6, dpi = 500)
+
+
+
+```
