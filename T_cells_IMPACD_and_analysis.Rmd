@@ -8469,4 +8469,29 @@ ggplot(summary) +
 ggsave("plots/Tcells/circularPlot_leafNodes_DS_minus_TC.png", width = 12, height = 5, dpi = 500)
 
 
+# version 2
+summary2 = rbind(
+    dplyr::select(summary, leafNode, timePoint, compartment, nLeafnodes, nNodesPresent = nTC) %>% mutate(studyGroup = "TC"),
+    dplyr::select(summary, leafNode, timePoint, compartment, nLeafnodes, nNodesPresent = nDS) %>% mutate(studyGroup = "DS")
+)
+
+summary2$compartmentTimePoint = paste(str_replace(summary2$compartment, "_", " "), summary2$timePoint, sep = " @ ")
+summary2$compartmentTimePoint = factor(summary2$compartmentTimePoint, levels = unique(summary2$compartmentTimePoint))
+summary2$studyGroup = factor(summary2$studyGroup, levels = c("TC", "DS"))
+
+ggplot(summary2) + 
+    geom_bar(aes(x = leafNode, y = nNodesPresent/nLeafnodes*100, fill = leafNode), stat = "identity") + 
+    facet_grid(compartmentTimePoint~studyGroup, scales = "fixed") +
+    coord_polar() +
+    theme_minimal() + 
+    theme(axis.text.x = element_blank(), axis.ticks = element_blank()) +
+    scale_fill_manual(values = annotationColors$leafNode) + 
+    labs(x = "", y = "", fill = "Leaf node") + 
+    ggtitle("Percent of occupied leaf nodes") +
+    # center title
+    theme(plot.title = element_text(hjust = 0.5)) +
+    ylim(0, 100)
+
+ggsave("plots/Tcells/circularPlot_leafNodes_DS_vs_TC_v2.png", width = 8, height = 12, dpi = 500)
+
 ```
