@@ -7706,8 +7706,10 @@ data_ = merge(x, y, by = c("compartment", "subset"))
 lim = max(max(abs(data_$log2FoldChange.x)), max(abs(data_$log2FoldChange.y)))
 
 ggplot(data = dplyr::arrange(data_, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldChange.x, y = log2FoldChange.y, color = direction.x, fill = direction.y)) +
+  geom_hline(yintercept=0, color = "darkgrey", linetype = 3) +
+  geom_vline(xintercept=0, color = "darkgrey", linetype = 3) +
   geom_point(shape = 21) +
-  geom_abline(intercept = 0, slope = 1, linetype = 2) +
+  geom_abline(intercept = 0, color = "#424242", slope = 1, linetype = 4) +
   theme_bw() +
   facet_grid(~compartment) +
   labs(x = paste0("log2FC @ ", unique(xy$timePoint.x)), y = paste0("log2FC @ ", unique(xy$timePoint.y)), color = paste0("Change @ ", unique(xy$timePoint.x)), fill = paste0("Change @ ", unique(xy$timePoint.y))) +
@@ -7724,8 +7726,10 @@ data_ = merge(x, z, by = c("compartment", "subset"))
 lim = max(max(abs(data_$log2FoldChange.x)), max(abs(data_$log2FoldChange.y)))
 
 ggplot(data = dplyr::arrange(data_, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldChange.x, y = log2FoldChange.y, color = direction.x, fill = direction.y)) +
+  geom_hline(yintercept=0, color = "darkgrey", linetype = 3) +
+  geom_vline(xintercept=0, color = "darkgrey", linetype = 3) +
   geom_point(shape = 21) +
-  geom_abline(intercept = 0, slope = 1, linetype = 2) +
+  geom_abline(intercept = 0, color = "#424242", slope = 1, linetype = 4) +
   theme_bw() +
   facet_grid(~compartment) +
   labs(x = paste0("log2FC @ ", unique(xy$timePoint.x)), y = paste0("log2FC @ ", unique(xy$timePoint.y)), color = paste0("Change @ ", unique(xy$timePoint.x)), fill = paste0("Change @ ", unique(xy$timePoint.y))) +
@@ -7742,8 +7746,10 @@ data_ = merge(y, z, by = c("compartment", "subset"))
 lim = max(max(abs(data_$log2FoldChange.x)), max(abs(data_$log2FoldChange.y)))
 
 ggplot(data = dplyr::arrange(data_, desc(fdr.y), desc(fdr.x)), aes(x = log2FoldChange.x, y = log2FoldChange.y, color = direction.x, fill = direction.y)) +
+  geom_hline(yintercept=0, color = "darkgrey", linetype = 3) +
+  geom_vline(xintercept=0, color = "darkgrey", linetype = 3) +
   geom_point(shape = 21) +
-  geom_abline(intercept = 0, slope = 1, linetype = 2) +
+  geom_abline(intercept = 0, color = "#424242", slope = 1, linetype = 4) +
   theme_bw() +
   facet_grid(~compartment) +
   labs(x = paste0("log2FC @ ", unique(xy$timePoint.x)), y = paste0("log2FC @ ", unique(xy$timePoint.y)), color = paste0("Change @ ", unique(xy$timePoint.x)), fill = paste0("Change @ ", unique(xy$timePoint.y))) +
