@@ -8557,7 +8557,9 @@ save(annotationColors, file = "data/annoColors.Rdata")
 
 # PCA and other dimensionality reduction methods
 
-## PCA on combined data set
+## Bcells and Tcells
+
+### Combined global + antigen data
 
 ```{r pca based on fullPctParent}
 
@@ -8637,7 +8639,7 @@ ggsave("plots/integratedAnalysis/pca/pca_fullData_PC1_PC2_by_timePoint.png", wid
 
 ```
 
-## PCA on antigen specific data
+### Antigen specific data
 ```{r pca on antigen specific data}
 data_ = fullPctParent[str_detect(rownames(fullPctParent), "antigen_specific"),]
 
@@ -8713,9 +8715,8 @@ pcaData_ = pcaData
 
 ```
 
-## PCA on global data
 
-## PCA on antigen specific data
+### Global data
 ```{r pca on antigen specific data}
 data_ = fullPctParent[str_detect(rownames(fullPctParent), "global"),]
 
@@ -8789,7 +8790,7 @@ ggsave("plots/integratedAnalysis/pca/pca_global_PC1_PC2_by_timePoint.png", width
 
 ```
 
-## Combined plot
+### Combined plot
 ```{r combined plot}
 
 pcaData = rbind(dplyr::mutate(pcas[["antigen_specific"]], compartment = "antigen_specific"), 
@@ -8799,16 +8800,164 @@ pcaData$compartment = factor(pcaData$compartment, levels = c("global", "antigen_
 ggplot(data = pcaData) +
   geom_hline(yintercept = 1, linetype = 2, color = "grey") +
   geom_vline(xintercept = 0, linetype = 2, color = "grey") +
-  geom_point(aes(x = PC1, y = PC2, fill = studyGroup), shape = 21, size = 2, alpha = 0.8) + 
+  geom_point(aes(x = PC1, y = PC2, fill = studyGroup, shape = abTiterT2Response), size = 2, alpha = 0.8) + 
   scale_fill_manual(values = colors$studyGroupShort) +
-  xlim(-limits[1], limits[1]) +
-  ylim(-limits[2], limits[2]) +
+  scale_shape_manual(values = c(21, 22)) +
   labs(color = "study group") +
   theme_bw() +
   theme(legend.position = "bottom") +
   facet_grid(compartment~timePoint) +
   labs(x = 'PC1', y = 'PC2', title = "PCA of B + T cells for both compartments individually")
 
-ggsave("plots/integratedAnalysis/pca/pca_global_and_antigen_specific_PC1_PC2.png", width = 5.5, height = 5, dpi = 500)
+ggsave("plots/integratedAnalysis/pca/pca_global_and_antigen_specific_PC1_PC2_by_timePoint.png", width = 12, height = 8, dpi = 500)
+
+```
+
+## Bcells and Tcells separately
+
+```{r turn pca into function}
+computePCA = function(data, design) {
+  pca = prcomp(data, center=TRUE, scale=FALSE, rank. = 20)
+
+  var = get_pca_var(pca)
+  
+  head(var$coord)
+  
+  pca_contributions = as.data.frame((var$contrib))
+  
+  sumPCA = summary(pca)
+  
+  summary(pca)
+  
+  pca_variance = as.data.frame(t(sumPCA$importance))
+  pca_variance$pc = factor(row.names(pca_variance), levels = row.names(pca_variance))
+  
+  pcaScores= as.data.frame(pca$x)
+  
+  pcaScores$ALId = row.names(pcaScores)
+  
+  
+  pcaLabels = paste0("PC", 1:ncol(pcaScores), " (", round(100*pca_variance$`Proportion of Variance`, 2), "%)")
+  
+  pcaData = merge(design, pcaScores, by = "ALId")
+  
+  return (list(pcaData = pcaData, pcaLabels = pcaLabels))
+}
+
+```
+
+## B cells
+
+```{r calculate pcas for both compartments}
+## Bcells
+
+data_ = fullPctParent[str_detect(rownames(fullPctParent), "global") & str_detect(rownames(fullPctParent), "Bcells"),]
+data_ = as.data.frame(t(na.omit(data_)))
+
+design_ = dplyr::filter(designSP, compartment == "global")
+
+result = computePCA(data_, design_)
+
+pcas[["Bcells_global"]] = result$pcaData
+pcaLabels[["Bcells_global"]] = result$pcaLabels
+
+data_ = fullPctParent[str_detect(rownames(fullPctParent), "antigen_specific") & str_detect(rownames(fullPctParent), "Bcells"),]
+data_ = as.data.frame(t(na.omit(data_)))
+
+result = computePCA(data_, design_)
+
+pcas[["Bcells_antigen_specific"]] = result$pcaData
+pcaLabels[["Bcells_antigen_specific"]] = result$pcaLabels
+
+# Tcells
+data_ = fullPctParent[str_detect(rownames(fullPctParent), "global") & !str_detect(rownames(fullPctParent), "Bcells"),]
+data_ = as.data.frame(t(na.omit(data_)))
+
+result = computePCA(data_, design_)
+
+pcas[["Tcells_global"]] = result$pcaData
+pcaLabels[["Tcells_global"]] = result$pcaLabels
+
+data_ = fullPctParent[str_detect(rownames(fullPctParent), "antigen_specific") & !str_detect(rownames(fullPctParent), "Bcells"),]
+data_ = as.data.frame(t(na.omit(data_)))
+
+result = computePCA(data_, design_)
+
+pcas[["Tcells_antigen_specific"]] = result$pcaData
+pcaLabels[["Tcells_antigen_specific"]] = result$pcaLabels
+
+```
+
+
+```{r make the plots}
+
+for (pca_ in c("Bcells_antigen_specific", "Bcells_global", "Tcells_antigen_specific", "Tcells_global")) {
+  
+  pcaData = pcas[[pca_]]
+  
+  ggplot(data = pcaData) +
+    geom_hline(yintercept = 1, linetype = 2, color = "grey") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey") +
+    geom_point(aes(x = PC1, y = PC2, fill = studyGroup), shape = 21, size = 2, alpha = 0.8) + 
+    scale_fill_manual(values = colors$studyGroupShort) +
+    # scale_shape_manual(values = c(21, 22)) +
+    labs(color = "study group") +
+    theme_bw() +
+    theme(legend.position = "bottom") +
+    facet_wrap(~timePoint) +
+    labs(x = pcaLabels[[pca_]][1], y = pcaLabels[[pca_]][2], title = paste0("PCA of ", str_replace_all(pca_, "_", " ")))
+  
+  ggsave(paste0("plots/integratedAnalysis/pca/pca_", pca_, "_PC1_PC2_by_timePoint.png"), width = 12, height = 5, dpi = 500)
+  
+}
+
+
+  
+  
+# combine pcas
+
+
+pcaData = rbind(dplyr::mutate(pcas[["Tcells_antigen_specific"]], compartment = "antigen_specific", cellType = "T"), 
+                dplyr::mutate(pcas[["Tcells_global"]], compartment = "global", cellType = "T") )
+pcaData = rbind(pcaData, 
+                dplyr::mutate(pcas[["Bcells_antigen_specific"]], compartment = "antigen_specific", cellType = "B"))
+pcaData = rbind(pcaData,
+                dplyr::mutate(pcas[["Bcells_global"]], compartment = "global", cellType = "B"))
+
+
+
+
+pcaData$compartment = factor(pcaData$compartment, levels = c("global", "antigen_specific"))
+pcaData$cellType = factor(pcaData$cellType, levels = c("B", "T"))
+
+ggplot(data = dplyr::filter(pcaData, compartment == "global")) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 2, color = "grey") +
+  geom_point(aes(x = PC1, y = PC2, fill = studyGroup), shape = 21, size = 2, alpha = 0.8) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  # scale_shape_manual(values = c(21, 22)) +
+  labs(color = "study group") +
+  theme_bw() +
+  theme(legend.position = "bottom") +
+  facet_wrap(cellType~timePoint, scales = "free") +
+  labs(x = 'PC1', y = 'PC2', title = "PCA of B + T cells for global compartment")
+
+ggsave("plots/integratedAnalysis/pca/pca_global_B_vs_T_PC1_PC2_by_timePoint.png", width = 12, height = 8, dpi = 500)
+
+ggplot(data = dplyr::filter(pcaData, compartment == "antigen_specific")) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 2, color = "grey") +
+  geom_point(aes(x = PC1, y = PC2, fill = studyGroup), shape = 21, size = 2, alpha = 0.8) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  # scale_shape_manual(values = c(21, 22)) +
+  labs(color = "study group") +
+  theme_bw() +
+  theme(legend.position = "bottom") +
+  facet_wrap(cellType~timePoint, scales = "free") +
+  labs(x = 'PC1', y = 'PC2', title = "PCA of B + T cells for antigen specific compartment")
+
+ggsave("plots/integratedAnalysis/pca/pca_antigen_specific_B_vs_T_PC1_PC2_by_timePoint.png", width = 12, height = 8, dpi = 500)
+
+
 
 ```
