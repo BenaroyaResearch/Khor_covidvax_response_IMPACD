@@ -8603,6 +8603,8 @@ pcas[["fullData"]] = pcaData
 pcaLabels = list()
 pcaLabels[["fullData"]] = pcaLabels_
 
+pcaCorrelations = list()
+
 limits = c(max(abs(pcaData$PC1)), max(abs(pcaData$PC2)))
 
 ggplot(data = pcaData) +
@@ -8817,6 +8819,7 @@ ggsave("plots/integratedAnalysis/pca/pca_global_and_antigen_specific_PC1_PC2_by_
 
 ```{r turn pca into function}
 computePCA = function(data, design) {
+  # compute pca
   pca = prcomp(data, center=TRUE, scale=FALSE, rank. = 20)
 
   var = get_pca_var(pca)
@@ -8827,8 +8830,9 @@ computePCA = function(data, design) {
   
   sumPCA = summary(pca)
   
-  summary(pca)
+  # summary(pca)
   
+  # compuate variance
   pca_variance = as.data.frame(t(sumPCA$importance))
   pca_variance$pc = factor(row.names(pca_variance), levels = row.names(pca_variance))
   
@@ -8841,12 +8845,35 @@ computePCA = function(data, design) {
   
   pcaData = merge(design, pcaScores, by = "ALId")
   
-  return (list(pcaData = pcaData, pcaLabels = pcaLabels))
+  # Correlation
+  pca_scores <- pca$x  
+  
+  colNames = c("ageAtDraw", "sex", "batch", "timePoint", "studyGroup", "compartment", "abTiterT2", "abTiterT3", "abTiterT2Response")
+
+  design_ = dplyr::select(design_, colNames)
+  
+  for(col in c("sex", "batch", "timePoint", "studyGroup", "compartment", "abTiterT2Response")) {
+    design_[[col]] = as.numeric(as.factor(design_[[col]]))
+  }
+  
+  # filterdown to complete cases
+  pca_scores = pca_scores[complete.cases(design_),]
+  design_ = design_[complete.cases(design_),]
+  
+  # Compute correlations between PCA scores and each metadata variable
+  correlations = apply(pca_scores, 2, function(pc) {
+    sapply(design_, function(var) cor(pc, var, use = "complete.obs",  method = "pearson"))
+  })
+  
+  # Convert to a data frame for easier viewing
+  correlations = as.data.frame(correlations)
+  
+  
+  return (list(pcaData = pcaData, pcaLabels = pcaLabels, correlations = correlations))
 }
 
 ```
 
-## B cells
 
 ```{r calculate pcas for both compartments}
 ## Bcells
@@ -8860,6 +8887,7 @@ result = computePCA(data_, design_)
 
 pcas[["Bcells_global"]] = result$pcaData
 pcaLabels[["Bcells_global"]] = result$pcaLabels
+pcaCorrelations[["Bcells_global"]] = result$correlations
 
 data_ = fullPctParent[str_detect(rownames(fullPctParent), "antigen_specific") & str_detect(rownames(fullPctParent), "Bcells"),]
 data_ = as.data.frame(t(na.omit(data_)))
@@ -8868,6 +8896,7 @@ result = computePCA(data_, design_)
 
 pcas[["Bcells_antigen_specific"]] = result$pcaData
 pcaLabels[["Bcells_antigen_specific"]] = result$pcaLabels
+pcaCorrelations[["Bcells_antigen_specific"]] = result$correlations
 
 # Tcells
 data_ = fullPctParent[str_detect(rownames(fullPctParent), "global") & !str_detect(rownames(fullPctParent), "Bcells"),]
@@ -8877,6 +8906,7 @@ result = computePCA(data_, design_)
 
 pcas[["Tcells_global"]] = result$pcaData
 pcaLabels[["Tcells_global"]] = result$pcaLabels
+pcaCorrelations[["Tcells_global"]] = result$correlations
 
 data_ = fullPctParent[str_detect(rownames(fullPctParent), "antigen_specific") & !str_detect(rownames(fullPctParent), "Bcells"),]
 data_ = as.data.frame(t(na.omit(data_)))
@@ -8885,6 +8915,7 @@ result = computePCA(data_, design_)
 
 pcas[["Tcells_antigen_specific"]] = result$pcaData
 pcaLabels[["Tcells_antigen_specific"]] = result$pcaLabels
+pcaCorrelations[["Tcells_antigen_specific"]] = result$correlations
 
 ```
 
@@ -8957,6 +8988,46 @@ ggplot(data = dplyr::filter(pcaData, compartment == "antigen_specific")) +
   labs(x = 'PC1', y = 'PC2', title = "PCA of B + T cells for antigen specific compartment")
 
 ggsave("plots/integratedAnalysis/pca/pca_antigen_specific_B_vs_T_PC1_PC2_by_timePoint.png", width = 12, height = 8, dpi = 500)
+
+
+
+```
+
+
+```{r make correlation plots}
+
+# make heatmaps indicating the correlation between the PCs and the original variables
+
+for (pca_ in names(pcaCorrelations)) {
+  
+  correlations = pcaCorrelations[[pca_]]
+  
+  correlations = as.matrix(correlations)[, 1:10]
+  
+  heatmap_plot <- Heatmap(correlations, 
+                          name = "Correlation Coefficient",  # Title for the heatmap legend
+                          row_names_side = "left",
+                          column_names_side = "top",
+                          cluster_rows = FALSE,               # Cluster rows
+                          cluster_columns = FALSE,            # Cluster columns
+                          show_row_names = TRUE,             # Show row names
+                          show_column_names = TRUE,          # Show column names
+                          col = colorRamp2(c(-1, 0, 1), c("blue", "white", "red")),  # Color scheme
+                          na_col = "grey",
+                          column_title = paste0("Correlations in ", str_replace_all(pca_, "-", " ") )   
+                          )# Color for NA values
+  
+  # Draw the heatmap
+    # print(heatmap_plot)
+  
+  pdf(paste0("plots/integratedAnalysis/pca/correlations/correlations_", pca_, ".pdf"), width = 10, height = 10)
+  print(heatmap_plot)
+  dev.off()
+  
+  png(paste0("plots/integratedAnalysis/pca/correlations/correlations_", pca_, ".png"), width = 10, height = 10)
+  print(heatmap_plot)
+  dev.off()
+}
 
 
 
