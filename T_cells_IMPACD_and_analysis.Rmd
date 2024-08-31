@@ -9014,17 +9014,17 @@ for (pca_ in names(pcaCorrelations)) {
                           show_column_names = TRUE,          # Show column names
                           col = colorRamp2(c(-1, 0, 1), c("blue", "white", "red")),  # Color scheme
                           na_col = "grey",
-                          column_title = paste0("Correlations in ", str_replace_all(pca_, "-", " ") )   
+                          column_title = paste0("Correlations in ", str_replace_all(pca_, "_", " ") )   
                           )# Color for NA values
   
   # Draw the heatmap
     # print(heatmap_plot)
   
-  pdf(paste0("plots/integratedAnalysis/pca/correlations/correlations_", pca_, ".pdf"), width = 10, height = 10)
+  pdf(paste0("plots/integratedAnalysis/pca/correlations/correlations_", pca_, ".pdf"), width = 12, height = 10)
   print(heatmap_plot)
   dev.off()
   
-  png(paste0("plots/integratedAnalysis/pca/correlations/correlations_", pca_, ".png"), width = 10, height = 10)
+  png(paste0("plots/integratedAnalysis/pca/correlations/correlations_", pca_, ".png"), width = 12, height = 10, units = "in", res = 500)
   print(heatmap_plot)
   dev.off()
 }
