@@ -1,0 +1,74 @@
+---
+title: "Covid vax response - T cells IMPACD and analysis"
+author: "Stephan Pribitzer"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+editor_options: 
+  chunk_output_type: console
+---   
+
+```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
+baseDir = getwd()
+dataDir = file.path(baseDir,'data')
+plotsDir = file.path(baseDir,'plots')
+resultsDir = file.path(baseDir, 'results')
+tablesDir = file.path(baseDir, 'tables')
+fcsDir = file.path(baseDir, "fcs_files")
+
+dir.create(dataDir, recursive = T, showWarnings = F)
+dir.create(plotsDir, recursive = T, showWarnings = F)
+dir.create(resultsDir, recursive = T, showWarnings = F)
+dir.create(tablesDir, recursive = T, showWarnings = F)
+dir.create(fcsDir, recursive = T, showWarnings = F)
+```
+
+```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
+library(tidyverse)
+library(data.table)
+library(knitr)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+library(ggrepel)
+
+library(readxl) # open excels
+library(circlize) # color gradients
+
+# library(flowWorkspace)
+# library(CytoML)
+# library(IMPACD)
+
+library(UpSetR)
+library(tidyverse)
+library(betareg)
+library(limma)
+library(emmeans)
+library(circlize)
+library(ComplexHeatmap)
+library(openxlsx)
+library(VennDiagram)
+```
+
+```{r knitr defaults}
+# opts_chunk$set(fig.width=6, fig.height=4.0, cache = TRUE, echo=FALSE, warning=FALSE, message=FALSE, results='hide')
+opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=FALSE, fig.align = 'center')
+
+```
+
+
+# RO+ T cell analysis
+
+For now, I am going to pretend that we created all the data objects needed for the analysis.
+```{r run the full model on the data}
+
+source("analysis_functions.R")
+models_new = runModel(pctParentSP, weightsSP, designSP, family = "gaussian")
+
+
+
+```

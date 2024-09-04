@@ -1981,8 +1981,18 @@ weightsSP = weights[ , designSP$sampleNameRoot]
 ## Modeling
 
 
+```{r run the full model on the data}
+
+source("analysis_functions.R")
+models_new = runModel(pctParentSP, weightsSP, designSP, family = "binomial")
+
+
+
+```
+
+
 ```{r run the full analysis}
-models = list(model1 = list(), model2 = list(), model3 = list(), model4 = list())
+models = list(model1 = list(), model2 = list(), model3 = list(), model4 = list(), model5 = list())
 #initialize a progress bar
 pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
 i = 0
@@ -2032,10 +2042,14 @@ for (subset_ in row.names(pctParentSP)) {
   
   fit = glm(pctParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
   
+  data$pctParent = data$pctParent/100
+  fit5 = glm(pctParent ~ compartment*timePoint*studyGroup*sex*ageAtDraw, data = data, weights = data$weights, family = binomial(link = "logit"))
+  
   models[[1]][[subset_]] = fit1
   models[[2]][[subset_]] = fit2
   models[[3]][[subset_]] = fit3
   models[[4]][[subset_]] = fit
+  models[[5]][[subset_]] = fit5
 }
 # close the progress bar
 close(pb)
@@ -2044,7 +2058,7 @@ close(pb)
 ```{r explore model choices}
 # let's see which models are the best
 AICs = c()
-for (i in 1:4) {
+for (i in 1:5) {
   AICs_ = sapply(models[[i]], AIC)
   AICs_ = data.frame(model = i, subset = names(models[[i]]), AIC = AICs_)
   
@@ -2063,11 +2077,11 @@ ggplot(AICs, aes(x = AIC, fill = factor(model))) +
 winners = c()
 deltas = c()
 for (subset_ in names(models[[1]]) ) {
-  AICs_ = c( AIC(models[[1]][[subset_]]), AIC(models[[2]][[subset_]]), AIC(models[[3]][[subset_]]), AIC(models[[4]][[subset_]]) )
+  AICs_ = c( AIC(models[[1]][[subset_]]), AIC(models[[2]][[subset_]]), AIC(models[[3]][[subset_]]), AIC(models[[4]][[subset_]]), AIC(models[[5]][[subset_]]) )
 
   
   winner = data.frame(subset = subset_ , model = which(AICs_ == min(AICs_)))
-  delta_ = data.frame(subset = subset_, model = c(1,2,3,4), delta = AICs_ - min(AICs_))
+  delta_ = data.frame(subset = subset_, model = c(1,2,3,4,5), delta = AICs_ - min(AICs_))
   winners = rbind(winners, winner)
   deltas = rbind(deltas, delta_)
 }
@@ -8550,6 +8564,7 @@ ggplot(summary) +
     
 
 ggsave("plots/Tcells/circularPlot_leafNodes_from_stats_DS_vs_TC.png", width = 8, height = 6, dpi = 500)
+ggsave("plots/Tcells/circularPlot_leafNodes_from_stats_DS_vs_TC.pdf", width = 8, height = 6, dpi = 500)
 
 # export for Bcells
 save(annotationColors, file = "data/annoColors.Rdata")
