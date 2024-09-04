@@ -63,11 +63,36 @@ multipleTestCorrection = function(stats) {
 }
 
 getLevel1 = function(stats) {
+  level1 = c()
   
+  for (grouping_ in unique(stats$grouping)) {
+    level1_ = dplyr::filter(stats, comparison == comparison_, depth == 1)
+    level1_$fdr = p.adjust(level1_$p.value, method = "BH")
+    level1 = rbind(level1, level1_)
+  }
   
+  level1 = dplyr::select(level1, -modifier1, -modifier2)
+  
+  return(level1)
 }
 
-# DS vs TC functions
+saveToSpreadsheet = function(stats, filename) {
+  wb <- createWorkbook()
+  
+  for (grouping_ in unique(stats$grouping)) {
+    stats_ = dplyr::filter(stats, grouping == grouping_) %>%
+      dplyr::arrange(fdr)
+    
+    # Write results to Excel file
+    addWorksheet(wb, sheetName = grouping_)
+    writeData(wb, sheet = grouping_, x = stats_)
+    
+  }
+  saveWorkbook(wb, file = filename, overwrite = TRUE)
+}
+
+
+# DS vs TC functions -----------------------------------------------------------
 contrastDSvsTC = function(models, subsets, design, pctParent, popCounts, weights) {
   
   # Message

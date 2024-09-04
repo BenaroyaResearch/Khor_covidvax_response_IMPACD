@@ -1984,7 +1984,7 @@ weightsSP = weights[ , designSP$sampleNameRoot]
 ```{r run the full model on the data}
 
 source("analysis_functions.R")
-models_new = runModel(pctParentSP, weightsSP, designSP, family = "binomial")
+models_new = runModel(pctParentSP, weightsSP, designSP, family = "gaussian")
 
 
 
