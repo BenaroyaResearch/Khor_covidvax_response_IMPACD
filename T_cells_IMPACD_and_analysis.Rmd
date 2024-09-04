@@ -8848,11 +8848,11 @@ computePCA = function(data, design) {
   # Correlation
   pca_scores <- pca$x  
   
-  colNames = c("ageAtDraw", "sex", "batch", "timePoint", "studyGroup", "compartment", "abTiterT2", "abTiterT3", "abTiterT2Response")
+  colNames = c("ageAtDraw", "sex", "batch", "timePoint", "studyGroup", "abTiterT2", "abTiterT3", "abTiterT2Response")
 
   design_ = dplyr::select(design_, colNames)
   
-  for(col in c("sex", "batch", "timePoint", "studyGroup", "compartment", "abTiterT2Response")) {
+  for(col in c("sex", "batch", "timePoint", "studyGroup", "abTiterT2Response")) {
     design_[[col]] = as.numeric(as.factor(design_[[col]]))
   }
   
@@ -9020,11 +9020,11 @@ for (pca_ in names(pcaCorrelations)) {
   # Draw the heatmap
     # print(heatmap_plot)
   
-  pdf(paste0("plots/integratedAnalysis/pca/correlations/correlations_", pca_, ".pdf"), width = 12, height = 10)
+  pdf(paste0("plots/integratedAnalysis/pca/correlations/correlations_", pca_, ".pdf"), width = 12, height = 9.5)
   print(heatmap_plot)
   dev.off()
   
-  png(paste0("plots/integratedAnalysis/pca/correlations/correlations_", pca_, ".png"), width = 12, height = 10, units = "in", res = 500)
+  png(paste0("plots/integratedAnalysis/pca/correlations/correlations_", pca_, ".png"), width = 12, height = 9.5, units = "in", res = 500)
   print(heatmap_plot)
   dev.off()
 }
