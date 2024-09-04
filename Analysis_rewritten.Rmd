@@ -60,7 +60,6 @@ opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=F
 
 ```
 
-
 # RO+ T cell analysis
 
 For now, I am going to pretend that we created all the data objects needed for the analysis.
@@ -69,6 +68,13 @@ For now, I am going to pretend that we created all the data objects needed for t
 source("analysis_functions.R")
 models_new = runModel(pctParentSP, weightsSP, designSP, family = "gaussian")
 
+
+```
+
+```{r generate contrasts for the models}
+source("analysis_functions.R")
+
+newStats = contrastDSvsTC(models_new, subsets, designSP, pctParent , popCounts, weights)
 
 
 ```
