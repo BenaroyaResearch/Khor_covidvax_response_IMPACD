@@ -66,7 +66,7 @@ getLevel1 = function(stats) {
   level1 = c()
   
   for (grouping_ in unique(stats$grouping)) {
-    level1_ = dplyr::filter(stats, comparison == comparison_, depth == 1)
+    level1_ = dplyr::filter(stats, grouping == grouping_, depth == 1)
     level1_$fdr = p.adjust(level1_$p.value, method = "BH")
     level1 = rbind(level1, level1_)
   }
@@ -212,4 +212,174 @@ contrastDSvsTC = function(models, subsets, design, pctParent, popCounts, weights
   return(stats)
 }
 
+modifierAnalysisDSvsTC = function(stats, design, pctParent, fdrCutoff = 0.05, pCutoff = 0.05) {
 
+  # fdrCutoff = 0.05 # cut off for whats significant in stats
+  # pCutoff = 0.05 # cut off when comparing child vs parent distribution
+  
+  
+  fullReport = c()
+  removed_from_report = c()
+  fullModifierComparisons = c()
+  
+  groupings = dplyr::select(stats, grouping, timePoint, compartment) %>% distinct()
+  
+  verbose = T
+  
+  control_group_ = "TC"
+  study_group_ = "DS"
+  
+  for (grouping_ in groupings$grouping) {
+    
+    timePoint_ = groupings$timePoint[groupings$grouping == grouping_]
+    compartment_ = groupings$compartment[groupings$grouping == grouping_]
+
+    
+    stats_ = dplyr::filter(stats, 
+                           grouping == grouping_, 
+                           (medianCountsControl >= 10 |  medianCountsStudy >= 10),
+                           fdr < fdrCutoff)
+    
+    if (nrow(stats_) == 0) {
+      message(paste0("No significant differences in ", contrast_, ". Skipping."))
+      next
+    }
+    
+    message(paste0("Starting modifier analysis of ", control_group_, " vs ", study_group_, " for compartment ", compartment_, " at time point ", timePoint_, "."))
+    
+    # background correct counts
+    control_samples = dplyr::filter(design, studyGroup == control_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+    study_samples = dplyr::filter(design, studyGroup == study_group_, timePoint == timePoint_, compartment == compartment_)$sampleNameRoot
+    
+    pctParent_control = pctParent[stats_$subset, control_samples]
+    pctParent_study = pctParent[stats_$subset , study_samples]
+    
+    # subtract the median count from stats_$medianCountsControl from the counts
+    # pctParent_control_corrected = pctParent_control - stats_$medianPctParentControl # don't need the control group since we are correcting by the median of the controls
+    pctParent_study_corrected = pctParent_study - stats_$medianPctParentControl
+    
+    weights_control = weights[stats_$subset, control_samples]
+    weights_study = weights[stats_$subset, study_samples]
+    
+    max_depth = max(stats_$depth)
+    
+    subpopulations = list()
+    for (depth_ in 1:max_depth) {
+      subpopulations[[depth_]] = dplyr::filter(stats_, depth == depth_)
+    }
+    
+    initialized = F
+    modifierComparisons = c()
+    
+    for (depth_ in 1:(max_depth-1) ) {
+      nPops = nrow(subpopulations[[depth_]])
+      
+      if (nPops == 0) {next}
+      
+      if (!initialized) {
+        report = subpopulations[[depth_]]
+        report$modifierAnalysisAgainst = NA
+        report$modifierAnalysisPvalue = NA
+        initialized = T
+      }
+      
+      if (verbose) message(paste0("Modifier analysis of ", nrow(subpopulations[[depth_ + 1]]), " subpopulations with fdr corrected p-value < ", fdrCutoff, " at gating depth ", (depth_+1), ".") )
+      iPop = 0
+      
+      if (verbose) pb = txtProgressBar(min = iPop, max = nPops, style = 3)
+      
+      for (iPop in 1:nPops) {
+        if (verbose) setTxtProgressBar(pb, iPop)
+        
+        population_ = subpopulations[[depth_]][iPop, ]
+        
+        background_corrected_x = as.numeric(pctParent_study_corrected[population_$subset, weights_study[population_$subset, ] > 0] )
+        
+        
+        # find children
+        children = dplyr::filter(stats_, leafNode == population_$leafNode, depth == population_$depth + 1)
+        if (nrow(children) == 0) {next}
+        
+        children$modifierAnalysisAgainst = NA
+        children$modifierAnalysisPvalue = NA
+        
+        # parents = c()
+        for (iChild_ in 1:nrow(children)) {
+          
+
+          subset_ = children[iChild_, "subset"]
+          background_corrected_y = as.numeric(pctParent_study_corrected[subset_, weights_study[subset_, ] > 0] )
+          
+          # if (F) {
+          # # diagnostics plots
+          # data = data.frame(pctParent = background_corrected_x, node = "leaf", subset = population_$subset, type = "corrected", studyGroup = "exp") %>%
+          #   rbind(data.frame(pctParent = background_corrected_y, node = "parent", subset = parent_$subset, type = "corrected", studyGroup = "exp")) %>%
+          #   rbind(data.frame(pctParent = as.numeric(pctParent_study[parent_$subset, ]), node = "parent", subset = parent_$subset, type = "raw", studyGroup = "exp")) %>%
+          #   rbind(data.frame(pctParent = as.numeric(pctParent_study[population_$subset, ]), node = "leaf", subset = population_$subset, type = "raw", studyGroup = "exp")) %>%  
+          #   rbind(data.frame(pctParent = as.numeric(pctParent_control[parent_$subset, ]), node = "parent", subset = parent_$subset, type = "raw", studyGroup = "ref")) %>%
+          #   rbind(data.frame(pctParent = as.numeric(pctParent_control[population_$subset, ]), node = "leaf", subset = population_$subset, type = "raw", studyGroup = "ref"))
+          # 
+          # diagnosticplot = ggplot(data, aes(x = node, y = pctParent, color = studyGroup)) +
+          #   geom_boxplot() +
+          #   facet_wrap(~type) +
+          #   geom_jitter(position=position_jitterdodge(dodge.width = 0.75)) +
+          #   labs(title = paste0("Node: ", population_$subset, " vs Parent: ", parent_$subset, "\nEach distribution is centered correct by median of ref group (0)"))
+          # 
+          # ggsave(diagnosticplot, file = paste0("plots/Tcells/DS_vs_TC/modifierAnalysis/", contrast_,  "/", str_replace_all(population_$subset, "/", "-"), "_vs_", str_replace_all(parent_$subset, "/", "-"), ".png"), width = 8, height = 6, units = "in", dpi = 300)
+          # }
+          
+          p_value_child_vs_parent = wilcox.test(background_corrected_x, background_corrected_y, exact = FALSE)$p.value
+          
+          children$modifierAnalysisAgainst[iChild_] = population_$subset
+          children$modifierAnalysisPvalue[iChild_] = p_value_child_vs_parent
+          
+          
+          if (p_value_child_vs_parent <= fdrCutoff) {
+            report = rbind(report, children[iChild_, ])
+          }
+        }
+        
+        modifierComparisons_ = children %>% 
+          dplyr::select(child = subset, grouping, 
+                        parent = modifierAnalysisAgainst, pValueModifierAnalysis = modifierAnalysisPvalue, 
+                        logFCChild = foldChange, fdrChild = fdr) %>% 
+          dplyr::mutate(
+            logFCChild = log2(logFCChild),
+            logFCParent = log2(population_$foldChange),
+            fdrParent = population_$fdr)
+        
+        modifierComparisons = rbind(modifierComparisons, modifierComparisons_)
+        
+      }
+      
+      # next, we need to add all the depth+1 populations that were significant, but not tested during the modifier analysis (since the leaf node was not present in this depth)
+      report_ = dplyr::filter(subpopulations[[depth_+1]], !(subset %in% modifierComparisons$child) )
+      if (nrow(report_) > 0) {
+        report_$modifierAnalysisAgainst = NA
+        report_$modifierAnalysisPvalue = NA
+        report = rbind(report, report_)
+      }
+      
+      if (verbose) close(pb)
+    }
+    
+    
+    report = distinct(report)
+    
+    fullReport = rbind(fullReport, report)
+    
+    fullModifierComparisons = rbind(fullModifierComparisons, modifierComparisons)
+    
+    
+    if (!is.null(removed_from_report)) {
+      removed_from_report = distinct(removed_from_report)
+    }
+    
+  }
+  
+  modifierResults = fullReport
+  modifierComparisons = fullModifierComparisons
+  
+  # return(list(modifierResults = modifierResults, modifierComparisons = modifierComparisons, removedFromReport = removed_from_report))
+  return(list(modifierResults = modifierResults, modifierComparisons = modifierComparisons))
+}

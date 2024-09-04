@@ -76,5 +76,9 @@ source("analysis_functions.R")
 
 newStats = contrastDSvsTC(models_new, subsets, designSP, pctParent , popCounts, weights)
 
+level1_new = getLevel1(newStats)
+
+newModifierAnalysis = modifierAnalysisDSvsTC(newStats, designSP, pctParent, fdrCutoff = 0.05, pCutoff = 0.05)
+
 
 ```
