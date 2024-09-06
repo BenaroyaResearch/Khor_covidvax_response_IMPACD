@@ -9007,6 +9007,39 @@ ggplot(data = dplyr::filter(pcaData, compartment == "antigen_specific")) +
 ggsave("plots/integratedAnalysis/pca/pca_antigen_specific_B_vs_T_PC1_PC2_by_timePoint.png", width = 12, height = 8, dpi = 500)
 
 
+ggplot(data = dplyr::filter(pcaData, cellType == "B")) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 2, color = "grey") +
+  geom_point(aes(x = PC1, y = PC2, fill = studyGroup), shape = 21, size = 2, alpha = 0.8) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  # scale_shape_manual(values = c(21, 22)) +
+  labs(color = "study group") +
+  theme_bw() +
+  theme(legend.position = "bottom") +
+  facet_wrap(compartment~timePoint, scales = "free") +
+  labs(x = 'PC1', y = 'PC2', title = "PCA of B cells")
+
+ggsave("plots/integratedAnalysis/pca/pca_B_PC1_PC2_by_timePoint.png", width = 10, height = 7, dpi = 500)
+ggsave("plots/integratedAnalysis/pca/pca_B_PC1_PC2_by_timePoint.pdf", width = 10, height = 7)
+
+ggplot(data = dplyr::filter(pcaData, cellType == "T")) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 2, color = "grey") +
+  geom_point(aes(x = PC1, y = PC2, fill = studyGroup), shape = 21, size = 2, alpha = 0.8) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  # scale_shape_manual(values = c(21, 22)) +
+  labs(color = "study group") +
+  theme_bw() +
+  theme(legend.position = "bottom") +
+  facet_wrap(compartment~timePoint, scales = "free") +
+  labs(x = 'PC1', y = 'PC2', title = "PCA of T cells")
+
+ggsave("plots/integratedAnalysis/pca/pca_T_PC1_PC2_by_timePoint.png", width = 10, height = 7, dpi = 500)
+ggsave("plots/integratedAnalysis/pca/pca_T_PC1_PC2_by_timePoint.pdf", width = 10, height = 7)
+
+
+
+
 
 ```
 
