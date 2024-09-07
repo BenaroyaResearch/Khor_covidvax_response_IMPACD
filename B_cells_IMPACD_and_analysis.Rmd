@@ -4473,6 +4473,21 @@ ggplot(data_, aes(x = abTiter, y = IgGperMil, color = studyGroup)) +
   geom_line(data = predictions, aes(x = abTiter, y = IgGperMil, color = studyGroup), linewidth = 1, linetype = 4)
 
 ggsave(file = "plots/Bcells/IgG_in_antigen_specific_by_ab_titer_with_predictions.png", width = 10, height = 4, units = "in", dpi = 300)
+
+ggplot(dplyr::filter(data_, timePoint == "T3"), aes(x = abTiter, y = IgGperMil, color = studyGroup)) + 
+  geom_point() +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Spike Ab", y = "#S-specific IgG+ per 1 mil B cells", fill = element_blank(), title = "abTiter vs antigen-specific IgG frequencies at T3") +
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_color_manual(values = colors$studyGroupShort) +
+  # facet_wrap(~timePoint) +
+  scale_y_log10() +
+  geom_ribbon(data = dplyr::filter(predictions, timePoint == "T3", studyGroup == "TC"), aes(x = abTiter, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+  geom_line(data = dplyr::filter(predictions, timePoint == "T3", studyGroup == "TC"), aes(x = abTiter, y = IgGperMil, color = studyGroup), linewidth = 1, linetype = 4)
+
+ggsave(file = "../plots/Bcells/IgG_in_antigen_specific_by_ab_titer_with_predictions_T3.png", width = 7, height = 4, units = "in", dpi = 300)
+ggsave(file = "../plots/Bcells/IgG_in_antigen_specific_by_ab_titer_with_predictions_T3.pdf", width = 7, height = 4, units = "in")
 ```
 
 ```{r extract ALIDs for small IgG counts}
