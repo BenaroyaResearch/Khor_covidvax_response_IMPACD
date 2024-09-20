@@ -9082,3 +9082,32 @@ for (pca_ in names(pcaCorrelations)) {
 
 
 ```
+
+
+```{r send to clustering}
+
+
+design_ = dplyr::filter(designSP, compartment == "global") %>%
+  select(ALId, studyGroup, timePoint, ageAtDraw, sex)
+
+# match the column ALId to the colnames of fullPctParent and add the other columns as extra rows
+out = fullPctParent[, match(design_$ALId, colnames(fullPctParent))]
+
+out <- rbind(out, studyGroup = design_$studyGroup)
+
+# Add timePoint as a row
+out <- rbind(out, timePoint = design_$timePoint)
+
+# Add ageAtDraw as a row
+out <- rbind(out, ageAtDraw = design_$ageAtDraw)
+
+# Add sex as a row
+out <- rbind(out, sex = design_$sex)
+
+
+tail(rownames(out))
+
+write.csv(out, "data/forClustering.csv")
+
+
+```
