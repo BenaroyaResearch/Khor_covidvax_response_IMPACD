@@ -43,9 +43,9 @@ library(ggrepel)
 library(readxl) # open excels
 library(circlize) # color gradients
 
-# library(flowWorkspace)
-# library(CytoML)
-# library(IMPACD)
+library(flowWorkspace)
+library(CytoML)
+library(IMPACD)
 
 library(UpSetR)
 library(tidyverse)
@@ -760,7 +760,7 @@ rootPathGates = rbind(rootPathGates, dplyr::filter(gateList, node == "CD4_AIM+")
 rootPathGates$flowJoName[nrow(rootPathGates)] = paste(rootPathGates$flowJoName[nrow(rootPathGates) - 1], rootPathGates$node[nrow(rootPathGates)], sep = "/")
 rootPathGates$parent[nrow(rootPathGates)] = rootPathGates$flowJoName[nrow(rootPathGates) - 1]
 
-gs = getRootPathTcells(gs, design, level1_gates, rootPathGates)
+gs = getRootPathTcells(gs, design, gates, rootPathGates)
 
 ```
 
@@ -769,6 +769,8 @@ gs = getRootPathTcells(gs, design, level1_gates, rootPathGates)
 root_path = rootPathGates$flowJoName[nrow(rootPathGates)]
 
 rootPaths["global_CD4_AIM+"] = root_path
+
+print(root_path)
 
 gs = gateLevel1(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 ```
@@ -836,7 +838,7 @@ rootPathGates = rbind(gateList[c(1:11,13,14),], dplyr::filter(gateList, node %in
 ```
 
 ```{r gate the root path}
-gs = getRootPathTcells(gs, design, level1_gates, rootPathGates)
+gs = getRootPathTcells(gs, design, gates, rootPathGates)
 
 ```
 
@@ -915,111 +917,7 @@ gs = gateIMPACD(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 counts = getRawCounts(gs, design)
 
 # write counts to an Rdata file
-save(counts, file = file.path(rawCountsDir, "CD4ROp.Rdata"))
+save(counts, file = file.path(rawCountsDir, "CD4RO+.Rdata"))
 ```
 
-
-## Combine counts
-
-
-```{r load counts and combine them}
-# I was able to run the three last root paths in once go, so all I need to combin are counts_Tcells and counts_Tcells_root4
-
-# countsBackup = counts
-
-# load("data/counts_Tcells.Rdata")
-# load("data/counts_Tcells_root4.Rdata")
-
-counts = rbind(counts, countsBackup)
-counts = distinct(counts)
-
-counts = distinct(counts)
-
-
-populations = unique(counts$Population)
-
-# check that we have all root paths
-any(str_detect(populations, "LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/CD4_AIM\\+\\+/"))
-any(str_detect(populations, "LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/CD4_AIM\\+/"))
-any(str_detect(populations, "LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+\\+/"))
-any(str_detect(populations, "LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+/"))
-
-# looks like we are missing the first root path - did it not get saved??
-# gonna run it again
-# after rerunning, I got all the rootpaths, gonna save the counts
-# save(counts, file = "data/counts_Tcells.Rdata")
-
-``` 
-
-```{r extract populations}
-load("data/counts_Tcells.Rdata")
-
-roots = c("/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/CD4_AIM\\+\\+/", 
-          "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/CD4_AIM\\+/", 
-          "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+\\+/", 
-          "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_AIM\\+/",
-          "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/CD4_RO\\+/")
-
-rootToRemove = "/LYM/BC/Live/CD3\\+dump\\-/NKT\\-/TCRgd\\-/CD4\\+/Treg\\-/"
-
-# extract the populations
-nodes = data.frame(node = unique(counts$Population))
-
-nodes$root = NA
-nodes$rootShort = NA
-nodes$subset = NA
-nodes$depth = NA
-nodes$leafNode = NA
-nodes$modifier1 = NA
-nodes$modifier2 = NA
-
-
-for (iNode in 1:nrow(nodes)) {
-  if (any(str_detect(nodes$node[iNode], roots)) ) {
-    
-    root_ = roots[str_detect(nodes$node[iNode], roots)]
-    
-    
-    # remove "\\" from nodes$root
-    nodes$root[iNode] = str_replace_all(root_, "\\\\", "")
-    nodes$rootShort[iNode] = str_remove(nodes$root[iNode], rootToRemove)
-    
-    nodes$subset[iNode] = str_replace(nodes$node[iNode], root_, "")
-    # remove leading "/" 
-    # nodes$subset[iNode] = str_replace(nodes$subset[iNode], "^/", "")
-    nodes$depth[iNode] = str_count(nodes$subset[iNode], "/") + 1
-    
-    if (nodes$depth[iNode] == 3) {
-      nodes$leafNode[iNode] = str_split(nodes$subset[iNode], "/", simplify = T)[nodes$depth[iNode]]
-      nodes$modifier1[iNode] = str_split(nodes$subset[iNode], "/", simplify = T)[nodes$depth[iNode] - 2]
-      nodes$modifier2[iNode] = str_split(nodes$subset[iNode], "/", simplify = T)[nodes$depth[iNode] - 1]
-    } else if (nodes$depth[iNode] == 2) {
-            nodes$leafNode[iNode] = str_split(nodes$subset[iNode], "/", simplify = T)[nodes$depth[iNode]]
-      nodes$modifier1[iNode] = str_split(nodes$subset[iNode], "/", simplify = T)[nodes$depth[iNode] - 1]
-    } else {
-      nodes$leafNode[iNode] = nodes$subset[iNode]
-      nodes$modifier1[iNode] = NA
-      nodes$modifier2[iNode] = NA
-    }
-  }
-  
-}
-
-
-
-for (root_ in roots) {
-   # remove trailing "/" from root_
-  root_ = str_replace(root_, "/$", "")
-  
-  # remove "\\" from root_
-  root_ = str_replace_all(root_, "\\\\", "\\")
-  
-  # find the idx that exactly matches the root
-  idx = which(nodes$node == root_)
-  
-  nodes$depth[idx] = 0
-  nodes$subset[idx] = str_remove(nodes$node[idx], rootToRemove)
-}
-
-```
 
