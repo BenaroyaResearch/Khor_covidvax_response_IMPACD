@@ -22,6 +22,7 @@ fcsDir = file.path(baseDir, "fcs_files")
 
 # subdirectories
 rawCountsDir = file.path(dataDir, "raw_counts")
+processedCountsDir = file.path(dataDir, "counts")
 
 dir.create(dataDir, recursive = T, showWarnings = F)
 dir.create(plotsDir, recursive = T, showWarnings = F)
@@ -29,6 +30,7 @@ dir.create(resultsDir, recursive = T, showWarnings = F)
 dir.create(tablesDir, recursive = T, showWarnings = F)
 dir.create(fcsDir, recursive = T, showWarnings = F)
 dir.create(rawCountsDir, recursive = T, showWarnings = F)
+dir.create(processedCountsDir, recursive = T, showWarnings = F)
 ```
 
 ```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
@@ -694,6 +696,108 @@ getRawCounts = function(gs, design) {
   return(counts)
 }
 
+processGatingPaths = function(summary, max_depth = 1) {
+
+  columns = colnames(summary)
+
+  if (!"path" %in% columns) {
+    summary$path = summary$Population
+  }
+
+  # determine gating depth for each population
+  summary$depth = str_count(summary$path, "/")
+
+  # determine gating depth of the root path
+  root_path_length = max(summary$depth)-max_depth
+
+  # split all gating paths into a matrix so that gating results can be more
+  # easily extracted later
+  pathing = str_split(str_remove(summary$path, '^/'), "/", simplify = TRUE)
+
+  # determine the root path
+  # root_path = paste(pathing[nrow(summary), 1:root_path_length], collapse = "/")
+  # summary$root_node = root_path
+
+  # determine terminal node
+  summary$terminal_node = pathing[cbind(1:nrow(pathing), summary$depth)]
+
+  # determine gating depth after root path
+  summary$depth = summary$depth - root_path_length
+
+  # No need to extract modifiers if max_depth is 1
+  if (max_depth == 1) {return(summary)}
+
+  # determine what the maximum number of modifiers must have been
+  max_modifiers = max_depth -1
+
+  # determine all modifiers and add columns for them, will generate columns of
+  # the type modifier_1, modifier_2, ... up to the maximum number of modifiers
+  for (i_modifier in 1:max_modifiers ){
+    column_name = paste0("modifier", "_", i_modifier)
+
+    summary[[column_name]] = ""
+
+    idx = which(summary$depth>i_modifier)
+
+    summary[idx, column_name] = pathing[cbind(idx, root_path_length+i_modifier)]
+  }
+
+  return(summary)
+}
+
+assignRoot = function(nodes, rootPaths) {
+  # Escape both + and - signs in rootPaths
+  escaped_rootPaths <- sapply(rootPaths, function(path) {
+      path <- str_replace_all(path, "\\+", "\\\\+")  # Escape +
+      path <- str_replace_all(path, "\\-", "\\\\-")  # Escape -
+      return(path)
+    })
+  
+  # Create a new column in counts
+  nodes <- nodes %>%
+    rowwise() %>%  # rowwise to evaluate for each row
+    mutate(
+      rootPath = {
+        match <- sapply(names(escaped_rootPaths), function(x) {
+          # Match complete paths (followed by a '/' or end of string '$')
+          str_detect(path, paste0(escaped_rootPaths[[x]], "(/|$)"))
+        })
+        if(any(match)) {
+          names(escaped_rootPaths)[which(match)[1]]  # Return the first match's name from rootPaths
+        } else {
+          NA  # No match found
+        }
+      },
+      # Remove the rootPath portion from Population to get pathInCompartment
+      pathInCompartment = ifelse(!is.na(rootPath), 
+                                 str_remove(path, paste0(escaped_rootPaths[rootPath], "(/|$)")), 
+                                 NA)
+    ) %>%
+    ungroup()  # undo rowwise
+  
+  return (nodes)
+  
+} 
+
+
+convertToMatrix = function(counts, depths = c(1, 2, 3)) {
+  counts = dplyr::filter(counts, depth %in% depths)
+  
+  pctParent =     spread(dplyr::select(counts, sampleName, PercentParent, subset), key = sampleName, value = PercentParent)
+  parentCounts =  spread(dplyr::select(counts, sampleName, ParentCount,   subset), key = sampleName, value = ParentCount)
+  popCounts =     spread(dplyr::select(counts, sampleName, Count,         subset), key = sampleName, value = Count)
+  
+  rownames(pctParent) = pctParent$subset
+  rownames(parentCounts) = parentCounts$subset
+  rownames(popCounts) = popCounts$subset
+  
+  pctParent = dplyr::select(pctParent, -subset)
+  parentCounts = dplyr::select(parentCounts, -subset)
+  popCounts = dplyr::select(popCounts, -subset)
+  
+  return(list(pctParent = pctParent, parentCounts = parentCounts, popCounts = popCounts))
+}
+
 ```
 
 ```{r setup leafnodes}
@@ -817,9 +921,40 @@ counts = getRawCounts(gs, design)
 save(counts, file = file.path(rawCountsDir, "global_CD4.Rdata"))
 ```
 
+```{r process paths}
 
-#### ADD THE GATING INFO HERE
+# combine with design
+counts = merge(dplyr::select(counts, -condition), designOriginal, by.x = "name", by.y = "fcsName")
+# rename column name to fcsName
+colnames(counts)[colnames(counts) == "name"] = "fcsName"
+counts = dplyr::filter(counts, control == FALSE)
 
+# extract the populations
+nodes = data.frame(path = unique(counts$Population))
+nodes = processGatingPaths(nodes, max_depth = 3)
+
+
+nodes = assignRoot(nodes, rootPaths)
+
+nodes$compartment = ifelse(str_detect(nodes$path, "AIM"), "antigen_specific", "global") 
+
+nodes$subset = paste("CD4", nodes$rootPath, nodes$pathInCompartment, sep = "/")
+nodes$subset[is.na(nodes$rootPath)] = NA
+nodes$compartment[is.na(nodes$rootPath)] = NA
+
+counts = merge(counts, nodes, by.x = "Population", by.y = "path")
+
+```
+
+
+```{r turn into matrices}
+
+matrices = convertToMatrix(counts, depths = c(1, 2, 3))
+
+# save matrices
+save(matrices, nodes, file = file.path(processedCountsDir, "global_CD4.Rdata"))
+
+```
 
 ### CD45RO+ cells
 
@@ -911,8 +1046,7 @@ gs = gateLevel1(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 gs = gateIMPACD(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 ```
 
-
-#### Process counts
+#### HAS TO BE REWORKED: Process counts 
 ```{r summarize counts and save}
 counts = getRawCounts(gs, design)
 
@@ -920,4 +1054,38 @@ counts = getRawCounts(gs, design)
 save(counts, file = file.path(rawCountsDir, "CD4RO+.Rdata"))
 ```
 
+```{r process paths}
+
+# combine with design
+counts = merge(dplyr::select(counts, -condition), designOriginal, by.x = "name", by.y = "fcsName")
+# rename column name to fcsName
+colnames(counts)[colnames(counts) == "name"] = "fcsName"
+counts = dplyr::filter(counts, control == FALSE)
+
+# extract the populations
+nodes = data.frame(path = unique(counts$Population))
+nodes = processGatingPaths(nodes, max_depth = 3)
+
+
+nodes = assignRoot(nodes, rootPaths)
+
+nodes$compartment = ifelse(str_detect(nodes$path, "AIM"), "antigen_specific", "global") 
+
+nodes$subset = paste("CD4", nodes$rootPath, nodes$pathInCompartment, sep = "/")
+nodes$subset[is.na(nodes$rootPath)] = NA
+nodes$compartment[is.na(nodes$rootPath)] = NA
+
+counts = merge(counts, nodes, by.x = "Population", by.y = "path")
+
+```
+
+
+```{r turn into matrices}
+
+matrices = convertToMatrix(counts, depths = c(1, 2, 3))
+
+# save matrices
+save(matrices, nodes, file = file.path(processedCountsDir, "CD4RO+.Rdata"))
+
+```
 
