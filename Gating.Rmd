@@ -869,7 +869,7 @@ gs = getRootPathTcells(gs, design, gates, rootPathGates)
 ```
 
 
-```{r run IMPACD for level 1}
+```{r gate}
 root_path = rootPathGates$flowJoName[nrow(rootPathGates)]
 
 rootPaths["global_CD4_AIM+"] = root_path
@@ -877,9 +877,7 @@ rootPaths["global_CD4_AIM+"] = root_path
 print(root_path)
 
 gs = gateLevel1(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
-```
 
-```{r run full IMPACD on first root path}
 gs = gateIMPACD(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 ```
 
@@ -905,11 +903,9 @@ rootPaths["global_CD4_AIM++"] = root_path
 print(root_path)
 ```
 
-```{r run IMPACD for level 1}
+```{r gate}
 gs = gateLevel1(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
-```
 
-```{r run full IMPACD on first root path}
 gs = gateIMPACD(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 ```
 
@@ -918,13 +914,13 @@ gs = gateIMPACD(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 counts = getRawCounts(gs, design)
 
 # write counts to an Rdata file
-save(counts, file = file.path(rawCountsDir, "global_CD4.Rdata"))
+save(counts, file = file.path(rawCountsDir, "CD4_AIM+_AIM++.Rdata"))
 ```
 
 ```{r process paths}
 
 # combine with design
-counts = merge(dplyr::select(counts, -condition), designOriginal, by.x = "name", by.y = "fcsName")
+counts = merge(dplyr::select(counts, -condition), design, by.x = "name", by.y = "fcsName")
 # rename column name to fcsName
 colnames(counts)[colnames(counts) == "name"] = "fcsName"
 counts = dplyr::filter(counts, control == FALSE)
@@ -952,7 +948,7 @@ counts = merge(counts, nodes, by.x = "Population", by.y = "path")
 matrices = convertToMatrix(counts, depths = c(1, 2, 3))
 
 # save matrices
-save(matrices, nodes, file = file.path(processedCountsDir, "global_CD4.Rdata"))
+save(matrices, nodes, file = file.path(processedCountsDir, "CD4_AIM+_AIM++.Rdata"))
 
 ```
 
@@ -992,30 +988,31 @@ gs = gateIMPACD(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 #### AIM+: LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD45RO+/AIM+
 
 ```{r gate the root path}
+# We ended up using the AIM++ gate for deciding on antigen specificity, hence AIM+ is commented out
+
+
 # Add the AIM+ gate
-AIMp_gate = dplyr::filter(gateList, node %in% c("CD4_AIM+") )
-
-# add just the AIM++ node
-for (condition_ in unique(design$condition)) {
-  for (batch_ in unique(design$batch)) {
-      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[AIMp_gate$idx]], parent = rootPaths["CD4RO+"])
-  }
-}
-
-# Root path for subsequent gating
-root_path = paste(rootPaths["CD4RO+"], AIMp_gate$node, sep = "/")
-
-rootPaths["CD4RO+_AIM+"] = root_path
-
-print(root_path)
+# AIMp_gate = dplyr::filter(gateList, node %in% c("CD4_AIM+") )
+# 
+# # add just the AIM++ node
+# for (condition_ in unique(design$condition)) {
+#   for (batch_ in unique(design$batch)) {
+#       gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[AIMp_gate$idx]], parent = rootPaths["CD4RO+"])
+#   }
+# }
+# 
+# # Root path for subsequent gating
+# root_path = paste(rootPaths["CD4RO+"], AIMp_gate$node, sep = "/")
+# 
+# rootPaths["CD4RO+_AIM+"] = root_path
+# 
+# print(root_path)
 ```
 
-```{r run IMPACD for level 1}
-gs = gateLevel1(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
-```
+```{r run level 1 and IMPACD}
+# gs = gateLevel1(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 
-```{r run full IMPACD on first root path}
-gs = gateIMPACD(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
+# gs = gateIMPACD(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 ```
 
 #### AIM++: LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD45RO+/AIM++
@@ -1026,7 +1023,7 @@ AIMpp_gate = dplyr::filter(gateList, node %in% c("CD4_AIM++") )
 # add just the AIM++ node
 for (condition_ in unique(design$condition)) {
   for (batch_ in unique(design$batch)) {
-      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[AIMp_gate$idx]], parent = rootPaths["CD4RO+"])
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[AIMpp_gate$idx]], parent = rootPaths["CD4RO+"])
   }
 }
 
@@ -1046,9 +1043,11 @@ gs = gateLevel1(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 gs = gateIMPACD(gs, design, level1_gates, level1_nodes, gatemetadata, root_path)
 ```
 
-#### HAS TO BE REWORKED: Process counts 
+#### Process counts 
 ```{r summarize counts and save}
 counts = getRawCounts(gs, design)
+
+countsOrig = counts
 
 # write counts to an Rdata file
 save(counts, file = file.path(rawCountsDir, "CD4RO+.Rdata"))
@@ -1057,35 +1056,55 @@ save(counts, file = file.path(rawCountsDir, "CD4RO+.Rdata"))
 ```{r process paths}
 
 # combine with design
-counts = merge(dplyr::select(counts, -condition), designOriginal, by.x = "name", by.y = "fcsName")
+counts = merge(dplyr::select(counts, -condition), design, by.x = "name", by.y = "fcsName")
 # rename column name to fcsName
 colnames(counts)[colnames(counts) == "name"] = "fcsName"
 counts = dplyr::filter(counts, control == FALSE)
 
 # extract the populations
 nodes = data.frame(path = unique(counts$Population))
-nodes = processGatingPaths(nodes, max_depth = 3)
-
-
-nodes = assignRoot(nodes, rootPaths)
-
 nodes$compartment = ifelse(str_detect(nodes$path, "AIM"), "antigen_specific", "global") 
 
-nodes$subset = paste("CD4", nodes$rootPath, nodes$pathInCompartment, sep = "/")
+# split if up into antigen specific ones and global ones
+nodes_ = dplyr::filter(nodes, compartment == "antigen_specific")
+nodes = dplyr::filter(nodes, compartment != "antigen_specific")
+
+nodes = processGatingPaths(nodes, max_depth = 3)
+nodes_ = processGatingPaths(nodes_, max_depth = 3)
+
+names(rootPaths)
+
+nodes = assignRoot(nodes, rootPaths["CD4RO+"])
+nodes_ = assignRoot(nodes_, rootPaths[c("CD4RO+_AIM+", "CD4RO+_AIM++")])
+# We ended up using only the AIM++ gate for antigen specificity, hence I am going to remove any AIM+ nodes here
+# Note, the counts for AIM+ are still in the original raw data
+nodes_ = dplyr::filter(nodes_, rootPath != "CD4RO+_AIM+")
+
+nodes = rbind(nodes, nodes_)
+
+nodes$subset = paste("CD4RO+", nodes$compartment, nodes$pathInCompartment, sep = "/")
+# remove trailing / from subset
+nodes$subset = str_remove(nodes$subset, "/$")
+
 nodes$subset[is.na(nodes$rootPath)] = NA
 nodes$compartment[is.na(nodes$rootPath)] = NA
 
+
 counts = merge(counts, nodes, by.x = "Population", by.y = "path")
+# this is also going to remove all of the AIM+ nodes that we didn't use
 
 ```
 
 
 ```{r turn into matrices}
 
-matrices = convertToMatrix(counts, depths = c(1, 2, 3))
+matrices = convertToMatrix(counts, depths = c(0, 1, 2, 3))
+
+matrices[["nodes"]] = nodes
+matrices[["design"]] = design
 
 # save matrices
-save(matrices, nodes, file = file.path(processedCountsDir, "CD4RO+.Rdata"))
+save(matrices, file = file.path(processedCountsDir, "CD4RO+.Rdata"))
 
 ```
 
