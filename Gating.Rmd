@@ -1235,3 +1235,166 @@ matrices[["design"]] = design
 save(matrices, file = file.path(processedCountsDir, "TFH.Rdata"))
 
 ```
+
+### non-TFH cells
+
+```{r root path for global THFs}
+
+# First, we need to add the CXCR5- gate to our data structures
+nodesToAdd = c("CXCR5")
+
+filterIdpos = paste0(nodesToAdd, "+")
+filterIdneg = paste0(nodesToAdd, "-")
+
+idx = which(gateList$node %in% filterIdpos)
+
+parent = gateList$parent[idx]
+
+flowJoNamePos = paste(parent, filterIdpos, sep = "/")
+flowJoNameNeg = paste(parent, filterIdneg, sep = "/")
+
+# setup the gate that will be inserted
+filterChar = paste0("`!", filterIdpos, "`")
+
+for (i in 1:length(nodesToAdd)) {
+  
+  exprs = paste0("!", filterIdpos[i])
+  gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterIdneg[i])))
+  
+  gateList = rbind(gateList, data.frame(flowJoName = flowJoNameNeg[i], node = filterIdneg[i], parent = parent[i], idx = nrow(gateList)+1 ))
+  
+  for (condition_ in unique(design$condition)) {
+    for (batch_ in unique(design$batch)) {
+      gates[[condition_]][[batch_]] = c(gates[[condition_]][[batch_]], gate_)
+    }
+  }
+  
+}
+
+
+
+gateList$flowJoName[1:14]
+
+# rootpath
+rootPathGates = rbind(gateList[c(1:11,13,14),], dplyr::filter(gateList, node %in% c("CD4_RO+") )) # root path for the CD4+ RO+ cells
+
+# now add the THF node
+rootPathGates = rbind(rootPathGates, dplyr::filter(gateList, node %in% c("CXCR5+", "CXCR5-")) )
+
+rootPathGates$parent[(nrow(rootPathGates)-1):nrow(rootPathGates)] = rootPathGates$flowJoName[rootPathGates$node == "CD4_RO+"]
+rootPathGates$flowJoName[(nrow(rootPathGates)-1):nrow(rootPathGates)] = paste0(rootPathGates$parent[(nrow(rootPathGates)-1):nrow(rootPathGates)], "/", rootPathGates$node[(nrow(rootPathGates)-1):nrow(rootPathGates)])
+
+
+
+print(rootPathGates)
+
+rootPaths["non-TFH"] = rootPathGates$flowJoName[nrow(rootPathGates)]
+rootPaths["non-TFH_AIM++"] = paste0(rootPaths["non-TFH"], "/", AIMpp_gate$node)
+
+# remove the CXCR5+ from markers to gate for
+nodes_to_gate = level1_nodes[level1_nodes != "CXCR5+"]
+
+```
+
+```{r set up clean gating sets again}
+gs = getGatingSet(design)
+```
+
+#### global non-TFH
+
+```{r gate the root path}
+gs = getRootPathTcells(gs, design, gates, rootPathGates)
+```
+
+```{r run IMPACD for globa TFH}
+root_path = rootPaths["TFH"]
+
+gs = gateIMPACD(gs, design, level1_gates, nodes_to_gate, gatemetadata, root_path)
+```
+
+#### antigen specific non-TFH
+
+```{r gate the root path}
+# Add the AIM+ gate
+AIMpp_gate = dplyr::filter(gateList, node %in% c("CD4_AIM++") )
+
+# add just the AIM++ node
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[AIMpp_gate$idx]], parent = root_path)
+  }
+}
+
+root_path = rootPaths["TFH_AIM++"]
+
+print(root_path)
+```
+
+```{r run IMPACD}
+gs = gateIMPACD(gs, design, level1_gates, nodes_to_gate, gatemetadata, root_path)
+```
+
+#### Process counts 
+```{r summarize counts and save}
+counts = getRawCounts(gs, design)
+
+
+# write counts to an Rdata file
+save(counts, file = file.path(rawCountsDir, "TFH.Rdata"))
+```
+
+```{r process paths}
+
+# combine with design
+counts = merge(dplyr::select(counts, -condition), design, by.x = "name", by.y = "fcsName")
+# rename column name to fcsName
+colnames(counts)[colnames(counts) == "name"] = "fcsName"
+counts = dplyr::filter(counts, control == FALSE)
+
+# extract the populations
+nodes = data.frame(path = unique(counts$Population))
+nodes$compartment = ifelse(str_detect(nodes$path, "AIM"), "antigen_specific", "global") 
+
+table(nodes$compartment)
+
+
+# split if up into antigen specific ones and global ones
+nodes_ = dplyr::filter(nodes, compartment == "antigen_specific")
+nodes = dplyr::filter(nodes, compartment != "antigen_specific")
+
+nodes = processGatingPaths(nodes, max_depth = 3)
+nodes_ = processGatingPaths(nodes_, max_depth = 3)
+
+names(rootPaths)
+
+nodes = assignRoot(nodes, rootPaths["TFH"])
+nodes_ = assignRoot(nodes_, rootPaths[c("TFH_AIM++")])
+
+nodes = rbind(nodes, nodes_)
+
+nodes$subset = paste("TFH", nodes$compartment, nodes$pathInCompartment, sep = "/")
+# remove trailing / from subset
+nodes$subset = str_remove(nodes$subset, "/$")
+
+nodes$subset[is.na(nodes$rootPath)] = NA
+nodes$compartment[is.na(nodes$rootPath)] = NA
+
+
+counts = merge(counts, nodes, by.x = "Population", by.y = "path")
+# this is also going to remove all of the AIM+ nodes that we didn't use
+
+```
+
+
+```{r turn into matrices}
+
+matrices = convertToMatrix(counts, depths = c(0, 1, 2, 3))
+
+matrices[["nodes"]] = nodes
+matrices[["design"]] = design
+
+# save matrices
+save(matrices, file = file.path(processedCountsDir, "TFH.Rdata"))
+
+```
+
