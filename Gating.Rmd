@@ -1307,7 +1307,7 @@ gs = getRootPathTcells(gs, design, gates, rootPathGates)
 ```
 
 ```{r run IMPACD for globa TFH}
-root_path = rootPaths["TFH"]
+root_path = rootPaths["non-TFH"]
 
 gs = gateIMPACD(gs, design, level1_gates, nodes_to_gate, gatemetadata, root_path)
 ```
@@ -1325,7 +1325,7 @@ for (condition_ in unique(design$condition)) {
   }
 }
 
-root_path = rootPaths["TFH_AIM++"]
+root_path = rootPaths["non-TFH_AIM++"]
 
 print(root_path)
 ```
@@ -1340,7 +1340,7 @@ counts = getRawCounts(gs, design)
 
 
 # write counts to an Rdata file
-save(counts, file = file.path(rawCountsDir, "TFH.Rdata"))
+save(counts, file = file.path(rawCountsDir, "non-TFH.Rdata"))
 ```
 
 ```{r process paths}
