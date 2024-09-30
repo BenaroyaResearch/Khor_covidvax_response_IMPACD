@@ -1110,7 +1110,7 @@ save(matrices, file = file.path(processedCountsDir, "CD4RO+.Rdata"))
 
 ```
 
-### THF cells
+### TFH cells
 
 ```{r root path for global THFs}
 gateList$flowJoName[1:14]
@@ -1163,7 +1163,7 @@ for (condition_ in unique(design$condition)) {
   }
 }
 
-root_path = rootPaths["CD4RO+_AIM++"]
+root_path = rootPaths["TFH_AIM++"]
 
 print(root_path)
 ```
@@ -1176,10 +1176,9 @@ gs = gateIMPACD(gs, design, level1_gates, nodes_to_gate, gatemetadata, root_path
 ```{r summarize counts and save}
 counts = getRawCounts(gs, design)
 
-countsOrig = counts
 
 # write counts to an Rdata file
-save(counts, file = file.path(rawCountsDir, "CD4RO+.Rdata"))
+save(counts, file = file.path(rawCountsDir, "TFH.Rdata"))
 ```
 
 ```{r process paths}
@@ -1194,6 +1193,9 @@ counts = dplyr::filter(counts, control == FALSE)
 nodes = data.frame(path = unique(counts$Population))
 nodes$compartment = ifelse(str_detect(nodes$path, "AIM"), "antigen_specific", "global") 
 
+table(nodes$compartment)
+
+
 # split if up into antigen specific ones and global ones
 nodes_ = dplyr::filter(nodes, compartment == "antigen_specific")
 nodes = dplyr::filter(nodes, compartment != "antigen_specific")
@@ -1203,15 +1205,12 @@ nodes_ = processGatingPaths(nodes_, max_depth = 3)
 
 names(rootPaths)
 
-nodes = assignRoot(nodes, rootPaths["CD4RO+"])
-nodes_ = assignRoot(nodes_, rootPaths[c("CD4RO+_AIM+", "CD4RO+_AIM++")])
-# We ended up using only the AIM++ gate for antigen specificity, hence I am going to remove any AIM+ nodes here
-# Note, the counts for AIM+ are still in the original raw data
-nodes_ = dplyr::filter(nodes_, rootPath != "CD4RO+_AIM+")
+nodes = assignRoot(nodes, rootPaths["TFH"])
+nodes_ = assignRoot(nodes_, rootPaths[c("TFH_AIM++")])
 
 nodes = rbind(nodes, nodes_)
 
-nodes$subset = paste("CD4RO+", nodes$compartment, nodes$pathInCompartment, sep = "/")
+nodes$subset = paste("TFH", nodes$compartment, nodes$pathInCompartment, sep = "/")
 # remove trailing / from subset
 nodes$subset = str_remove(nodes$subset, "/$")
 
@@ -1233,6 +1232,6 @@ matrices[["nodes"]] = nodes
 matrices[["design"]] = design
 
 # save matrices
-save(matrices, file = file.path(processedCountsDir, "CD4RO+.Rdata"))
+save(matrices, file = file.path(processedCountsDir, "TFH.Rdata"))
 
 ```

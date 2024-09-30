@@ -104,7 +104,7 @@ annotations = dplyr::filter(annotations, !is.na(ALId))
 
 ```{r create the design matrix}
 fcsFiles = list.files(file.path(fcsDir, "all_bcell_fcs"), pattern = ".fcs$", full.names = TRUE)
-design = data.frame(fcsFiles = fcsFiles)s
+design = data.frame(fcsFiles = fcsFiles)
 
 design$fcsName = basename(design$fcsFiles)
 design$sampleName = gsub(".fcs", "", design$fcsName)
