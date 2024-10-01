@@ -42,5 +42,6 @@ plot(graph,
      edge.arrow.size = 0.5)
 
 
-# save
+
+get.edge.ids(graph, c("CD4 RO+", "CD4 RO+/CD16+/CRTH2+") )
 
