@@ -2082,3 +2082,186 @@ matrices[["design"]] = design
 save(matrices, file = file.path(processedCountsDir, dataFileName))
 
 ```
+
+### TFH Th17 cells
+
+```{r subset info}
+subsetName = "TFH_Th17"
+subsetNameAntigenSpecific = paste0(subsetName, "_AIM++")
+dataFileName = paste(subsetName, "Rdata", sep = ".")
+
+```
+
+```{r previous}
+# First, we need to add the CXCR5- gate to our data structures
+nodesToAdd = c("CXCR3") # nodes that need to be negated
+
+filterIdpos = paste0(nodesToAdd, "+")
+filterIdneg = paste0(nodesToAdd, "-")
+
+idx = which(gateList$node %in% filterIdpos)
+
+parent = gateList$parent[idx]
+
+flowJoNamePos = paste(parent, filterIdpos, sep = "/")
+flowJoNameNeg = paste(parent, filterIdneg, sep = "/")
+
+# setup the gate that will be inserted
+filterChar = paste0("`!", filterIdpos, "`")
+
+for (i in 1:length(nodesToAdd)) {
+  
+  if (filterIdneg[i] %in% gateList$node) {next}
+  
+  exprs = paste0("!", filterIdpos[i])
+  gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterIdneg[i])))
+  
+  gateList = rbind(gateList, data.frame(flowJoName = flowJoNameNeg[i], node = filterIdneg[i], parent = parent[i], idx = nrow(gateList)+1 ))
+  
+  for (condition_ in unique(design$condition)) {
+    for (batch_ in unique(design$batch)) {
+      gates[[condition_]][[batch_]] = c(gates[[condition_]][[batch_]], gate_)
+    }
+  }
+  
+}
+
+gateList$flowJoName[1:14]
+
+# rootpath
+rootPathGates = rbind(gateList[c(1:11,13,14),], dplyr::filter(gateList, node %in% c("CD4_RO+") )) # root path for the CD4+ RO+ cells
+
+# now add the THF Th17 node
+newNodes = c("CXCR5+", "CXCR3+", "CXCR3-", "CCR6+") # the negative node must be next to the positive of its kind
+rootPathGates = rbind(rootPathGates, gateList[match(newNodes, gateList$node), ])
+
+for (i in 1:length(newNodes)) {
+  idx = which(rootPathGates$node == newNodes[i])
+  if (str_detect(newNodes[i], "-") ) { # if is a negative gate, we will take the root path from two above.
+      rootPathGates$parent[idx] = rootPathGates$parent[idx-1]
+    } else { # else we take the node name
+      rootPathGates$parent[idx] = rootPathGates$flowJoName[idx-1]
+    } 
+  rootPathGates$flowJoName[idx] = paste0(rootPathGates$parent[idx], "/", rootPathGates$node[idx])
+}
+
+print(rootPathGates)
+
+
+# remove markers to gate for
+nodes_to_gate = level1_nodes[!(level1_nodes %in% newNodes)]
+nodes_to_gate = nodes_to_gate[nodes_to_gate != "CXCR3_dim+"] # manually remove the dim
+
+print(nodes_to_gate)
+
+
+# store root paths
+rootPaths[subsetName] = rootPathGates$flowJoName[nrow(rootPathGates)]
+rootPaths[subsetNameAntigenSpecific] = paste0(rootPaths[subsetName], "/", AIMpp_gate$node)
+```
+
+
+```{r set up clean gating sets again}
+gs = getGatingSet(design)
+```
+
+#### global TFH Th17
+
+```{r gate the root path}
+gs = getRootPathTcells(gs, design, gates, rootPathGates)
+```
+
+```{r run IMPACD for globa TFH}
+root_path = rootPaths[subsetName]
+
+gs = gateIMPACD(gs, design, level1_gates, nodes_to_gate, gatemetadata, root_path)
+```
+
+#### antigen specific TFH Th17
+
+```{r gate the root path}
+# Add the AIM+ gate
+AIMpp_gate = dplyr::filter(gateList, node %in% c("CD4_AIM++") )
+
+# add just the AIM++ node
+for (condition_ in unique(design$condition)) {
+  for (batch_ in unique(design$batch)) {
+      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[AIMpp_gate$idx]], parent = root_path)
+  }
+}
+
+root_path = rootPaths[subsetNameAntigenSpecific]
+
+print(root_path)
+```
+
+```{r run IMPACD}
+gs = gateIMPACD(gs, design, level1_gates, nodes_to_gate, gatemetadata, root_path)
+```
+
+#### Process counts 
+```{r summarize counts and save}
+counts = getRawCounts(gs, design)
+
+
+# write counts to an Rdata file
+save(counts, file = file.path(rawCountsDir, dataFileName))
+```
+
+```{r process paths}
+
+# combine with design
+counts = merge(dplyr::select(counts, -condition), design, by.x = "name", by.y = "fcsName")
+# rename column name to fcsName
+colnames(counts)[colnames(counts) == "name"] = "fcsName"
+counts = dplyr::filter(counts, control == FALSE)
+
+# extract the populations
+nodes = data.frame(path = unique(counts$Population))
+nodes$compartment = ifelse(str_detect(nodes$path, "AIM"), "antigen_specific", "global") 
+
+table(nodes$compartment)
+
+
+# split if up into antigen specific ones and global ones
+nodes_ = dplyr::filter(nodes, compartment == "antigen_specific")
+nodes = dplyr::filter(nodes, compartment != "antigen_specific")
+
+nodes = processGatingPaths(nodes, max_depth = 3)
+nodes_ = processGatingPaths(nodes_, max_depth = 3)
+
+names(rootPaths)
+
+nodes = assignRoot(nodes, rootPaths[subsetName])
+nodes_ = assignRoot(nodes_, rootPaths[subsetNameAntigenSpecific])
+
+nodes = rbind(nodes, nodes_)
+
+nodes$subset = paste(subsetName, nodes$compartment, nodes$pathInCompartment, sep = "/")
+# remove trailing / from subset
+nodes$subset = str_remove(nodes$subset, "/$")
+
+nodes$subset[is.na(nodes$rootPath)] = NA
+nodes$compartment[is.na(nodes$rootPath)] = NA
+
+
+counts = merge(counts, nodes, by.x = "Population", by.y = "path")
+# this is also going to remove all of the AIM+ nodes that we didn't use
+
+```
+
+
+```{r turn into matrices}
+
+matrices = convertToMatrix(dplyr::filter(counts, !is.na(subset)), depths = c(0, 1, 2, 3)) # removes the CCR6+ node that is at root depth
+
+# matrices = convertToMatrix(counts, depths = c(0, 1, 2, 3))
+
+matrices[["nodes"]] = nodes
+matrices[["design"]] = design
+
+# save matrices
+save(matrices, file = file.path(processedCountsDir, dataFileName))
+
+```
+
