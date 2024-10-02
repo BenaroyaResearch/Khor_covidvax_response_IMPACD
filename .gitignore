@@ -6,3 +6,4 @@ fcs_files
 .RData
 .Rhistory
 data/**/*.Rdata
+data/**/*.RData
