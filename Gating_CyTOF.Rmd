@@ -190,6 +190,8 @@ trans = list()
 # The /CD16+ gate is not being found in the flowJo workspace. It appears as if this is dangling by itself, so Ill remove it
 
 gateList = dplyr::filter(gateList, flowJoName != "/CD16+")
+# cd3+ also seems to be dangling
+gateList = dplyr::filter(gateList, flowJoName != "/CD14-CD19-/CD3+")
 
 for (iControl in 1:nrow(samples)) {
   batch_ = samples$batch[iControl]
@@ -214,29 +216,37 @@ gates_ = gates[[1]]
 # - e.g. CD14-CD19- this is not a logical gate, instead this a normal rectangular gate it seems
 gates_[[2]]
 # - e.g. DR+11c+- this is a logical gate, not !DR+11c+. 
+gates_[[3]]
 gates_[[4]]
-gates_[[5]]
 # However, notice how it negates the entire "node": !CD14-CD19-/DR+11c+. We will have to change this expression to !DR+11c+
 
 
 
 # Or gates
-gates_[[18]]
+gates_[[17]]
 # This is an or gate, unfortunately, it uses expression for the entire note path as well. So we will need to have to fix these as well
-gates_[[31]]
+gates_[[30]]
 # We can probably split those gates at the "or" character and then build the expression for them
 
 # One thing that appears to be different to our previous run is that we do not need to add additional negative gates, so that is good!
 
+gateList$dependsOn = NA
+
+gateList = as.data.frame(gateList)
+
 # Approach:
 # Loop over the gates, identify the ones that end in "-", and replace the entire expression with the last element of the path
 for (iGate in 1:nrow(gateList)) {
-  if (!str_detect(gateList$node[iGate], "-$")) {next} # skip if doesn't end with -
+  if (!str_detect(gateList$node[iGate], "\\-$")) {next} # skip if doesn't end with -
   if (class(gates[[1]][[iGate]]) != "booleanFilter") {next} # skip if it is not a logical gate, use the first batch to validate that
   
   filterId = gateList$node[iGate]
   # remove the last character
-  filterIdpos = substr(filterId, 1, nchar(filterId) - 1)
+  if (str_detect(gateList$node[iGate], "\\+\\-$")) {
+    filterIdpos = substr(filterId, 1, nchar(filterId) - 1)
+  } else {
+    filterIdpos = str_replace(gateList$node[iGate], "\\-$", "+")
+  }
   
   # Build the not gate
   exprs <- paste0("!", filterIdpos)
@@ -245,6 +255,10 @@ for (iGate in 1:nrow(gateList)) {
   for (iBatch in 1:length(gates)) {
     gates[[iBatch]][[iGate]] = gate_
   }
+  
+  
+  # add gates this gates depends 
+  gateList$dependsOn[iGate] = which(gateList$node == filterIdpos & gateList$parent == gateList$parent[iGate])
   
 }
 
@@ -264,6 +278,8 @@ for (iGate in 1:nrow(gateList)) {
   for (iBatch in 1:length(gates)) {
     gates[[iBatch]][[iGate]] = gate_
   }
+  
+  gateList$dependsOn[iGate] = list(which(gateList$node %in% parents & gateList$parent == gateList$parent[iGate]))
 }
 
 ```
@@ -303,12 +319,14 @@ for (iRow in 1:nrow(design)) {
 
 
 ```{r read in the counts from amber}
-# This time, Amber did not get event counts for all individual files. So instead of making gating sets that contain "all" files, 
-# I can read in her count list first, and then use only samples that she used to build gating sets.
-# This way creating the gating sets will be much faster and I can still make all the comparisons needed
+# Alice provided us with counts for a few nodes. In contrast to Amber's data, this time we do not
+# have counts for all files nor all gates and we will do our validation on a subset of the data.
 
-counts_amber = read_csv("tables/T_cell_root_and_all_pars_counts_D4.csv")
-# Remember, later we will need to replace all paths of NKT with NKT- and TCRgd+ with TCRgd-, Treg with Treg- in the counts_amber data frame
+countsReference = read_csv("tables/CyTOF_validation_hierarchical_gating.csv")
+
+# flowjo added dates to the end of the file names in some cases, let's remove them.
+# remove everything after .fcs in countsReference$sample
+countsReference$sample = gsub("\\.fcs.*", ".fcs", countsReference$sample)
 
 ```
 
@@ -318,36 +336,60 @@ counts_amber = read_csv("tables/T_cell_root_and_all_pars_counts_D4.csv")
 # let's see if we can build the gs objects with flowCore (flowSet() and GatingSet() )
 
 gs = list()
-for (condition_ in unique(design$condition)) {
-  gs[[condition_]] = list()
-}
 
-for (condition_ in unique(design$condition)) {
-  for (batch_ in unique(design$batch)) {
-    samples_ = dplyr::filter(design, condition == condition_, batch == batch_)
-    # add a second filtering step to only keep files that amber tested on
-    samples_ = dplyr::filter(samples_, fcsName %in% counts_amber$sample)
-    
-    
-    print(paste0("group: ", condition_, " batch: ", batch_, " samples: ", nrow(samples_)))
-    flowSet = read.flowSet(samples_$transformedFcs,
-                           truncate_max_range = FALSE)
-    
-    gs[[condition_]][[batch_]] = GatingSet(flowSet)
-  }
+for (batch_ in sort(unique(design$batch))) {
+  samples_ = dplyr::filter(design, batch == batch_)
+  # add a second filtering step to only keep files that amber tested on
+  samples_ = dplyr::filter(samples_, fcsName %in% countsReference$sample)
+  
+  
+  print(paste0(" batch: ", batch_, " samples: ", nrow(samples_)))
+  flowSet = read.flowSet(samples_$transformedFcs,
+                         truncate_max_range = FALSE)
+  
+  gs[[batch_]] = GatingSet(flowSet)
 }
 ```
 
 ### Do gating
+```{r come up with what we need to gate}
+# alice gated down one path, so let's get all the gates:
+path = str_split(colnames(countsReference)[4], "/", simplify = TRUE)
+
+# It seems like all we need to do for this is to gate down to gate number 19.
+# However, the order seems a bit off, so we will do some extra magic. I am going to go back into my 
+# loop that processes the logical gates and add a column that will tell us what other gates those depend on
+
+
+```
+
 
 ```{r gate all the gates amber gave us}
 # this is a bit different than in previous iterations - now, instead of going by "hierarchical" and 
 # "leafs" I am going to just step through sequentially
 
-for (condition_ in unique(design$condition)) {
-  for (batch_ in unique(design$batch)) {
-    for (i in 1:nrow(gateList) ) {
-      gs_pop_add(gs[[condition_]][[batch_]], gates[[condition_]][[batch_]][[i]], parent = gateList$parent[i])
+parent = "root"
+
+
+
+for (batch_ in unique(design$batch)) {
+  for (i in 1:length(path) ) {
+    iGate =  which(gateList$node[c(1:19)] == path[i])
+    
+    # add the gates we depend on
+    if (!is.na(gateList$dependsOn[iGate])) {
+      additionalGates = unlist(gateList$dependsOn[iGate])
+      for (iGate_ in additionalGates) {
+        gs_pop_add(gs[[batch_]], gates[[batch_]][[iGate_]], parent = parent)
+      }
+    }
+    
+    gs_pop_add(gs[[batch_]], gates[[batch_]][[iGate]], parent = parent)
+    
+    if (parent == "root") {
+      parent = paste0("/", gateList$node[iGate])
+    } else {
+      parent = paste0(parent, "/", gateList$node[iGate])
     }
   }
 }
@@ -357,17 +399,15 @@ for (condition_ in unique(design$condition)) {
 ```{r summarize event counts}
 pop_counts = c()
 
-for (condition_ in unique(design$condition)) {
-  for (batch_ in unique(design$batch)) {
-    recompute(gs[[condition_]][[batch_]])
-    
-    pop_counts = rbind(pop_counts, 
-                       gs_pop_get_count_fast(gs[[condition_]][[batch_]], format = "long")
-                       )
-  }
+for (batch_ in unique(design$batch)) {
+  recompute(gs[[batch_]])
+  
+  pop_counts = rbind(pop_counts, 
+                     gs_pop_get_count_fast(gs[[batch_]], format = "long")
+                     )
 }
 
-save(pop_counts, file = "data/Tcell_pop_counts_root_and_all_pars_gating.Rdata")
+save(pop_counts, file = "data/CyTOF_pop_counts_hierarchical_gating.Rdata")
 ```
 
 
