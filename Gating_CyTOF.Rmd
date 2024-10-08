@@ -208,202 +208,69 @@ for (iControl in 1:nrow(samples)) {
 ```
 
 
-```{r explore the NKT gate}
-# The first pass of the validation, I noticed that all gates after NKT are off. So let's go find out what is going on.
-gateList$flowJoName[gateList$node == "NKT"]
-idx = which(gateList$node == "NKT")
-
-gate_ = gates[[1]][[1]][[idx]]
-gate_
-
-# Looking into 2024-04-30_Tpanel-Gating Tree.pdf it seems that NKT and TCRgd+ are both not gates.
-# I don't understand why flowJo is not storing these correctly, but I will add them to the list of nodes
-
-
-```
+```{r correctly handling the special gates}
+gates_ = gates[[1]]
+# This time, there are several different types of not gates:
+# - e.g. CD14-CD19- this is not a logical gate, instead this a normal rectangular gate it seems
+gates_[[2]]
+# - e.g. DR+11c+- this is a logical gate, not !DR+11c+. 
+gates_[[4]]
+gates_[[5]]
+# However, notice how it negates the entire "node": !CD14-CD19-/DR+11c+. We will have to change this expression to !DR+11c+
 
 
 
-```{r handling the not gates NKT}
-# gatesBackup = gates
-# gateListBackup = gateList
-# gates = gatesBackup
-# gateList = gateListBackup
+# Or gates
+gates_[[18]]
+# This is an or gate, unfortunately, it uses expression for the entire note path as well. So we will need to have to fix these as well
+gates_[[31]]
+# We can probably split those gates at the "or" character and then build the expression for them
 
-# first not gate is NKT - instead of separating these,  could write that in a loop/function
-# but since this is the first time doing this, I will do it manually
-idx = which(gateList$node == "NKT")
-gate_ = gates[[1]][[1]][[idx]]
-gate_
+# One thing that appears to be different to our previous run is that we do not need to add additional negative gates, so that is good!
 
-gatesObject = gates[[1]][[1]]
+# Approach:
+# Loop over the gates, identify the ones that end in "-", and replace the entire expression with the last element of the path
+for (iGate in 1:nrow(gateList)) {
+  if (!str_detect(gateList$node[iGate], "-$")) {next} # skip if doesn't end with -
+  if (class(gates[[1]][[iGate]]) != "booleanFilter") {next} # skip if it is not a logical gate, use the first batch to validate that
+  
+  filterId = gateList$node[iGate]
+  # remove the last character
+  filterIdpos = substr(filterId, 1, nchar(filterId) - 1)
+  
+  # Build the not gate
+  exprs <- paste0("!", filterIdpos)
+  gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterId)))
+  
+  for (iBatch in 1:length(gates)) {
+    gates[[iBatch]][[iGate]] = gate_
+  }
+  
+}
 
-
-filterIdpos = "NKT+" 
-filterIdneg = "NKT-"
-
-
-parent = gateList$parent[idx]
-
-flowJoNamePos = paste(parent, filterIdpos, sep = "/")
-flowJoNameNeg = paste(parent, filterIdneg, sep = "/")
-
-# inside the gateList, replace all instances of NKT with NKT-
-# Important: we do this first so that we replace all of them for now, and then we 
-# will replace the one NKT that should be NKT+ but got turned into NKT- with flowJoNamePos
-gateList$flowJoName = gsub("NKT", "NKT-", gateList$flowJoName)
-gateList$parent = gsub("NKT", "NKT-", gateList$parent)
-
-gateList$flowJoName[idx] = flowJoNamePos
-gateList$node[idx] = filterIdpos
-
-# insert NKTgate into the gate list and the gate object
-# we have to insert after the NKT gate to make sure that when we sequentially gate it the NKT+ gate is there
-gateList = rbind(gateList[1:idx,], data.frame(flowJoName = flowJoNameNeg, node = filterIdneg, parent = parent), gateList[(idx+1):nrow(gateList),])
-
-# setup the gate that will be inserted
-filterChar = paste0("`!", filterIdpos, "`")
-filterExpression = parse(text = filterChar)[[1]]
-
-# Build the not gate
-exprs <- paste0("!", filterIdpos)
-gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterIdneg)))
-
-# after updating the gate list, we need to update the gates object
-for (condition_ in unique(design$condition)) {
-  for (batch_ in unique(design$batch)) {
-    # update the filter name of the gate object
-    gatesObject = gates[[condition_]][[batch_]]
-    gatesObject[[idx]]@filterId = filterIdpos
-
-    # insert the additional logical gate into the gates object
-    gatesObject = c(gatesObject[1:idx], list(gate_), gatesObject[(idx+1):length(gatesObject)])
-    
-    gates[[condition_]][[batch_]] = gatesObject
+# Now, fix the or gates:
+for (iGate in 1:nrow(gateList)) {
+  if (!str_detect(gateList$node[iGate], "or")) {next} # skip if doesn't contain key word or
+  if (class(gates[[1]][[iGate]]) != "booleanFilter") {next} # skip if it is not a logical gate
+  
+  filterId = gateList$node[iGate]
+  # remove the last character
+  parents = str_split(filterId, " or ")[[1]]
+  
+  # Build the or gate
+  exprs <- paste0(parents, collapse = "|")
+  gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterId)))
+  
+  for (iBatch in 1:length(gates)) {
+    gates[[iBatch]][[iGate]] = gate_
   }
 }
 
-
 ```
 
-```{r handling the not gates TCRgd}
-# gatesBackup = gates
-# gateListBackup = gateList
-# gates = gatesBackup
-# gateList = gateListBackup
-
-# first not gate is NKT - instead of separating these,  could write that in a loop/function
-# but since this is the first time doing this, I will do it manually
-idx = which(gateList$node == "TCRgd+")
-gate_ = gates[[1]][[1]][[idx]]
-gate_
-
-gatesObject = gates[[1]][[1]]
-
-
-filterIdpos = "TCRgd+" 
-filterIdneg = "TCRgd-"
-
-
-parent = gateList$parent[idx]
-
-flowJoNamePos = paste(parent, filterIdpos, sep = "/")
-flowJoNameNeg = paste(parent, filterIdneg, sep = "/")
-
-# inside the gateList, replace all instances of TCRgd+ with TCRgd-
-gateList$flowJoName = gsub("TCRgd\\+", "TCRgd-", gateList$flowJoName)
-gateList$parent = gsub("TCRgd\\+", "TCRgd-", gateList$parent)
-
-gateList$flowJoName[idx] = flowJoNamePos
-gateList$node[idx] = filterIdpos
-
-# insert TCRgd- into the gate list and the gate object
-# we have to insert after the TCRgd+ gate to make sure that when we sequentially gate it the TCRgd+ gate is there
-gateList = rbind(gateList[1:idx,], data.frame(flowJoName = flowJoNameNeg, node = filterIdneg, parent = parent), gateList[(idx+1):nrow(gateList),])
-
-# setup the gate that will be inserted
-filterChar = paste0("`!", filterIdpos, "`")
-filterExpression = parse(text = filterChar)[[1]]
-
-# Build the not gate
-exprs <- paste0("!", filterIdpos)
-gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterIdneg)))
-
-# after updating the gate list, we need to update the gates object
-for (condition_ in unique(design$condition)) {
-  for (batch_ in unique(design$batch)) {
-    # update the filter name of the gate object
-    gatesObject = gates[[condition_]][[batch_]]
-    gatesObject[[idx]]@filterId = filterIdpos
-
-    # insert the additional logical gate into the gates object
-    gatesObject = c(gatesObject[1:idx], list(gate_), gatesObject[(idx+1):length(gatesObject)])
-    
-    gates[[condition_]][[batch_]] = gatesObject
-  }
-}
-```
-
-```{r handling the not gates Treg}
-# gatesBackup = gates
-# gateListBackup = gateList
-# gates = gatesBackup
-# gateList = gateListBackup
-
-# first not gate is NKT - instead of separating these,  could write that in a loop/function
-# but since this is the first time doing this, I will do it manually
-idx = which(gateList$node == "Treg")
-gate_ = gates[[1]][[1]][[idx]]
-gate_
-
-gatesObject = gates[[1]][[1]]
-
-
-filterIdpos = "Treg+" 
-filterIdneg = "Treg-"
-
-
-parent = gateList$parent[idx]
-
-flowJoNamePos = paste(parent, filterIdpos, sep = "/")
-flowJoNameNeg = paste(parent, filterIdneg, sep = "/")
-
-# inside the gateList, replace all instances of the original form to the negative
-gateList$flowJoName = gsub("Treg", "Treg-", gateList$flowJoName)
-gateList$parent = gsub("Treg", "Treg-", gateList$parent)
-
-gateList$flowJoName[idx] = flowJoNamePos
-gateList$node[idx] = filterIdpos
-
-# insert TCRgd- into the gate list and the gate object
-# we have to insert after the TCRgd+ gate to make sure that when we sequentially gate it the TCRgd+ gate is there
-gateList = rbind(gateList[1:idx,], data.frame(flowJoName = flowJoNameNeg, node = filterIdneg, parent = parent), gateList[(idx+1):nrow(gateList),])
-
-# setup the gate that will be inserted
-filterChar = paste0("`!", filterIdpos, "`")
-filterExpression = parse(text = filterChar)[[1]]
-
-# Build the not gate
-exprs <- paste0("!", filterIdpos)
-gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterIdneg)))
-
-# after updating the gate list, we need to update the gates object
-for (condition_ in unique(design$condition)) {
-  for (batch_ in unique(design$batch)) {
-    # update the filter name of the gate object
-    gatesObject = gates[[condition_]][[batch_]]
-    gatesObject[[idx]]@filterId = filterIdpos
-
-    # insert the additional logical gate into the gates object
-    gatesObject = c(gatesObject[1:idx], list(gate_), gatesObject[(idx+1):length(gatesObject)])
-    
-    gates[[condition_]][[batch_]] = gatesObject
-  }
-}
-```
 
 ```{r reset index of gate list}
-# make the rownames clean numeric again
+# make the rownames clean numeric again, not really needed here since we didn't reinject gates, but 
 rownames(gateList) = NULL
 gateList$idx = 1:nrow(gateList)
 ```
@@ -413,17 +280,12 @@ gateList$idx = 1:nrow(gateList)
 
 
 ```{r transform fcs files}
-fcs_transformed_directory = file.path(fcsDir, "transformed_flow_data", "T_cell_panel")
+fcs_transformed_directory = file.path(fcsDir, "transformed_flow_data", "CyTOF")
+dir.create(fcs_transformed_directory)
 
 design$transformedFcs = file.path(fcs_transformed_directory, design$fcsName)
 
 # The first time I analyze this data set, I am actually loading and transforming the data
-
-paths_ = unique(dirname(design$transformedFcs))
-for (path_ in paths_) {
-  dir.create(path_, showWarnings = F, recursive = T)
-}
-
 # Everytime we get a new gating set/workspace, we need to transform the fcs files again.
 for (iRow in 1:nrow(design)) {
   print(iRow)
@@ -432,7 +294,7 @@ for (iRow in 1:nrow(design)) {
   }
   ff = read.FCS(design$fcsFiles[iRow], truncate_max_range = TRUE)
   # ff = read.FCS(design$fcs_file[iRow], truncate_max_range = FALSE)
-  ff_t = flowCore::transform(ff, trans[[design$condition[iRow]]][[design$batch[iRow]]])
+  ff_t = flowCore::transform(ff, trans[[ design$batch[iRow] ]])
   
   write.FCS(ff_t, file = design$transformedFcs[iRow])
 }
