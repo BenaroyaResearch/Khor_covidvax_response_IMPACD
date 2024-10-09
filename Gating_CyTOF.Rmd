@@ -34,6 +34,8 @@ dir.create(processedCountsDir, recursive = T, showWarnings = F)
 ```
 
 ```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
+
+library(ggcyto)
 library(tidyverse)
 library(data.table)
 library(knitr)
@@ -509,25 +511,40 @@ merged_pop_counts = dplyr::filter(merged_pop_counts, !is.na(countFlowJo))
 
 unique(merged_pop_counts$population)
 
+merged_pop_counts = merge(merged_pop_counts, design, by = "fcsName")
+
 ```
 
 ```{r visualize results}
-ggplot(merged_pop_counts, aes(x = countR, y = countFlowJo, color = fcsName)) +
+ggplot(merged_pop_counts, aes(x = countR, y = countFlowJo, color = control) ) +
   geom_point() +
   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
   facet_wrap(~population, scales = "free") +
   theme_bw() +
   # reduce fontsize
   # theme(text = element_text(size = 8)) +
-  labs(x = "counts R", y = "counts flowJo") + 
+  labs(x = "counts R", y = "counts flowJo") 
   # dont show legend
-  theme(legend.position = "none")
+  # theme(legend.position = "none")
 
-# The first pass, I noticed that all gates after NKT are off. So let's go find out what is going on.
+# The first pass, I noticed that the logical gate appears to be off
 
 
 ggsave("plots/CyTOF/validation/hierarchical.pdf", width = 12, height = 4, units = "in")
 ggsave("plots/CyTOF/validation/hierarchical.png", width = 12, height = 4, units = "in")
+```
+
+
+```{r plot the gate}
+library(ggcyto)
+p <- ggcyto(gs[[1]][1], aes(x = `Gd155Di`, y = `Er167Di`), subset = "root")
+p
+
+autoplot(gs_flowJo[[1]], "CD14-CD19-", bins = 64)
+
+p + geom_hex(bins = 64) + scale_fill_viridis_c()
+
+
 ```
 
 
