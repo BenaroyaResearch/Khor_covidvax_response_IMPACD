@@ -80,7 +80,7 @@ summary(ws)
 
 gs_flowJo = flowjo_to_gatingset(ws, 
                                   skip_faulty_gate = TRUE, 
-                                  name = 2,
+                                  name = 1,
                                   path = file.path(fcsDir, "Data_Locked_2024-10-02/All Debarcoded Fcs"))
 
 plot(gs_flowJo)
@@ -142,6 +142,10 @@ table(design$control)
 ```{r add batch ID to design matrix}
 # add batch ID to design matrix:
 design$batch = as.numeric(gsub(".*B([0-9]+).*", "\\1", design$sampleName))
+table(design$batch)
+
+# sort by batch and then by testId
+design = design[order(design$batch, design$ALId),]
 
 ```
 
@@ -174,8 +178,9 @@ samples$fcsName = gsub(".fcs_.*", ".fcs", samples$flowJoName)
 
 samples = merge(samples, design, by = "fcsName")
 
+table(samples$batch)
 
-table(samples$patientType, samples$batch)
+samples = samples[order(samples$batch),]
 
 ```
 
@@ -309,6 +314,7 @@ for (iRow in 1:nrow(design)) {
   if (file.exists(design$transformedFcs[iRow])) {
     next
   }
+  # if (design$batch[iRow] < 15) {next}
   ff = read.FCS(design$fcsFiles[iRow], truncate_max_range = TRUE)
   # ff = read.FCS(design$fcs_file[iRow], truncate_max_range = FALSE)
   ff_t = flowCore::transform(ff, trans[[ design$batch[iRow] ]])
@@ -382,7 +388,7 @@ gateList$cellType = ifelse(str_detect(gateList$flowJoName, "CD4"), "CD4",
 for (batch_ in unique(design$batch)) {
   parent = "root"
   for (i in 1:length(sharedPath) ) {
-    iGate =  which(gateList$node == path[i])
+    iGate =  which(gateList$node == sharedPath[i])
     
     # add the gates we depend on
     if (!is.na(gateList$dependsOn[iGate])) {
@@ -431,32 +437,6 @@ for (batch_ in unique(design$batch)) {
   }
 }
 
-sharedRoot = parent
-# gate the first path
-for (batch_ in unique(design$batch)) {
-  parent = sharedRoot
-  for (i in 1:length(extra1) ) {
-    iGate =  which(gateList$node == extra1[i] & gateList$cellType == "CD8")
-    
-    # add the gates we depend on
-    if (!is.na(gateList$dependsOn[iGate])) {
-      additionalGates = unlist(gateList$dependsOn[iGate])
-      for (iGate_ in additionalGates) {
-        idx = gateList$idx[iGate_]
-        gs_pop_add(gs[[batch_]], gates[[batch_]][[idx]], parent = parent)
-      }
-    }
-    
-    idx = gateList$idx[iGate]
-    gs_pop_add(gs[[batch_]], gates[[batch_]][[idx]], parent = parent)
-    
-    if (parent == "root") {
-      parent = paste0("/", gateList$node[iGate])
-    } else {
-      parent = paste0(parent, "/", gateList$node[iGate])
-    }
-  }
-}
 
 # gate the second path
 for (batch_ in unique(design$batch)) {
