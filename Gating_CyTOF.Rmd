@@ -585,3 +585,226 @@ flowJoCounts =   gs_pop_get_count_fast(gs_flowJo[[batch_]], format = "long")
 
 ```
 
+## Modifiers gating
+
+### Validate gate names, coordinates and populations
+
+#### Load workspace and set up design
+```{r load flowJo workspace}
+wsfile = file.path(fcsDir, "Data_Locked_2024-10-02/240530_DS_BatchICs_SingleGatesOnly.wsp")
+ws = open_flowjo_xml(wsfile)
+
+summary(ws)
+
+gs_flowJo = flowjo_to_gatingset(ws, 
+                                  skip_faulty_gate = TRUE, 
+                                  name = 1,
+                                  path = file.path(fcsDir, "Data_Locked_2024-10-02/All Debarcoded Fcs"))
+
+plot(gs_flowJo)
+
+
+# nodelist = gs_get_pop_paths(gs_flowJo, path = 1)
+nodelistModifiers = gs_get_pop_paths(gs_flowJo, path = "full")
+print(nodelistModifiers)
+
+```
+
+### Setup gates
+
+
+```{r try to work through the gating}
+gateList$type = "hierarchical"
+
+gateListModifiers = data.frame(flowJoName = nodelistModifiers)
+
+
+
+# str split flowJoName by "/" and take the last element
+gateListModifiers$node = sapply(strsplit(gateListModifiers$flowJoName, "/"), function(x) x[length(x)])
+gateListModifiers$parent = "root"
+
+gateListModifiers = dplyr::filter(gateListModifiers, node != "root")
+
+```
+
+
+```{r get gates and transformations}
+# get the controls
+samples = data.frame(flowJoName = sampleNames(gs_flowJo) )
+# remove the _95977 from exp_D_MN_B04_IC04.fcs_95977, etc
+samples$fcsName = gsub(".fcs_.*", ".fcs", samples$flowJoName)
+
+samples = merge(samples, design, by = "fcsName")
+
+table(samples$batch)
+
+samples = samples[order(samples$batch),]
+
+```
+
+```{r generate gate and transformer lists}
+# start building out gates
+
+# IMPORTANT: the first time I ran the evaluation I had issues with the not gates. I will correctly handle them in the next section. HOWEVER - the big problem is how they are coming out of the workspace, eg. NKT in the gating paths should actually be NKT- and the gate that has filterId NKT is actually NKT+! So I am going to have to fix the gate names in the gating objects, but more importantly, we will have to replace all the NKTs in paths to NKT-. And it gets even worse TCRgd+ in the gating paths is actually TCRgd- and the gate that has filterId TCRgd+ is actually TCRgd+! So I will have to fix that as well. 
+
+gatesModifiers = list()
+transModifiers = list()
+
+
+for (iControl in 1:nrow(samples)) {
+  batch_ = samples$batch[iControl]
+  
+  #Get the gates for this condition and batch
+  gates_ = list()
+  for (i in 1:nrow(gateListModifiers)) {
+    gates_[[i]] = gs_pop_get_gate(gs_flowJo, gateListModifiers$flowJoName[i])[[iControl]]
+  }
+  gatesModifiers[[batch_]] = gates_
+  
+  # Get transformations for this condition and batch
+  trans_ = gh_get_transformations(gs_flowJo[[iControl]])
+  transModifiers[[batch_]] <- transformList(from = names(trans_), trans_)
+}
+
+```
+
+
+```{r correctly handling the special gates}
+gates_ = gatesModifiers[[1]]
+
+gates_
+# All gates are rectangular gates, so nothing to do here for now 
+
+
+gateListModifiers$dependsOn = NA
+
+rownames(gateListModifiers) = NULL
+gateListModifiers$idx = 1:nrow(gateListModifiers)
+```
+
+
+### Transform fcs and setup validation gating sets
+
+
+```{r read in the counts from amber}
+# Alice provided us with counts for a few nodes. In contrast to Amber's data, this time we do not
+# have counts for all files nor all gates and we will do our validation on a subset of the data.
+
+countsReference = read_csv("tables/CyTOF_validation_modifiers.csv")
+
+# flowjo added dates to the end of the file names in some cases, let's remove them.
+# remove everything after .fcs in countsReference$sample
+countsReference$sample = gsub("\\.fcs.*", ".fcs", countsReference$sample)
+
+```
+
+```{r setup gating sets}
+# After organizing the gates, we need to organize the fcs files into gating sets
+# instead of making folders and using symboling links (cyto_setup needs a folder to read files in)
+# let's see if we can build the gs objects with flowCore (flowSet() and GatingSet() )
+
+gs = list()
+
+for (batch_ in sort(unique(design$batch))) {
+  samples_ = dplyr::filter(design, batch == batch_)
+  # add a second filtering step to only keep files that amber tested on
+  samples_ = dplyr::filter(samples_, fcsName %in% countsReference$sample)
+  
+  
+  print(paste0(" batch: ", batch_, " samples: ", nrow(samples_)))
+  flowSet = read.flowSet(samples_$transformedFcs,
+                         truncate_max_range = FALSE)
+  
+  gs[[batch_]] = GatingSet(flowSet)
+}
+```
+
+### Do gating
+
+
+```{r gate all the gates amber gave us}
+# this is a bit different than in previous iterations - now, instead of going by "hierarchical" and 
+# "leafs" I am going to just step through sequentially
+
+
+# gate the shared path
+for (batch_ in unique(design$batch)) {
+  parent = "root"
+  for (i in 1:nrow(gateListModifiers) ) {
+
+    idx = gateListModifiers$idx[i]
+    gs_pop_add(gs[[batch_]], gatesModifiers[[batch_]][[idx]], parent = parent)
+  }
+}
+```
+
+
+```{r count pops}
+pop_counts = c()
+
+for (batch_ in unique(design$batch)) {
+  recompute(gs[[batch_]])
+  
+  pop_counts = rbind(pop_counts, 
+                     gs_pop_get_count_fast(gs[[batch_]], format = "long")
+                     )
+}
+
+save(pop_counts, file = "data/CyTOF_pop_counts_single_gates_gating.Rdata")
+```
+
+
+### Validation with FlowJO counts
+```{r compare the results to Ambers counts}
+
+merged_pop_counts_ = dplyr::select(pop_counts, fcsName = name, population = Population, countR = Count)
+
+countsReference = countsReference %>% 
+  pivot_longer(-sample, names_to = "population", values_to = "countFlowJo")
+
+countsReference = dplyr::select(countsReference, fcsName = sample, population, countFlowJo = countFlowJo)
+
+# flowJo counts are missing the leading /
+symdiff(countsReference$population, merged_pop_counts_$population)
+
+countsReference$population = paste0("/", countsReference$population)
+
+# now we should have all the counts
+symdiff(countsReference$population, merged_pop_counts_$population)
+
+merged_pop_counts = left_join(merged_pop_counts_, countsReference, by = c("fcsName", "population"))
+
+# removing amber counts with NA, will remove the PB+ nodes
+merged_pop_counts = dplyr::filter(merged_pop_counts, !is.na(countFlowJo))
+
+unique(merged_pop_counts$population)
+
+merged_pop_counts = merge(merged_pop_counts, design, by = "fcsName")
+
+# remove leading / from population
+merged_pop_counts$population = gsub("^/", "", merged_pop_counts$population)
+unique(merged_pop_counts$population)
+
+```
+
+```{r visualize results}
+merged_pop_counts$delta = merged_pop_counts$countR - merged_pop_counts$countFlowJo
+
+ggplot(merged_pop_counts, aes(x = countR, y = countFlowJo, color = as.factor(batch)) ) +
+  geom_point() +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+  facet_wrap(~population, scales = "free") +
+  theme_bw() +
+  # reduce fontsize
+  # theme(text = element_text(size = 8)) +
+  labs(x = "counts R", y = "counts flowJo", color = "batch", title = "Validation of single gates") +
+  theme(legend.position = "right")
+
+# The first pass, I noticed that the logical gate appears to be off
+
+
+ggsave("plots/CyTOF/validation/single_gates.pdf", width = 15, height = 10, units = "in")
+ggsave("plots/CyTOF/validation/single_gates.png", width = 15, height = 10, units = "in")
+
+```
