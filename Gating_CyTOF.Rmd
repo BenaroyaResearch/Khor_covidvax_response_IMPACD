@@ -71,20 +71,18 @@ opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=F
 
 # Full CyTOF data
 
-## Hierarchical gating
-
-### Validate gate names, coordinates and populations
+## Validate gate names, coordinates and populations
 
 #### Load workspace and set up design
 ```{r load flowJo workspace}
-wsfile = file.path(fcsDir, "Data_Locked_2024-10-02/240529_DS_BatchICs_HierarchyBatchAdjusted_AEW_BK_Edited_2024-09-26.wsp")
+wsfile = file.path(fcsDir, "Data_Locked_2024-10-10/240529_DS_AllSamples_AEW_BK_Edited_2024-09-26_Counts_AND_GATES.wsp")
 ws = open_flowjo_xml(wsfile)
 
 summary(ws)
 
 gs_flowJo = flowjo_to_gatingset(ws, 
                                   skip_faulty_gate = TRUE, 
-                                  name = 1,
+                                  name = 2,
                                   path = file.path(fcsDir, "Data_Locked_2024-10-02/All Debarcoded Fcs"))
 
 plot(gs_flowJo)
