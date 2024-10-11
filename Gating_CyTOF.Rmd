@@ -580,8 +580,8 @@ ggcyto(gs_flowJo[[batch_]] , aes_string(lights[1],lights[2]), subset = "/CD14-CD
 # They look more or less identical to me!
 x = dplyr::filter(merged_pop_counts, batch == batch_)
 
-recompute(gs_flowJo[[batch_]])
-flowJoCounts =   gs_pop_get_count_fast(gs_flowJo[[batch_]], format = "long")
+# recompute(gs_flowJo[[batch_]])
+# flowJoCounts =   gs_pop_get_count_fast(gs_flowJo[[batch_]], format = "long")
 
 ```
 
