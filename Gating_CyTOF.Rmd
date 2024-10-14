@@ -501,7 +501,7 @@ ggplot(merged_pop_counts, aes(x = countR, y = countFlowJo, color = as.factor(bat
   # reduce fontsize
   # theme(text = element_text(size = 8)) +
   labs(x = "counts R", y = "counts flowJo", color = "batch") +
-  theme(legend.position = "bottom")
+  theme(legend.position = "right")
 
 # The first pass, I noticed that the logical gate appears to be off
 
