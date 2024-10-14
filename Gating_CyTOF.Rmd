@@ -506,8 +506,8 @@ ggplot(merged_pop_counts, aes(x = countR, y = countFlowJo, color = as.factor(bat
 # The first pass, I noticed that the logical gate appears to be off
 
 
-ggsave("plots/CyTOF/validation/hierarchical.pdf", width = 12, height = 4, units = "in")
-ggsave("plots/CyTOF/validation/hierarchical.png", width = 12, height = 4, units = "in")
+ggsave("plots/CyTOF/validation/hierarchical.pdf", width = 22, height = 15, units = "in")
+ggsave("plots/CyTOF/validation/hierarchical.png", width = 22, height = 15, units = "in")
 
 ```
 
@@ -524,15 +524,15 @@ ggplot(dplyr::filter(merged_pop_counts, population %in% sus$population), aes(x =
   theme_bw() +
   # reduce fontsize
   # theme(text = element_text(size = 8)) +
-  labs(x = "counts R", y = "counts flowJo") + 
+  labs(x = "counts R", y = "counts flowJo", color = "batch") + 
   # dont show legend
-  theme(legend.position = "bottom")
+  theme(legend.position = "right")
 
 # This time, 	
 # /CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+/RA+-/Q2: 155Gd_CD62L+ , 167Er_CD27+
 # seems to be off
-ggsave("plots/CyTOF/validation/hierarchical_mismatches.pdf", width = 12, height = 4, units = "in")
-ggsave("plots/CyTOF/validation/hierarchical_mismatches.png", width = 12, height = 4, units = "in")
+ggsave("plots/CyTOF/validation/hierarchical_mismatches.pdf", width = 16, height = 10, units = "in")
+ggsave("plots/CyTOF/validation/hierarchical_mismatches.png", width = 16, height = 10, units = "in")
 ```
 
 
