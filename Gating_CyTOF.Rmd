@@ -525,24 +525,26 @@ ggsave("plots/CyTOF/validation/hierarchical.png", width = 22, height = 15, units
 
 
 ```{r exploring the differences}
-sus = dplyr::filter(merged_pop_counts, abs(delta) > 100)
-
-# make the same plot, but add the batch Id to points for which abs(delta) > 100
-ggplot(dplyr::filter(merged_pop_counts, population %in% sus$population), aes(x = countR, y = countFlowJo, color = as.factor(batch), label = ifelse(abs(delta) > 100, as.character(batch), "")) ) +
-  geom_point() +
-  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
-  geom_text_repel() +
-  facet_wrap(~population, scales = "free") +
-  theme_bw() +
-  # reduce fontsize
-  # theme(text = element_text(size = 8)) +
-  labs(x = "counts R", y = "counts flowJo", color = "batch") + 
-  # dont show legend
-  theme(legend.position = "right")
-
-
-ggsave("plots/CyTOF/validation/hierarchical_mismatches.pdf", width = 16, height = 10, units = "in")
-ggsave("plots/CyTOF/validation/hierarchical_mismatches.png", width = 16, height = 10, units = "in")
+# Tracking down mismatches we had during the second pass - turns out nodes following RA+- and RA+ were mixed up:
+# /CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+/RA+-/Q2: 155Gd_CD62L+ , 167Er_CD27+ used the Q2: 155Gd_CD62L+ , 167Er_CD27+ gate for RA+
+# sus = dplyr::filter(merged_pop_counts, abs(delta) > 100)
+# 
+# # make the same plot, but add the batch Id to points for which abs(delta) > 100
+# ggplot(dplyr::filter(merged_pop_counts, population %in% sus$population), aes(x = countR, y = countFlowJo, color = as.factor(batch), label = ifelse(abs(delta) > 100, as.character(batch), "")) ) +
+#   geom_point() +
+#   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
+#   geom_text_repel() +
+#   facet_wrap(~population, scales = "free") +
+#   theme_bw() +
+#   # reduce fontsize
+#   # theme(text = element_text(size = 8)) +
+#   labs(x = "counts R", y = "counts flowJo", color = "batch") + 
+#   # dont show legend
+#   theme(legend.position = "right")
+# 
+# 
+# ggsave("plots/CyTOF/validation/hierarchical_mismatches.pdf", width = 16, height = 10, units = "in")
+# ggsave("plots/CyTOF/validation/hierarchical_mismatches.png", width = 16, height = 10, units = "in")
 # This time, 	
 # /CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+/RA+-/Q2: 155Gd_CD62L+ , 167Er_CD27+
 # seems to be off
