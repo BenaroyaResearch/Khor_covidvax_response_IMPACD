@@ -359,17 +359,22 @@ for (batch_ in sort(unique(design$batch))) {
 
 ### Do gating
 ```{r come up with what we need to gate}
-# alice gated down one path, so let's get all the gates:
-path1 = as.vector(str_split(colnames(countsReference)[2], "/", simplify = TRUE))
-path2 = as.vector(str_split(colnames(countsReference)[3], "/", simplify = TRUE))
-path3 = as.vector(str_split(colnames(countsReference)[4], "/", simplify = TRUE))
-# we will have to follow down to different branches, the first is the share path between all:
+# after reexport of the cytof data, alice added multiple new paths
+# these are the ones we want to gate for:
+# CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-/RA+/Q1: 155Gd_CD62L- , 167Er_CD27+ or Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm
+# CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+/RA+-/Q2: 155Gd_CD62L+ , 167Er_CD27+
+# CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+/RA+/Q1: 155Gd_CD62L- , 167Er_CD27+ or Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm
+# /CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-/RA+-/Q2: 155Gd_CD62L+ , 167Er_CD27+
+# If we gate for these nodes, we should also cover all the other nodes that alice exported as they are part of those paths
+
+paths = list()
+paths[[1]] = as.vector(str_split("CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-/RA+/Q1: 155Gd_CD62L- , 167Er_CD27+ or Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm", "/", simplify = TRUE))
+paths[[2]] = as.vector(str_split("CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+/RA+-/Q2: 155Gd_CD62L+ , 167Er_CD27+", "/", simplify = TRUE))
+paths[[3]] = as.vector(str_split("CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+/RA+/Q1: 155Gd_CD62L- , 167Er_CD27+ or Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm", "/", simplify = TRUE))
+paths[[4]] = as.vector(str_split("CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-/RA+-/Q2: 155Gd_CD62L+ , 167Er_CD27+", "/", simplify = TRUE))
 
 
-sharedPath = intersect(path2, path3)
-
-extra1 = setdiff(path2, sharedPath)
-extra2 = setdiff(path3, sharedPath)
+# Instead of splitting it up and gating shared features first, I am going to implement a check to see if the gate to be added already exists, and then will skip it
 
 ```
 
@@ -383,82 +388,51 @@ extra2 = setdiff(path3, sharedPath)
 gateList$cellType = ifelse(str_detect(gateList$flowJoName, "CD4"), "CD4", 
                            ifelse(str_detect(gateList$flowJoName, "CD8"), "CD8", NA))
 
-# gate the shared path
-for (batch_ in unique(design$batch)) {
-  parent = "root"
-  for (i in 1:length(sharedPath) ) {
-    iGate =  which(gateList$node == sharedPath[i])
-    
-    # add the gates we depend on
-    if (!is.na(gateList$dependsOn[iGate])) {
-      additionalGates = unlist(gateList$dependsOn[iGate])
-      for (iGate_ in additionalGates) {
-        idx = gateList$idx[iGate_]
-        gs_pop_add(gs[[batch_]], gates[[batch_]][[idx]], parent = parent)
-      }
-    }
-    
-    idx = gateList$idx[iGate]
-    gs_pop_add(gs[[batch_]], gates[[batch_]][[idx]], parent = parent)
-    
-    if (parent == "root") {
-      parent = paste0("/", gateList$node[iGate])
-    } else {
-      parent = paste0(parent, "/", gateList$node[iGate])
-    }
-  }
-}
 
-sharedRoot = parent
-# gate the shared path
-for (batch_ in unique(design$batch)) {
-  parent = sharedRoot
-  for (i in 1:length(extra1) ) {
-    iGate =  which(gateList$node == extra1[i] & gateList$cellType == "CD8")
-    
-    # add the gates we depend on
-    if (!is.na(gateList$dependsOn[iGate])) {
-      additionalGates = unlist(gateList$dependsOn[iGate])
-      for (iGate_ in additionalGates) {
-        idx = gateList$idx[iGate_]
-        gs_pop_add(gs[[batch_]], gates[[batch_]][[idx]], parent = parent)
-      }
-    }
-    
-    idx = gateList$idx[iGate]
-    gs_pop_add(gs[[batch_]], gates[[batch_]][[idx]], parent = parent)
-    
-    if (parent == "root") {
-      parent = paste0("/", gateList$node[iGate])
-    } else {
-      parent = paste0(parent, "/", gateList$node[iGate])
-    }
+add_new_node = function(gs, node, gate, parent) {
+  if (parent == "root") {
+    nodeToAdd = paste0("/", node)
+  } else {
+    nodeToAdd = paste0(parent, "/", node)
   }
+  
+  existingNodes = gs_get_pop_paths(gs, path = "full")
+
+  if (nodeToAdd %in% existingNodes) {return (nodeToAdd)}
+
+  gs_pop_add(gs, gate, parent = parent)
+
+  return(nodeToAdd)
 }
 
 
-# gate the second path
-for (batch_ in unique(design$batch)) {
-  parent = sharedRoot
-  for (i in 1:length(extra2) ) {
-    iGate =  which(gateList$node == extra2[i] & gateList$cellType == "CD4")
+# gate the shared path
+for (iPath in 1:length(paths)) {
+  for (batch_ in unique(design$batch)) {
+    parent = "root"
+    for (i in 1:length(paths[[iPath]]) ) {
+      
+      cellType_ = ifelse(str_detect(parent, "CD4"), "CD4", 
+                        ifelse(str_detect(parent, "CD8"), "CD8", NA))
+      
+      iGate = ifelse(is.na(cellType_),  which(gateList$node == paths[[iPath]][i]), 
+                                        which(gateList$node == paths[[iPath]][i] & gateList$cellType == cellType_)
+                     )
     
-    # add the gates we depend on
-    if (!is.na(gateList$dependsOn[iGate])) {
-      additionalGates = unlist(gateList$dependsOn[iGate])
-      for (iGate_ in additionalGates) {
-        idx = gateList$idx[iGate_]
-        gs_pop_add(gs[[batch_]], gates[[batch_]][[idx]], parent = parent)
+      node = gateList$node[iGate]
+     
+      # add the gates we depend on
+      if (!is.na(gateList$dependsOn[iGate])) {
+        additionalGates = unlist(gateList$dependsOn[iGate])
+        for (iGate_ in additionalGates) {
+          idx = gateList$idx[iGate_]
+          additionalNode_ = add_new_node(gs[[batch_]], gateList$node[iGate_], gates[[batch_]][[idx]], parent)
+        }
       }
-    }
-    
-    idx = gateList$idx[iGate]
-    gs_pop_add(gs[[batch_]], gates[[batch_]][[idx]], parent = parent)
-    
-    if (parent == "root") {
-      parent = paste0("/", gateList$node[iGate])
-    } else {
-      parent = paste0(parent, "/", gateList$node[iGate])
+      
+      idx = gateList$idx[iGate]
+      
+      parent = add_new_node(gs[[batch_]], gateList$node[iGate], gates[[batch_]][[idx]], parent)
     }
   }
 }
@@ -486,22 +460,22 @@ save(pop_counts, file = "data/CyTOF_pop_counts_hierarchical_gating.Rdata")
 
 merged_pop_counts_ = dplyr::select(pop_counts, fcsName = name, population = Population, countR = Count)
 
-countsReference = countsReference %>% 
+countsReferenceLong = countsReference %>% 
   pivot_longer(-sample, names_to = "population", values_to = "countFlowJo")
 
-countsReference = dplyr::select(countsReference, fcsName = sample, population, countFlowJo = countFlowJo)
+countsReferenceLong = dplyr::select(countsReferenceLong, fcsName = sample, population, countFlowJo = countFlowJo)
 
 # ambers counts are missing the leading /
-symdiff(countsReference$population, merged_pop_counts_$population)
+symdiff(countsReferenceLong$population, merged_pop_counts_$population)
 
-countsReference$population = paste0("/", countsReference$population)
+countsReferenceLong$population = paste0("/", countsReferenceLong$population)
 
 # now we should only have "/Count" missing. this would be equal to our "root"
 # and also the PB+ gate (which Amber did not write out)
-symdiff(countsReference$population, merged_pop_counts_$population)
+symdiff(countsReferenceLong$population, merged_pop_counts_$population)
 
 
-merged_pop_counts = left_join(merged_pop_counts_, countsReference, by = c("fcsName", "population"))
+merged_pop_counts = left_join(merged_pop_counts_, countsReferenceLong, by = c("fcsName", "population"))
 
 # removing amber counts with NA, will remove the PB+ nodes
 merged_pop_counts = dplyr::filter(merged_pop_counts, !is.na(countFlowJo))
@@ -509,6 +483,10 @@ merged_pop_counts = dplyr::filter(merged_pop_counts, !is.na(countFlowJo))
 unique(merged_pop_counts$population)
 
 merged_pop_counts = merge(merged_pop_counts, design, by = "fcsName")
+
+
+# find the populations Alice has that I am missing
+setdiff(unique(countsReferenceLong$population), unique(merged_pop_counts$population))
 
 ```
 
