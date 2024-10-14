@@ -82,7 +82,7 @@ summary(ws)
 
 gs_flowJo = flowjo_to_gatingset(ws, 
                                   skip_faulty_gate = TRUE, 
-                                  name = 2,
+                                  name = 1,
                                   path = file.path(fcsDir, "Data_Locked_2024-10-02/All Debarcoded Fcs"))
 
 plot(gs_flowJo)
@@ -166,9 +166,13 @@ gateList$node = sapply(strsplit(gateList$flowJoName, "/"), function(x) x[length(
 gateList$parent = sapply(strsplit(gateList$flowJoName, "/"), function(x) paste0(x[1:(length(x) - 1)], collapse = "/"))
 gateList$parent[gateList$parent == ""] = "root"
 
+
+gateList = dplyr::filter(gateList, flowJoName != "/CD16+")
+# cd3+ also seems to be dangling
+gateList = dplyr::filter(gateList, flowJoName != "/CD14-CD19-/CD3+")
+
 gateList = dplyr::filter(gateList, node != "root")
 
-"CD14-CD19-/DR+11c+-/pDC-/CD3+"
 ```
 
 
@@ -189,16 +193,9 @@ samples = samples[order(samples$batch),]
 ```{r generate gate and transformer lists}
 # start building out gates
 
-# IMPORTANT: the first time I ran the evaluation I had issues with the not gates. I will correctly handle them in the next section. HOWEVER - the big problem is how they are coming out of the workspace, eg. NKT in the gating paths should actually be NKT- and the gate that has filterId NKT is actually NKT+! So I am going to have to fix the gate names in the gating objects, but more importantly, we will have to replace all the NKTs in paths to NKT-. And it gets even worse TCRgd+ in the gating paths is actually TCRgd- and the gate that has filterId TCRgd+ is actually TCRgd+! So I will have to fix that as well. 
-
 gates = list()
 trans = list()
 
-# The /CD16+ gate is not being found in the flowJo workspace. It appears as if this is dangling by itself, so Ill remove it
-
-gateList = dplyr::filter(gateList, flowJoName != "/CD16+")
-# cd3+ also seems to be dangling
-gateList = dplyr::filter(gateList, flowJoName != "/CD14-CD19-/CD3+")
 
 for (iControl in 1:nrow(samples)) {
   batch_ = samples$batch[iControl]
