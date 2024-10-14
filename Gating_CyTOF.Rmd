@@ -388,6 +388,10 @@ paths[[4]] = as.vector(str_split("CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+
 gateList$cellType = ifelse(str_detect(gateList$flowJoName, "CD4"), "CD4", 
                            ifelse(str_detect(gateList$flowJoName, "CD8"), "CD8", NA))
 
+# Also add RA information
+gateList$RA = ifelse(str_detect(gateList$flowJoName, "RA\\+-"), "RA+-", 
+                     ifelse(str_detect(gateList$flowJoName, "RA\\+(?!-)"), "RA+", NA))
+
 
 add_new_node = function(gs, node, gate, parent) {
   if (parent == "root") {
@@ -415,10 +419,18 @@ for (iPath in 1:length(paths)) {
       cellType_ = ifelse(str_detect(parent, "CD4"), "CD4", 
                         ifelse(str_detect(parent, "CD8"), "CD8", NA))
       
-      iGate = ifelse(is.na(cellType_),  which(gateList$node == paths[[iPath]][i]), 
-                                        which(gateList$node == paths[[iPath]][i] & gateList$cellType == cellType_)
-                     )
-    
+      RA_ = ifelse(str_detect(parent, "RA\\+-"), "RA+-", 
+                   ifelse(str_detect(parent, "RA\\+(?!-)"), "RA+", NA))
+      
+      iGate =  which(gateList$node == paths[[iPath]][i])
+      if (!is.na(cellType_)) {
+        iGate = iGate[gateList$cellType[iGate] == cellType_]
+      }
+      
+      if (!is.na(RA_)) {
+        iGate = iGate[gateList$RA[iGate] == RA_]
+      }
+      
       node = gateList$node[iGate]
      
       # add the gates we depend on
@@ -528,32 +540,59 @@ ggplot(dplyr::filter(merged_pop_counts, population %in% sus$population), aes(x =
   # dont show legend
   theme(legend.position = "right")
 
+
+ggsave("plots/CyTOF/validation/hierarchical_mismatches.pdf", width = 16, height = 10, units = "in")
+ggsave("plots/CyTOF/validation/hierarchical_mismatches.png", width = 16, height = 10, units = "in")
 # This time, 	
 # /CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+/RA+-/Q2: 155Gd_CD62L+ , 167Er_CD27+
 # seems to be off
-ggsave("plots/CyTOF/validation/hierarchical_mismatches.pdf", width = 16, height = 10, units = "in")
-ggsave("plots/CyTOF/validation/hierarchical_mismatches.png", width = 16, height = 10, units = "in")
 ```
 
 
 ```{r plot the gate}
-batch_ = 13
-gateId = 16
+# Code that was used the first time I noticed differences between flowJo exports and my  counts
+# Turned out in the end, that it was a problem with the flowJo export.
+# # Alice went back and reexported everything and added additionals nodes
+batch_ = 18
+gateId = which(gateList$node == "Q2: 155Gd_CD62L+ , 167Er_CD27+" & gateList$cellType == "CD8")
+gateId
+# [1] 32 37
 
-thisGate = gates[[batch_]][[gateId]]
+# we find two gates, this makes me think that we the issue could be from us using the RA+ gate version instead of the RA+- gate version of "Q2: 155Gd_CD62L+ , 167Er_CD27+"
+
+
+thisGate = gates[[batch_]][[gateId[1]]]
 lights = names(thisGate@parameters)
 
-ggcyto(gs[[batch_]][1], aes_string(lights[1],lights[2]), subset = "/CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-/RA+") +
-  geom_hex(bins = 64)  + geom_gate(thisGate, col = "red") + geom_gate(gates[[batch_]][[19]], col = "green") +
+ggcyto(gs[[batch_]][1], aes_string(lights[1],lights[2]), subset = "/CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+/RA+-/") +
+  geom_hex(bins = 64)  + geom_gate(thisGate, col = "red") + geom_gate(gates[[batch_]][[gateId[2]]], col = "purple") +
     ggcyto_par_set(limits = "data") + geom_stats(type = "count")
 
-ggcyto(gs_flowJo[[batch_]] , aes_string(lights[1],lights[2]), subset = "/CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-/RA+") +
- geom_hex(bins = 64)  + geom_gate(thisGate, col = "blue") + geom_gate(gates[[batch_]][[19]], col = "purple") +
-  ggcyto_par_set(limits = "data") + geom_stats(type = "count")
+# The purple gate is bigger. This makes me think we are using the red gate, which would explain why we are capturing fewer cells than we should.
 
+```
 
-# They look more or less identical to me!
-x = dplyr::filter(merged_pop_counts, batch == batch_)
+```{r plot the bad gate}
+# Code that was used the first time I noticed differences between flowJo exports and my  counts
+# Turned out in the end, that it was a problem with the flowJo export.
+# # Alice went back and reexported everything and added additionals nodes
+# batch_ = 13
+# gateId = 16
+# 
+# thisGate = gates[[batch_]][[gateId]]
+# lights = names(thisGate@parameters)
+# 
+# ggcyto(gs[[batch_]][1], aes_string(lights[1],lights[2]), subset = "/CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-/RA+") +
+#   geom_hex(bins = 64)  + geom_gate(thisGate, col = "red") + geom_gate(gates[[batch_]][[19]], col = "green") +
+#     ggcyto_par_set(limits = "data") + geom_stats(type = "count")
+# 
+# ggcyto(gs_flowJo[[batch_]] , aes_string(lights[1],lights[2]), subset = "/CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-/RA+") +
+#  geom_hex(bins = 64)  + geom_gate(thisGate, col = "blue") + geom_gate(gates[[batch_]][[19]], col = "purple") +
+#   ggcyto_par_set(limits = "data") + geom_stats(type = "count")
+# 
+# 
+# # They look more or less identical to me!
+# x = dplyr::filter(merged_pop_counts, batch == batch_)
 
 # recompute(gs_flowJo[[batch_]])
 # flowJoCounts =   gs_pop_get_count_fast(gs_flowJo[[batch_]], format = "long")
