@@ -513,13 +513,10 @@ ggsave("plots/CyTOF/validation/hierarchical.png", width = 12, height = 4, units 
 
 
 ```{r exploring the differences}
-# first pass, the logical gate seemed off. There also appeared to be a minor difference for one the samples in CD8+
-merged_pop_counts$delta = merged_pop_counts$countR - merged_pop_counts$countFlowJo
-
-sus = dplyr::filter(merged_pop_counts, abs(delta) > 0)
+sus = dplyr::filter(merged_pop_counts, abs(delta) > 100)
 
 # make the same plot, but add the batch Id to points for which abs(delta) > 100
-ggplot(merged_pop_counts, aes(x = countR, y = countFlowJo, color = as.factor(batch), label = ifelse(abs(delta) > 100, as.character(batch), "")) ) +
+ggplot(dplyr::filter(merged_pop_counts, population %in% sus$population), aes(x = countR, y = countFlowJo, color = as.factor(batch), label = ifelse(abs(delta) > 100, as.character(batch), "")) ) +
   geom_point() +
   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey") +
   geom_text_repel() +
@@ -531,6 +528,11 @@ ggplot(merged_pop_counts, aes(x = countR, y = countFlowJo, color = as.factor(bat
   # dont show legend
   theme(legend.position = "bottom")
 
+# This time, 	
+# /CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+/RA+-/Q2: 155Gd_CD62L+ , 167Er_CD27+
+# seems to be off
+ggsave("plots/CyTOF/validation/hierarchical_mismatches.pdf", width = 12, height = 4, units = "in")
+ggsave("plots/CyTOF/validation/hierarchical_mismatches.png", width = 12, height = 4, units = "in")
 ```
 
 
