@@ -828,12 +828,145 @@ ggsave("plots/CyTOF/validation/single_gates.png", width = 15, height = 10, units
 # IMPACD
 
 ```{r setting up the roots}
+cellTypesTopLevel = c(
+  "Bcells" =	"CD19+",
+  "CD4Teff" =	 "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-",
+  "CD4TFH" = "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-/CXCR5+",
+  "CD4Treg" =	"CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg+",
+  "CD8Teff"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+",
+  "NKT"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+"
+)
 
 
+TcellRootsMemory = c(
+  "TrueNaive" =	"RA+/Q1: 155Gd_CD62L- , 167Er_CD27+ or Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm-",
+  "StemCellMemory" =	"RA+/Q1: 155Gd_CD62L- , 167Er_CD27+ or Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm",
+  "CentralMemory" =	"RA+-",
+  "EffectorMemory" =	"RA+-/NOT Q2: 155Gd_CD62L+ , 167Er_CD27+",
+  "TEMRA"	= "RA+/Q3: 155Gd_CD62L+ , 167Er_CD27-",
+  "TotalMemory" = "RA+-"
+)
+  
+TcellRootsTh = c(
+  "Th1"	= "CXCR3+/CCR6-",
+  "Th2"	= "CXCR3-/CCR6-/CCR4+",
+  "Th17"	= "CXCR3-/CCR6+",
+  "Th1_17"	= "CXCR3+/CCR6+"
+)
+
+TcellRootsCD8 = c(
+  "TPEX" = "Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm/PD1+/TIGIT+", # Use the RA+- version of the gates
+  "Tstem" = "Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm/PD1-/TIGIT-" # Use the RA+- version of the gates
+)
+
+BcellRoots = c(
+  "PB" = "PB+",
+  "non-PB/naive" = "PB-/Naive",
+  "non-PB/NonSwitchedMemory" = "PB-/NSWM",
+  "non-PB/SwitchedMemory" =  "PB-/SWM",
+  "non-PB/DN" = "CD19+/PB-/DN B"
+)
+
+NKTRoots = c(
+"NKT/CD4SP"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD4+",
+"NKT/CD8SP" =	"CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD8+",
+"NKT/CD4CD8DN"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD4-/CD8-",
+"NKT/CD16neg"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD16-",
+"NKT/CD16pos"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD16+"
+)
+
+```
 
 
+```{r prep for IMPACD}
+
+gateListModifiers$cellType = NA
+gateListModifiers$RA = NA
+gateListModifiers$type = "modifier"
+gateListModifiers$idx = gateListModifiers$idx + nrow(gateList)
+
+gateListAll = rbind(gateList, gateListModifiers)
+
+gatesAll = list()
+for (iBatch in 1:length(gates)) {
+  gatesAll[[iBatch]] = c(gates[[iBatch]], gatesModifiers[[iBatch]])
+}
+
+#spot check
+iGate = 30
+gateListAll[iGate, c("node", "idx")]
+gatesAll[[10]][[iGate]]
+
+iGate = 90
+gateListAll[iGate, c("node", "idx")]
+gatesAll[[12]][[iGate]]
+
+iGate = 76
+gateListAll[iGate, c("node", "idx")]
+gatesAll[[1]][[iGate]]
+# okay, order and idx are good
+
+# find all unique gates we are using in the root paths, and find the missing ones that we sill need to create
+allRootPathGates = c(cellTypesTopLevel, TcellRootsMemory, TcellRootsTh, TcellRootsCD8, BcellRoots, NKTRoots)
+allRootPathGates = unique(str_split(paste0(allRootPathGates, collapse = "/"), "/")[[1]])
+
+missingGates = allRootPathGates[!allRootPathGates %in% gateListAll$node]
+missingGates
+
+# I double checked with my excel spreadsheet and there I got the same 9 gates that need to be created
+```
 
 
+```{r create additional gates}
+# All gates are either just the boolean version of the + version of the gate, and one bigger NOT gate, so I can simplify things a bit compared to what I did for the hierarchical gating when I fixed the boolean gates
 
+for (iGate in 1:length(missingGates) ) {
+  
+  filterId = missingGates[iGate]
+  
+  if (str_detect(filterId, "NOT")) {
+    filterIdpos = str_replace(filterId, "NOT ", "")
+  } else {
+    filterIdpos = str_replace(filterId, "\\-$", "+")
+    
+    if (!(filterIdpos %in% gateListAll$node)) { # catch the Tscm- gate which needs the Tscm gate
+      filterIdpos = str_replace(filterId, "\\-$", "")
+    }
+  }
+  
+  exprs <- paste0("!", filterIdpos)
+  gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterId)))
+  
+  # append to gates objectg
+  for (iBatch in 1:length(gates)) {
+    gatesAll[[iBatch]][[length(gatesAll[[iBatch]]) + 1]] = gate_
+  }
+  
+  # add gates this gates depends 
+  newGate = data.frame(node = filterId, idx = nrow(gateListAll) + 1, dependsOn = NA, type = "boolean")
+  # rbind with NAs to match the columns of gateListAll
+  gateListAll = bind_rows(gateListAll, newGate)
+  gateListAll$dependsOn[[nrow(gateListAll)]] = filterIdpos
+}
+
+missingGates = allRootPathGates[!allRootPathGates %in% gateListAll$node]
+missingGates
+
+#spot check
+iGate = 91
+gateListAll[iGate, c("node", "idx")]
+gatesAll[[10]][[iGate]]
+
+iGate = 92
+gateListAll[iGate, c("node", "idx")]
+gatesAll[[12]][[iGate]]
+
+iGate = 93
+gateListAll[iGate, c("node", "idx")]
+gatesAll[[1]][[iGate]]
+
+iGate = nrow(gateListAll)
+gateListAll[iGate, c("node", "idx")]
+gatesAll[[1]][[iGate]]
 
 ```
