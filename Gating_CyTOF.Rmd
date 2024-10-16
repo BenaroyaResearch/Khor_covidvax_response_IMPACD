@@ -882,7 +882,7 @@ NKTRoots = c(
 
 ```{r prep for IMPACD}
 # gateListHierarchy = gateList
-gateList = gateListHierarchy
+# gateList = gateListHierarchy
 gateListModifiers$cellType = NA
 gateListModifiers$RA = NA
 gateListModifiers$type = "modifier"
