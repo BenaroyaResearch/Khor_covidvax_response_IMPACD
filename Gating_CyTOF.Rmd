@@ -827,6 +827,8 @@ ggsave("plots/CyTOF/validation/single_gates.png", width = 15, height = 10, units
 
 # IMPACD
 
+## Determine roots and add missing gates
+
 ```{r setting up the roots}
 cellTypesTopLevel = c(
   "Bcells" =	"CD19+",
@@ -868,18 +870,19 @@ BcellRoots = c(
 )
 
 NKTRoots = c(
-"NKT/CD4SP"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD4+",
-"NKT/CD8SP" =	"CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD8+",
-"NKT/CD4CD8DN"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD4-/CD8-",
-"NKT/CD16neg"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD16-",
-"NKT/CD16pos"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD16+"
+"CD4SP"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD4+",
+"CD8SP" =	"CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD8+",
+"CD4CD8DN"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD4-/CD8-",
+"CD16neg"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD16-",
+"CD16pos"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+/CD16+"
 )
 
 ```
 
 
 ```{r prep for IMPACD}
-
+# gateListHierarchy = gateList
+gateList = gateListHierarchy
 gateListModifiers$cellType = NA
 gateListModifiers$RA = NA
 gateListModifiers$type = "modifier"
@@ -926,11 +929,15 @@ for (iGate in 1:length(missingGates) ) {
   
   if (str_detect(filterId, "NOT")) {
     filterIdpos = str_replace(filterId, "NOT ", "")
+    dependsOn = filterIdpos
   } else {
     filterIdpos = str_replace(filterId, "\\-$", "+")
     
+    dependsOn = which(gateListAll$node == filterIdpos)
+    
     if (!(filterIdpos %in% gateListAll$node)) { # catch the Tscm- gate which needs the Tscm gate
       filterIdpos = str_replace(filterId, "\\-$", "")
+      dependsOn  = filterIdpos
     }
   }
   
@@ -946,7 +953,7 @@ for (iGate in 1:length(missingGates) ) {
   newGate = data.frame(node = filterId, idx = nrow(gateListAll) + 1, dependsOn = NA, type = "boolean")
   # rbind with NAs to match the columns of gateListAll
   gateListAll = bind_rows(gateListAll, newGate)
-  gateListAll$dependsOn[[nrow(gateListAll)]] = filterIdpos
+  gateListAll$dependsOn[[nrow(gateListAll)]] = dependsOn
 }
 
 missingGates = allRootPathGates[!allRootPathGates %in% gateListAll$node]
@@ -968,5 +975,270 @@ gatesAll[[1]][[iGate]]
 iGate = nrow(gateListAll)
 gateListAll[iGate, c("node", "idx")]
 gatesAll[[1]][[iGate]]
+
+```
+
+
+```{r come up with all the root paths to gate for}
+completeRootPaths = c()
+
+names(cellTypesTopLevel)
+
+# Bcells
+completeRootPaths_ = paste(cellTypesTopLevel["Bcells"], BcellRoots, sep = "/")
+names(completeRootPaths_) = paste0("Bcells/", names(BcellRoots))
+
+completeRootPaths = c(completeRootPaths, completeRootPaths_)
+
+
+# CD4Teff
+completeRootPaths_ = paste(cellTypesTopLevel["CD4Teff"], TcellRootsMemory, sep = "/")
+names(completeRootPaths_) = paste0("CD4Teff/", names(TcellRootsMemory))
+
+completeRootPaths = c(completeRootPaths, completeRootPaths_)
+
+# add the Th paths to CD4Teff
+addThTo = completeRootPaths_[str_detect(names(completeRootPaths_), "Memory|TEMRA")]
+for (iPath in 1:length(addThTo)) {
+  completeRootPaths_ = paste(addThTo[iPath], TcellRootsTh, sep = "/")
+  names(completeRootPaths_) = paste0(names(addThTo)[iPath], "/", names(TcellRootsTh))
+  
+  completeRootPaths = c(completeRootPaths, completeRootPaths_)
+}
+
+# CD4TFH
+completeRootPaths_ = paste(cellTypesTopLevel["CD4TFH"], TcellRootsMemory, sep = "/")
+names(completeRootPaths_) = paste0("CD4TFH/", names(TcellRootsMemory))
+
+completeRootPaths = c(completeRootPaths, completeRootPaths_)
+
+# add the Th paths to CD4TFH
+addThTo = completeRootPaths_[str_detect(names(completeRootPaths_), "Memory|TEMRA")]
+for (iPath in 1:length(addThTo)) {
+  completeRootPaths_ = paste(addThTo[iPath], TcellRootsTh, sep = "/")
+  names(completeRootPaths_) = paste0(names(addThTo)[iPath], "/", names(TcellRootsTh))
+  
+  completeRootPaths = c(completeRootPaths, completeRootPaths_)
+}
+
+# CD4Treg
+completeRootPaths_ = paste(cellTypesTopLevel["CD4Treg"], TcellRootsMemory, sep = "/")
+names(completeRootPaths_) = paste0("CD4Treg/", names(TcellRootsMemory))
+
+completeRootPaths = c(completeRootPaths, completeRootPaths_)
+
+# CD8Teff
+completeRootPaths_ = paste(cellTypesTopLevel["CD4Treg"], c(TcellRootsMemory, TcellRootsCD8), sep = "/")
+names(completeRootPaths_) = paste0("CD4Treg/", names(c(TcellRootsMemory, TcellRootsCD8)))
+
+completeRootPaths = c(completeRootPaths, completeRootPaths_)
+
+# NKT
+completeRootPaths_ = paste(cellTypesTopLevel["NKT"], NKTRoots, sep = "/")
+names(completeRootPaths_) = paste0("NKT/", names(NKTRoots))
+
+completeRootPaths = c(completeRootPaths, completeRootPaths_)
+
+names(completeRootPaths)
+
+```
+
+## Test before gating
+
+```{r some helpful functions}
+# setup gating set
+getGatingSet = function(design) {
+  gs = list()
+  
+  print("Setting up gating sets for each batch...")
+  
+  for (batch_ in unique(design$batch)) {
+    samples_ = dplyr::filter(design, batch == batch_)
+    
+    print(paste0("batch: ", batch_, " samples: ", nrow(samples_)))
+    flowSet = read.flowSet(samples_$transformedFcs,
+                           truncate_max_range = FALSE)
+    
+    gs[[batch_]] = GatingSet(flowSet)
+  }
+  
+  return(gs)
+}
+
+add_new_node = function(gs, node, gate, parent) {
+  if (parent == "root") {
+    nodeToAdd = paste0("/", node)
+  } else {
+    nodeToAdd = paste0(parent, "/", node)
+  }
+  
+  existingNodes = gs_get_pop_paths(gs, path = "full")
+
+  if (nodeToAdd %in% existingNodes) {return (nodeToAdd)}
+
+  gs_pop_add(gs, gate, parent = parent)
+
+  return(nodeToAdd)
+}
+
+
+
+# gate for the rootpath - rootPathGates must be in the same order that you want the rootpath to be in
+getRootPathTcells = function(pathToGate, gateList, gates, gs = NULL) {
+  
+  pathToGate = str_split(pathToGate, "/")[[1]]
+  
+  parent = "root"
+  
+  for (i in 1:length(pathToGate) ) {
+    nodeToAdd = pathToGate[i]
+    if (is.null(gs)) { message(nodeToAdd) }
+    
+    cellType_ = ifelse(str_detect(parent, "CD4"), "CD4", 
+                      ifelse(str_detect(parent, "CD8"), "CD8", NA))
+    
+    RA_ = ifelse(str_detect(parent, "RA\\+-"), "RA+-", 
+                 ifelse(str_detect(parent, "RA\\+(?!-)"), "RA+", NA))
+    
+    iGate =  which(gateList$node == nodeToAdd)
+    if (length(iGate) > 1 & !is.na(cellType_)) { # & nodeToAdd != "NOT Q2: 155Gd_CD62L+ , 167Er_CD27+"
+      iGate = iGate[gateList$cellType[iGate] == cellType_]
+    }
+    
+    if (length(iGate) > 1 & !is.na(RA_) ) { # & nodeToAdd != "NOT Q2: 155Gd_CD62L+ , 167Er_CD27+") {
+      iGate = iGate[gateList$RA[iGate] == RA_]
+    } else if (nodeToAdd %in% c("Tscm", "Q2: 155Gd_CD62L+ , 167Er_CD27+") ) { # catch the CD8Teff/Tstem or CD8Teff/TPEX where we don't have an RA gate
+      iGate = iGate[gateList$RA[iGate] == "RA+"]
+    }
+    
+   
+    # add the gates we depend on
+    additionalGates = unlist(gateList$dependsOn[iGate])
+    if (length(additionalGates) > 1 | !(any(is.na(additionalGates))) ) {
+      
+      for (iGate_ in 1:length(additionalGates)) {
+        
+        if (is.character(additionalGates[iGate_])) {
+          idx = which(gateList$node == additionalGates[iGate_])
+          if (!is.na(cellType_)) {
+            idx = idx[gateList$cellType[idx] == cellType_]
+          }
+          if (!is.na(RA_)) {
+            idx = idx[gateList$RA[idx] == RA_]
+          }
+        } else {
+          idx = gateList$idx[additionalGates[iGate_] ]
+        }
+        
+        if (is.null(gs)) { 
+          print(paste0("Extra node: ", gateList$node[idx])  )
+        } else {
+          additionalNode_ = add_new_node(gs, gateList$node[idx], gates[[idx]], parent)
+        }
+      }
+    }
+    
+    idx = gateList$idx[iGate]
+    print(idx)
+    
+    if (is.null(gs)) { 
+      if (parent == "root") {
+        parent = paste0("/", nodeToAdd)
+      } else {
+        parent = paste0(parent, "/", nodeToAdd)
+      }
+      print(parent)
+    } else {
+      parent = add_new_node(gs, nodeToAdd, gates[[idx]], parent)
+    }
+  }
+  return(parent)
+}
+
+
+```
+
+
+```{r test my root pathing}
+
+rootPaths = data.frame(name = names(completeRootPaths), path = completeRootPaths)
+
+getRootPathTcells(rootPaths$path[1], gateListAll, gatesAll)
+getRootPathTcells(rootPaths$path[2], gateListAll, gatesAll)
+getRootPathTcells(rootPaths$path[10], gateListAll, gatesAll)
+getRootPathTcells(rootPaths$path[61], gateListAll, gatesAll)
+getRootPathTcells(rootPaths$path[70], gateListAll, gatesAll)
+getRootPathTcells(rootPaths$path[58], gateListAll, gatesAll)
+pathToGate = rootPaths$path[58]
+
+```
+
+```{r test on a gating set}
+gs = getGatingSet(design)
+
+batch_ = 1
+path_ = 1
+test = getRootPathTcells(rootPaths$path[path_], gateListAll, gatesAll[[batch_]], gs[[batch_]])
+recompute(gs[[batch_]])
+x = gs_pop_get_count_fast(gs[[batch_]], format = "long")
+
+batch_ = 2
+path_ = 2
+test = getRootPathTcells(rootPaths$path[path_], gateListAll, gatesAll[[batch_]], gs[[batch_]])
+recompute(gs[[batch_]])
+x = gs_pop_get_count_fast(gs[[batch_]], format = "long")
+
+batch_ = 3
+path_ = 10
+test = getRootPathTcells(rootPaths$path[path_], gateListAll, gatesAll[[batch_]], gs[[batch_]])
+recompute(gs[[batch_]])
+x = gs_pop_get_count_fast(gs[[batch_]], format = "long")
+
+batch_ = 4
+path_ = 61
+test = getRootPathTcells(rootPaths$path[path_], gateListAll, gatesAll[[batch_]], gs[[batch_]])
+recompute(gs[[batch_]])
+x = gs_pop_get_count_fast(gs[[batch_]], format = "long")
+
+batch_ = 5
+path_ = 70
+test = getRootPathTcells(rootPaths$path[path_], gateListAll, gatesAll[[batch_]], gs[[batch_]])
+recompute(gs[[batch_]])
+x = gs_pop_get_count_fast(gs[[batch_]], format = "long")
+
+batch_ = 6
+path_ = 58
+test = getRootPathTcells(rootPaths$path[path_], gateListAll, gatesAll[[batch_]], gs[[batch_]])
+recompute(gs[[batch_]])
+x = gs_pop_get_count_fast(gs[[batch_]], format = "long")
+```
+
+
+```{r one more test}
+# This should all run without crashes
+for (rootPath_ in rootPaths$path) {
+  getRootPathTcells(rootPath_, gateListAll, gatesAll[[1]])
+}
+
+```
+
+## IMPACD gating
+
+```{r a few more things that need to be added}
+# alice asked that we add a Cd Removal gate to all paths
+# rootPaths$pathOriginal = rootPaths$path
+rootPaths$path = rootPaths$pathOriginal
+rootPaths$path = paste0("Cd Removal/", rootPaths$path)
+
+getRootPathTcells(rootPaths$path[58], gateListAll, gatesAll)
+
+batch_ = 7
+path_ = 58
+test = getRootPathTcells(rootPaths$path[path_], gateListAll, gatesAll[[batch_]], gs[[batch_]])
+recompute(gs[[batch_]])
+x = gs_pop_get_count_fast(gs[[batch_]], format = "long")
+
+```
+
 
 ```
