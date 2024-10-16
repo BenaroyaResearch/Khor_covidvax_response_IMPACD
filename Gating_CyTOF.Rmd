@@ -1465,10 +1465,10 @@ gateAndSave = function(path_) {
   
   for (batch_ in unique(design$batch) ) {
     
-    print("Gating root")
+    print(paste0("Batch ", batch_,": root") )
     x_ = getRootPathTcells(rootPaths$path[path_], gateListAll, gatesAll[[batch_]], gs[[batch_]])
     
-    print("Starting IMPACD")
+    print(paste0("Batch ", batch_,": IMPACD") )
     rootPath = str_split(rootPaths$path[path_], "/")[[1]]
     
     modifierNodes = dplyr::filter(gateListAll, type == "modifier") 
