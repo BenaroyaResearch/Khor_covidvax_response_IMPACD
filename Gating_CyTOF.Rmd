@@ -49,7 +49,7 @@ library(circlize) # color gradients
 
 library(flowWorkspace)
 library(CytoML)
-# library(IMPACD)
+library(IMPACD)
 
 library(UpSetR)
 library(tidyverse)
@@ -393,7 +393,7 @@ gateList$RA = ifelse(str_detect(gateList$flowJoName, "RA\\+-"), "RA+-",
                      ifelse(str_detect(gateList$flowJoName, "RA\\+(?!-)"), "RA+", NA))
 
 
-add_new_node = function(gs, node, gate, parent) {
+add_new_node_workspace = function(gs, node, gate, parent) {
   if (parent == "root") {
     nodeToAdd = paste0("/", node)
   } else {
@@ -438,13 +438,13 @@ for (iPath in 1:length(paths)) {
         additionalGates = unlist(gateList$dependsOn[iGate])
         for (iGate_ in additionalGates) {
           idx = gateList$idx[iGate_]
-          additionalNode_ = add_new_node(gs[[batch_]], gateList$node[iGate_], gates[[batch_]][[idx]], parent)
+          additionalNode_ = add_new_node_workspace(gs[[batch_]], gateList$node[iGate_], gates[[batch_]][[idx]], parent)
         }
       }
       
       idx = gateList$idx[iGate]
       
-      parent = add_new_node(gs[[batch_]], gateList$node[iGate], gates[[batch_]][[idx]], parent)
+      parent = add_new_node_workspace(gs[[batch_]], gateList$node[iGate], gates[[batch_]][[idx]], parent)
     }
   }
 }
@@ -1065,7 +1065,7 @@ getGatingSet = function(design) {
   return(gs)
 }
 
-add_new_node = function(gs, node, gate, parent) {
+add_new_node_workspace = function(gs, node, gate, parent) {
   if (parent == "root") {
     nodeToAdd = paste0("/", node)
   } else {
@@ -1133,7 +1133,7 @@ getRootPathTcells = function(pathToGate, gateList, gates, gs = NULL) {
         if (is.null(gs)) { 
           print(paste0("Extra node: ", gateList$node[idx])  )
         } else {
-          additionalNode_ = add_new_node(gs, gateList$node[idx], gates[[idx]], parent)
+          additionalNode_ = add_new_node_workspace(gs, gateList$node[idx], gates[[idx]], parent)
         }
       }
     }
@@ -1149,12 +1149,26 @@ getRootPathTcells = function(pathToGate, gateList, gates, gs = NULL) {
       }
       print(parent)
     } else {
-      parent = add_new_node(gs, nodeToAdd, gates[[idx]], parent)
+      parent = add_new_node_workspace(gs, nodeToAdd, gates[[idx]], parent)
     }
   }
   return(parent)
 }
 
+getRawCounts = function(gs, design) {
+  population_counts = list()
+    for (batch_ in unique(design$batch)) {
+      pop_counts_ = gs_pop_get_count_fast(gs[[condition_]][[batch_]], format = "long")
+      population_counts[[batch_]] = pop_counts_
+    }
+  
+  counts = bind_rows(population_counts)
+
+  counts$PercentParent = counts$Count/counts$ParentCount*100
+  counts$PercentParent[is.na(counts$PercentParent)] = NA
+
+  return(counts)
+}
 
 ```
 
@@ -1230,6 +1244,7 @@ for (rootPath_ in rootPaths$path) {
 rootPaths$path = rootPaths$pathOriginal
 rootPaths$path = paste0("Cd Removal/", rootPaths$path)
 
+# one last test
 getRootPathTcells(rootPaths$path[58], gateListAll, gatesAll)
 
 batch_ = 7
@@ -1240,5 +1255,113 @@ x = gs_pop_get_count_fast(gs[[batch_]], format = "long")
 
 ```
 
+
+```{r run on a single batch and rootpath for now}
+
+batch_ = 8
+path_ = 58
+test = getRootPathTcells(rootPaths$path[path_], gateListAll, gatesAll[[batch_]], gs[[batch_]])
+recompute(gs[[batch_]])
+x = gs_pop_get_count_fast(gs[[batch_]], format = "long")
+
+
+
+rootPath = str_split(rootPaths$path[path_], "/")[[1]]
+modifierNodes = dplyr::filter(gateListAll, type == "modifier") 
+modifierNodes = dplyr::filter(modifierNodes, !(node %in% rootPath))
+if (str_detect(rootPaths$path[path_], "CD27")) {
+  modifierNodes = dplyr::filter(modifierNodes, node != "CD27+")
+}
+
+# make a list modifierGates, which uses the entries in gatesAll[[batch_]][idx] where idx is the index of the modifierNodes
+modifierGates = gatesAll[[batch_]][modifierNodes$idx]
+names(modifierGates) = modifierNodes$node
+
+
+gatemetadata = data.frame(name = modifierNodes$node,
+                          gate_type = "2D", 
+                          marker1 = NA, 
+                          marker2 = NA, 
+                          original_gate_position = NA, 
+                          logical_gate = FALSE, 
+                          transformed_gate_position = NA)
+
+
+
+
+
+level2_paths = level2GatingStephan(gs[[batch_]] , 
+                            modifierNodes$node, gatemetadata, modifierGates, 
+                            paste0("/", rootPaths$path[path_]),
+                            max_depth = 3,
+                            level1_nodes = modifierNodes$node,
+                            cellcountCutoff = 0) 
+
+
+
+counts = getRawCounts(gs, design)
+
+# write counts to an Rdata file
+fname = str_replace(rootPaths$path[path_], "/", "_")
+save(counts, file = file.path(rawCountsDir, paste0(fname, ".Rdata")) )
+
+
+```
+
+
+```{r process paths}
+
+# combine with design
+counts = merge(dplyr::select(counts), design, by.x = "name", by.y = "fcsName")
+# rename column name to fcsName
+colnames(counts)[colnames(counts) == "name"] = "fcsName"
+counts = dplyr::filter(counts, control == FALSE)
+
+# extract the populations
+nodes = data.frame(path = unique(counts$Population))
+nodes$compartment = ifelse(str_detect(nodes$path, "AIM"), "antigen_specific", "global") 
+
+table(nodes$compartment)
+
+
+# split if up into antigen specific ones and global ones
+nodes_ = dplyr::filter(nodes, compartment == "antigen_specific")
+nodes = dplyr::filter(nodes, compartment != "antigen_specific")
+
+nodes = processGatingPaths(nodes, max_depth = 3)
+nodes_ = processGatingPaths(nodes_, max_depth = 3)
+
+names(rootPaths)
+
+nodes = assignRoot(nodes, rootPaths[subsetName])
+nodes_ = assignRoot(nodes_, rootPaths[subsetNameAntigenSpecific])
+
+nodes = rbind(nodes, nodes_)
+
+nodes$subset = paste(subsetName, nodes$compartment, nodes$pathInCompartment, sep = "/")
+# remove trailing / from subset
+nodes$subset = str_remove(nodes$subset, "/$")
+
+nodes$subset[is.na(nodes$rootPath)] = NA
+nodes$compartment[is.na(nodes$rootPath)] = NA
+
+
+counts = merge(counts, nodes, by.x = "Population", by.y = "path")
+# this is also going to remove all of the AIM+ nodes that we didn't use
+
+```
+
+
+```{r turn into matrices}
+
+matrices = convertToMatrix(dplyr::filter(counts, !is.na(subset)), depths = c(0, 1, 2, 3)) # removes the CCR6+ node that is at root depth
+
+# matrices = convertToMatrix(counts, depths = c(0, 1, 2, 3))
+
+matrices[["nodes"]] = nodes
+matrices[["design"]] = design
+
+# save matrices
+save(matrices, file = file.path(processedCountsDir, dataFileName))
 
 ```
