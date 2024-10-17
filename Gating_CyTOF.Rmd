@@ -1459,7 +1459,7 @@ save(matrices, file = file.path(processedCountsDir, dataFileName))
 ```{r function for the gating}
 
 gateAndSave = function(path_) {
-  print(paste0("IMPACD gating all batches for: ", rootPaths$name[path_]) )
+print(paste0("IMPACD gating all batches for: ", rootPaths$name[path_]) )
   
   gs = getGatingSet(design)
   
@@ -1473,7 +1473,7 @@ gateAndSave = function(path_) {
     
     modifierNodes = dplyr::filter(gateListAll, type == "modifier") 
     modifierNodes = dplyr::filter(modifierNodes, !(node %in% rootPath))
-    if (str_detect(rootPaths$path[path_], "CD27")) {
+    if (any(str_detect(rootPaths$path[path_], "CD27"))) {
       modifierNodes = dplyr::filter(modifierNodes, node != "CD27+")
     }
     
@@ -1494,7 +1494,7 @@ gateAndSave = function(path_) {
     
     
     
-    level2_paths = level2GatingStephan(gs[[batch_]] , 
+    level2_paths = level2Gating(gs[[batch_]] , 
                                 modifierNodes$node, gatemetadata, modifierGates, 
                                 paste0("/", rootPaths$path[path_]),
                                 max_depth = 3,
@@ -1551,7 +1551,9 @@ gateAndSave = function(path_) {
 
 
 ```{r test the function}
-gateAndSave(1)
+for (path_ in 11:14) {
+  gateAndSave(path_)
+}
 
 
 ```
