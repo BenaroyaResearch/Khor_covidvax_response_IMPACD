@@ -1507,7 +1507,7 @@ print(paste0("IMPACD gating all batches for: ", rootPaths$name[path_]) )
   counts = getRawCounts(gs, design)
   
   # write counts to an Rdata file
-  fname = str_replace(rootPaths$name[path_], "/", "_")
+  fname = str_replace_all(rootPaths$name[path_], "/", "_")
   dataFileName = paste0(fname, ".Rdata")
   save(counts, file = file.path(rawCountsDir, dataFileName) )
   
@@ -1551,9 +1551,12 @@ print(paste0("IMPACD gating all batches for: ", rootPaths$name[path_]) )
 
 
 ```{r test the function}
-for (path_ in 11:14) {
+for (path_ in c(9:76)) {
   gateAndSave(path_)
 }
+# have been run: 
+# mac: 1, 3, 10
+# rstudio: 
 
 
 ```
