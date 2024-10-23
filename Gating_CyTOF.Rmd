@@ -1551,7 +1551,7 @@ print(paste0("IMPACD gating all batches for: ", rootPaths$name[path_]) )
 
 
 ```{r test the function}
-for (path_ in c(9:76)) {
+for (path_ in c(57:76)) {
   gateAndSave(path_)
 }
 # have been run: 
