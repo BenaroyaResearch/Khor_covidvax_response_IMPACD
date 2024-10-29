@@ -1551,12 +1551,34 @@ print(paste0("IMPACD gating all batches for: ", rootPaths$name[path_]) )
 
 
 ```{r test the function}
-for (path_ in c(57:76)) {
+for (path_ in c(45:37)) {
   gateAndSave(path_)
 }
 # have been run: 
 # mac: 1, 3, 10
 # rstudio: 
+
+
+```
+
+```{r check that all files are present}
+# since I ran across multiple machines, I need to make sure all the data is here
+
+# get all the files that end in .Rdata in "data/counts"
+presentCountFiles = list.files(processedCountsDir, pattern = ".Rdata", full.names = TRUE)
+# remove the path and the .Rdata
+presentCountFiles = str_remove_all(presentCountFiles, ".Rdata")
+presentCountFiles = basename(presentCountFiles)
+presentCountFiles = str_replace_all(presentCountFiles, "_", "/")
+presentCountFiles = str_replace_all(presentCountFiles, "Th1/17", "Th1_17")
+
+# add a column present to rootPaths if the file is present
+rootPaths$present = rootPaths$name %in% presentCountFiles
+
+dplyr::filter(rootPaths, !present)
+
+# missing 13 more paths (that are still running on the servers)
+
 
 
 ```
