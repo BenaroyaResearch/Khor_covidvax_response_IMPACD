@@ -1551,12 +1551,10 @@ print(paste0("IMPACD gating all batches for: ", rootPaths$name[path_]) )
 
 
 ```{r test the function}
-for (path_ in c(45:37)) {
+for (path_ in c(1:nrow(rootPaths))) {
   gateAndSave(path_)
 }
-# have been run: 
-# mac: 1, 3, 10
-# rstudio: 
+
 
 
 ```
@@ -1577,7 +1575,7 @@ rootPaths$present = rootPaths$name %in% presentCountFiles
 
 dplyr::filter(rootPaths, !present)
 
-# missing 13 more paths (that are still running on the servers)
+# all roots accounted for, great!
 
 
 
