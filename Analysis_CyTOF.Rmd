@@ -669,7 +669,7 @@ hist(data$weights)
 
 data = dplyr::filter(data, weights > 0)
 
-bar_width <- 0.2
+
 # Define the dodge position
 dodge <- position_dodge(width = 0.75)
 
@@ -700,4 +700,62 @@ ggplot(data) +
 
 ggsave(file.path(plotDir_, paste0("box_", cellSubset, ".png")), width = 14, height = 11, units = "in", dpi = 300)
 
+```
+
+```{r make boxplots with bars}
+
+dataSummary = data %>%
+  dplyr::filter(weights > 0) %>%
+  dplyr::group_by(subset) %>%
+  dplyr::summarize(group_median_pct_parent = median(pctParent), 
+                   group_sd_pct_parent = sd(pctParent))
+
+bar_width <- 0.5
+
+
+dataSummary = merge(level1Results, dataSummary, by = c("subset"))
+
+dataSummary$signif_position = dataSummary$group_median_pct_parent + 2*dataSummary$group_sd_pct_parent
+
+# stats$signif_position = if_else(stats$signif_position > 100, 100, stats$signif_position)
+dataSummary$signif_symbol = dataSummary$signif_position + dataSummary$group_sd_pct_parent/2
+dataSummary$label = if_else(dataSummary$fdr < 0.005, "**", if_else(dataSummary$fdr < 0.05, "*", ""))
+
+dataSummary = dplyr::filter(dataSummary, label != "")
+
+
+ # convert time points to numeric
+# data$studyGroup = as.numeric(data$studyGroup)
+dataSummary$studyGroup = 1.5
+
+studyGroup_labels = c("TC", "DS")
+
+
+ggplot(data) + 
+  # most bottom layer is boxplot
+  geom_boxplot(aes(fill = studyGroup, x = studyGroup, y = pctParent), color = "black", outlier.shape = NA, alpha = 0.5, position = dodge) + 
+  # add data points
+  geom_jitter(aes(fill = studyGroup, x = studyGroup, y = pctParent), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  # add the prediction data
+  # geom_errorbar(data = prediction_data,
+  #               aes(x = as.factor(timePoint), ymin = lower.CL, ymax = upper.CL, color = studyGroup),
+  #               width = 0.1, linewidth = 1, position = dodge, alpha = 1) +
+  # geom_point(data = prediction_data,
+  #            aes(x = as.factor(timePoint), y = emmean, color = studyGroup),
+  #            shape = 23, size = 1, position = dodge, alpha = 1, fill = "white") +
+  # add the significance bars
+  geom_text(data = dataSummary, aes(x = studyGroup, y = signif_symbol, label = label), size = 6, vjust = 0.5) +
+  geom_segment(data = dataSummary, aes(x = studyGroup - bar_width,
+                                  xend = studyGroup + bar_width, y = signif_position, yend = signif_position), size = 0.8) +
+  # additional settings
+  facet_wrap(subset~. , scales = "free") +
+  theme_bw() +
+  scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+  # trick R to color the predictions in a different color than the data points so that we can see it
+  scale_color_manual(values = c(colors$studyGroupShort, colors$studyGroupFit)) +
+  labs(x = "studyGroup", y = "percent parent", fill = "study group", color = "fit") +
+  theme(strip.text.x = element_text(size = 7)) +
+  scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
+
+ggsave(file.path(plotDir_, paste0("box_", cellSubset, "_with_stars.png")), width = 14, height = 11, units = "in", dpi = 300)
 ```
