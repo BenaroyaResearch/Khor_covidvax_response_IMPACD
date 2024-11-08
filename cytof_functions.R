@@ -1,7 +1,16 @@
 runModel = function(pctParent, popCounts, weights, design, family = "gaussian", cutOff = 10) {
+  #'@title runModel
+  #'@description This function runs a linear model on the CyTOF data. It uses the pctParent, popCounts, weights and design data to fit a linear model using age, sex, and studyGroup as covariates. The function returns a list of models. Fits are only returned for subsets where the median count of at least on study group is greater than the cutOff.
+  #'@param pctParent Matrix of percent parent data, with rows corresponding to subsets and columns corresponding to samples.
+  #'@param popCounts Matrix of population counts, with rows corresponding to subsets and columns corresponding to samples.
+  #'@param weights Matrix of weights (parent counts), with rows corresponding to subsets and columns corresponding to samples.
+  #'@param design Table with meta data
+  #'@param family Modeling family
+  #'@param cutOff Optional (default = 10), minimum median count for a subset to be included in the analysis
+  #'@return A list of fits.
+  
   models = list()
   
-  # Message
   message("Running linear model using ", family, " response for ", nrow(pctParent), " subsets")
   
   pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
@@ -51,7 +60,7 @@ runModel = function(pctParent, popCounts, weights, design, family = "gaussian", 
       fit = glm(pctParent ~ studyGroup*sex*ageAtDraw, data = data, weights = data$weights, family = binomial(link = "logit"))
     } else if (family == "beta") {
       # need to implement beta
-      # this might help with including that + random effect even mayube?
+      # this might help with including that + random effect even maybe?
       # https://www.reddit.com/r/rstats/comments/16azcem/family_choice_for_glm_with_01_dependent_variable/
     }
     
