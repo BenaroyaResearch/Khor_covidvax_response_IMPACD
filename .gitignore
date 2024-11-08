@@ -7,3 +7,4 @@ fcs_files
 .Rhistory
 data/**/*.Rdata
 data/**/*.RData
+analysis_results
