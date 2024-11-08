@@ -514,8 +514,17 @@ run_DS_vs_TC = function(cellSubset) {
   hm = makeHeatmap(level1Results, design, colors, hmtitle)
   
   # Level 1 boxplots -----------------------------------------------------------
-
+  # Regular 
+  title = paste0("Level 1 of ", str_replace_all(cellSubset, "_", "/"))
+  filePath = file.path(plotDir_, paste0("box_", cellSubset, "_with_stars.png"))
   
+  makeBoxplots(level1Results, pctParent, weights, filePath = filePath, title = title, add_stats = F)
+  
+  # With stats
+  title = paste0("Level 1 of ", str_replace_all(cellSubset, "_", "/"), " with significance indicator")
+  filePath = file.path(plotDir_, paste0("box_", cellSubset, ".png"))
+  
+  makeBoxplots(level1Results, pctParent, weights, filePath = filePath, title = title, add_stats = F)
   
   # Modifier analysis heatmap --------------------------------------------------
   
