@@ -464,6 +464,6 @@ hm = makeHeatmap(level1Results, design, colors, hmtitle)
 title = paste0("Level 1 of ", str_replace_all(cellSubset, "_", "/"))
 filePath = file.path(plotDir_, paste0("box_", cellSubset, ".png"))
 
-makeBoxplots(level1Results, pctParent, weights, filePath = NULL, title = "Box plot", significant_only = F, add_stats = F)
+makeBoxplots(level1Results, pctParent, weights, filePath = NULL, title = title, significant_only = F, add_stats = T)
 
 ```
