@@ -418,8 +418,32 @@ saveModifierResultsToSpreadsheet = function(modifierHits, modifierResults, modif
 run_DS_vs_TC = function(cellSubset) {
   message("Starting analysis of ", str_replace_all(cellSubset, "_", "/"))
   
+  # Defaults -------------------------------------------------------------------
   problem = NULL
+  fdrCutoff = 0.05
+  pCutoff = 0.05 # for modifier analysis
+  medianCellCutoff = 10
   
+  # Set up directories ---------------------------------------------------------
+  tablesDir = file.path("results", "CyTOF", "DS_vs_TC")
+  
+  statsDir = file.path(tablesDir, "stats")
+  level1Dir = file.path(tablesDir, "level1")
+  modifierDir = file.path(tablesDir, "modifierAnalysis")
+  
+  plotDir = file.path("plots", "CyTOF", "DS_vs_TC")
+  level1Plots = file.path(plotDir, "level1")
+  modifierPlots = file.path(plotDir, "modifierAnalysis")
+  
+  
+  dir.create(statsDir, showWarnings = FALSE, recursive = TRUE)
+  dir.create(level1Dir, showWarnings = FALSE, recursive = TRUE)
+  dir.create(modifierDir, showWarnings = FALSE, recursive = TRUE)
+  
+  dir.create(level1Plots, showWarnings = FALSE, recursive = TRUE)
+  dir.create(modifierPlots, showWarnings = FALSE, recursive = TRUE)
+  
+  # Load and prep data ---------------------------------------------------------
   filePath = paste0("data/counts/", cellSubset, ".Rdata")
   
   load(filePath)
@@ -430,7 +454,6 @@ run_DS_vs_TC = function(cellSubset) {
   
   nodes = matrices[["nodes"]]
   design = matrices[["design"]]
-  
   
   design$studyGroup = "DS"
   design$studyGroup[design$patientType == "Control"] = "TC"
@@ -459,12 +482,15 @@ run_DS_vs_TC = function(cellSubset) {
   
   weights = parentCounts
   
-  models = runModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = 10)
+  
+  # Run linear model -----------------------------------------------------------
+  models = runModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
   
   length(models)
   
   subsets = nodes
   
+  # Create contrasts -----------------------------------------------------------
   stats = contrastDSvsTC(models, subsets, design, pctParent, popCounts, weights)
   
   if (any(stats$modifier_1 == "Cd Removal")) {
@@ -477,63 +503,54 @@ run_DS_vs_TC = function(cellSubset) {
   
   level1Results = getLevel1(stats)
   
+  # Save results to spreadsheets -----------------------------------------------
   saveToSpreadsheet(stats, file.path(resultsDir, "CyTOF", "DS_vs_TC", "stats", paste0(cellSubset, "_stats.xlsx")))
   saveToSpreadsheet(level1Results, file.path(resultsDir, "CyTOF", "DS_vs_TC", "level1", paste0(cellSubset, "_level1.xlsx")))
   
-  if (nrow(dplyr::filter(stats, fdr < 0.05)) == 0) {
+  # Run modifier analysis ------------------------------------------------------
+  if (nrow(dplyr::filter(stats, fdr < fdrCutoff)) == 0) {
     message("No significant results for ", cellSubset)
     return(NULL)
   }
   
-  modifierAnalysis = modifierAnalysisDSvsTC(stats, design, pctParent, weights, fdrCutoff = 0.05, pCutoff = 0.05)
+  modifierAnalysis = modifierAnalysisDSvsTC(stats, design, pctParent, weights, fdrCutoff = fdrCutoff, pCutoff = pCutoff)
   
   modifierHits = modifierAnalysis$modifierHits
   modifierResults = modifierAnalysis$modifierResults
   modifierComparisons = modifierAnalysis$modifierComparisons
   
-  saveToSpreadsheet(stats, file.path(resultsDir, "CyTOF", "DS_vs_TC", "stats", paste0(cellSubset, "_stats.xlsx")))
-  saveModifierResultsToSpreadsheet(modifierHits, modifierResults, modifierComparisons, file.path(resultsDir, "CyTOF", "DS_vs_TC", "modifierAnalysis", paste0(cellSubset, "_modifierAnalysis.xlsx")))
+  # Save modifier results to spreadsheet ---------------------------------------
+  saveModifierResultsToSpreadsheet(modifierHits, modifierResults, modifierComparisons, file.path(modifierDir, paste0(cellSubset, "_modifierAnalysis.xlsx")))
   
   results = list(stats = stats, modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons)
-
   save(results, file = file.path("analysis_results", paste0(cellSubset, ".Rdata")))
   
-  heightPerSubset = 0.2
-  
-  plotDir_ = "plots/CyTOF/DS_vs_TC/level1"
-  dir.create(plotDir_, showWarnings = FALSE, recursive = TRUE)
-  
   # Level 1 heatmap ------------------------------------------------------------
-  plotDir_ = "plots/CyTOF/DS_vs_TC/level1"
-  dir.create(plotDir_, showWarnings = FALSE, recursive = TRUE)
-  
   hmtitle = paste0("Sig. level 1 of ", str_replace_all(cellSubset, "_", "/"))
-  filePath = file.path(plotDir_, paste0("hm_", cellSubset, ".png"))
+  filePath = file.path(level1Plots, paste0("hm_", cellSubset, ".png"))
   
   # Make heatmap
-  hm = makeHeatmap(level1Results, design, colors, hmtitle)
+  hm = makeHeatmap(level1Results, pctParent, design, colors, hmtitle, filePath = filePath)
   
   # Level 1 boxplots -----------------------------------------------------------
   # Regular 
   title = paste0("Level 1 of ", str_replace_all(cellSubset, "_", "/"))
-  filePath = file.path(plotDir_, paste0("box_", cellSubset, "_with_stars.png"))
+  filePath = file.path(level1Plots, paste0("box_", cellSubset, "_with_stars.png"))
   
-  makeBoxplots(level1Results, pctParent, weights, filePath = filePath, title = title, add_stats = F)
+  makeBoxplots(level1Results, pctParent, weights, design, colors, filePath = filePath, title = title, add_stats = F)
   
   # With stats
   title = paste0("Level 1 of ", str_replace_all(cellSubset, "_", "/"), " with significance indicator")
-  filePath = file.path(plotDir_, paste0("box_", cellSubset, ".png"))
+  filePath = file.path(level1Plots, paste0("box_", cellSubset, ".png"))
   
-  makeBoxplots(level1Results, pctParent, weights, filePath = filePath, title = title, add_stats = F)
+  makeBoxplots(level1Results, pctParent, weights, design, colors, filePath = filePath, title = title, add_stats = T)
   
   # Modifier analysis heatmap --------------------------------------------------
-  
-  plotDir_ = "plots/CyTOF/DS_vs_TC/modifier"
-  filePath = file.path(plotDir_, paste0("hm_", cellSubset, ".png"))
+  filePath = file.path(modifierPlots, paste0("hm_", cellSubset, ".png"))
   
   hmtitle = paste0("Modifier analysis results of ", str_replace_all(cellSubset, "_", "/"))
   
-  hm = makeHeatmap(modifierResults, design, colors, hmtitle, filePath = NULL)
+  hm = makeHeatmap(modifierResults, pctParent, design, colors, hmtitle, filePath = filePath)
   
   # Return ---------------------------------------------------------------------
   return(problem)
@@ -541,7 +558,7 @@ run_DS_vs_TC = function(cellSubset) {
 }
 
 
-makeHeatmap = function(resultsTable, design, colors, title = "heatmap", filePath = NULL) {
+makeHeatmap = function(resultsTable, pctParent, design, colors, title = "heatmap", filePath = NULL) {
   
     # Prep data for heatmap
     top.table = dplyr::filter(resultsTable, fdr <= 0.05)
@@ -577,6 +594,9 @@ makeHeatmap = function(resultsTable, design, colors, title = "heatmap", filePath
     
     # Scale data and prep for plotting
     tp = t(scale(t(pctParent_)))
+    
+    # remove any rows with all NA
+    tp = tp[!apply(is.na(tp), 1, all), ]
     
     # Decide on wether to add labels and row height
     showRowNames = length(labels) < 20
@@ -624,7 +644,7 @@ makeHeatmap = function(resultsTable, design, colors, title = "heatmap", filePath
 
 
 
-makeBoxplots = function(stats, pctParent, weights, filePath = NULL, title = "Box plot", significant_only = F, add_stats = F) {
+makeBoxplots = function(stats, pctParent, weights, design, colors, filePath = NULL, title = "Box plot", significant_only = F, add_stats = F) {
   bar_width <- 0.5
   
   # subset to only significant if requested 

@@ -105,7 +105,9 @@ files = list.files("data/counts", pattern = ".Rdata", full.names = T)
 
 problems = c()
 
-for (file in files) {
+# for (iFile in 1:length(files) ) {
+for (iFile in 3:length(files) ) {
+  file = files[iFile]
   # extract the name of the file, without the path and extension
   name = gsub("data/counts/", "", file)
   name = gsub(".Rdata", "", name)
@@ -123,6 +125,12 @@ for (file in files) {
 ```{r debug}
 
 cellSubset = name
+
+file = files[iFile]
+  # extract the name of the file, without the path and extension
+  name = gsub("data/counts/", "", file)
+  name = gsub(".Rdata", "", name)
+  
 message("Starting analysis of ", str_replace_all(cellSubset, "_", "/"))
   
   problem = NULL
