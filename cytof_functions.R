@@ -486,7 +486,10 @@ run_DS_vs_TC = function(cellSubset) {
   # Run linear model -----------------------------------------------------------
   models = runModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
   
-  length(models)
+  if (length(models) == 0) {
+    message("No significant differences between DS and TC")
+    return(NULL)
+  }
   
   subsets = nodes
   
@@ -592,11 +595,24 @@ makeHeatmap = function(resultsTable, pctParent, design, colors, title = "heatmap
     # Get the labels
     labels = row.names(pctParent_)
     
-    # Scale data and prep for plotting
-    tp = t(scale(t(pctParent_)))
     
-    # remove any rows with all NA
+    # Scale data and prep for plotting
+    if (nrow(pctParent_) == 1) {
+      tp = scale(pctParent_)
+    } else {
+      tp = t(scale(t(pctParent_)))
+      # remove any rows with all NA
+    }
+    
     tp = tp[!apply(is.na(tp), 1, all), ]
+    
+    if (nrow(tp) == 0) {
+      message("No significant results found")
+      return(NULL)
+    }
+    
+    
+
     
     # Decide on wether to add labels and row height
     showRowNames = length(labels) < 20
