@@ -106,7 +106,7 @@ files = list.files("data/counts", pattern = ".Rdata", full.names = T)
 problems = c()
 
 # for (iFile in 1:length(files) ) {
-for (iFile in 3:length(files) ) {
+for (iFile in 69:length(files) ) {
   file = files[iFile]
   # extract the name of the file, without the path and extension
   name = gsub("data/counts/", "", file)
@@ -458,7 +458,7 @@ plotDir_ = "plots/CyTOF/DS_vs_TC/modifier"
 hmtitle = paste0("Modifier analysis results of ", str_replace_all(cellSubset, "_", "/"))
 filePath = file.path(plotDir_, paste0("hm_", cellSubset, ".png"))
 
-hm = makeHeatmap(modifierResults, design, colors, hmtitle, filePath = NULL)
+hm = makeHeatmap(modifierResults, pctParent, design, colors, hmtitle, filePath = NULL)
 
 # Test level 1 heatmap
 plotDir_ = "plots/CyTOF/DS_vs_TC/level1"
