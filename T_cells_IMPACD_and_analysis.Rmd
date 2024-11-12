@@ -4993,7 +4993,7 @@ countsTFH$thSubset[countsTFH$thSubset %in% c("TFH", "non-TFH")] = "CXCR5"
 
 ```{r merge with design}
 countsTFH = dplyr::select(countsTFH, -condition)
-countsTFH = left_join(countsTFH, design, by = c("name" = "fcsName", "compartment" = "compartment") )
+countsTFH = left_join(countsTFH, designSP, by = c("name" = "fcsName", "compartment" = "compartment") )
 
 countsTFH$weight = log10(countsTFH$ParentCount + 0.01)
 countsTFH$weight[countsTFH$weight<0] = 0
@@ -7278,6 +7278,8 @@ x = fullPctParent$subset
 fullPctParent = as.matrix(dplyr::select(fullPctParent, -subset))
 rownames(fullPctParent) = x
 
+rownames(fullPctParent)
+
 ```
 
 
@@ -8865,11 +8867,13 @@ computePCA = function(data, design) {
   # Correlation
   pca_scores <- pca$x  
   
-  colNames = c("ageAtDraw", "sex", "batch", "timePoint", "studyGroup", "abTiterT2", "abTiterT3", "abTiterT2Response")
-
+  # colNames = c("ageAtDraw", "sex", "batch", "timePoint", "studyGroup", "abTiterT2", "abTiterT3", "abTiterT2Response")
+  colNames = c("ageAtDraw", "sex", "batch", "timePoint", "studyGroup")
+  
   design_ = dplyr::select(design_, colNames)
   
-  for(col in c("sex", "batch", "timePoint", "studyGroup", "abTiterT2Response")) {
+  # for(col in c("sex", "batch", "timePoint", "studyGroup", "abTiterT2Response")) {
+  for(col in c("sex", "batch", "timePoint", "studyGroup")) {
     design_[[col]] = as.numeric(as.factor(design_[[col]]))
   }
   
@@ -9109,5 +9113,54 @@ tail(rownames(out))
 
 write.csv(out, "data/forClustering.csv")
 
+
+```
+
+```{r add RBD count data}
+# Bernard asked for a plot
+# For the DS participants ith >50 cells in the spreadsheet - could we highlight them in the Ab titer and in the global and Ag-specific B cell PCAs so we can figure if they are outliers?
+
+T3_RBD = read.csv("tables/T3_RBD_counts.csv")
+
+pcaData_ = dplyr::filter(pcaData, timePoint == "T3")
+pcaData_ = dplyr::left_join(pcaData_, distinct(dplyr::select(T3_RBD, ALId, RBD_count)), by = "ALId")
+pcaData_$RBD = ifelse(pcaData_$RBD_count > 50, ">50", "low")
+  
+ggplot(data = dplyr::filter(pcaData_, cellType == "B")) +
+  geom_hline(yintercept = 1, linetype = 2, color = "grey") +
+  geom_vline(xintercept = 0, linetype = 2, color = "grey") +
+  geom_point(aes(x = PC1, y = PC2, fill = studyGroup, shape = RBD), size = 2, alpha = 0.8) + 
+  scale_fill_manual(values = colors$studyGroupShort) +
+  scale_shape_manual(values = c(21, 25)) +
+  labs(color = "study group") +
+  theme_bw() +
+  theme(legend.position = "bottom") +
+  facet_wrap(~compartment, scales = "free") +
+  labs(x = 'PC1', y = 'PC2', title = "PCA of B cells with markers for RBD count")
+
+ggsave(paste0("plots/integratedAnalysis/pca/pca_Bcells_with_PC1_PC2_with_RBD.png"), width = 12, height = 5, dpi = 500)
+
+data_ = dplyr::filter(design, timePoint == "T3") %>%
+  dplyr::select(ALId, abTiter, studyGroup) %>%
+  distinct() %>%
+  merge(distinct(dplyr::select(T3_RBD, ALId, RBD_count)), by = "ALId") 
+
+data_$RBD = ifelse(data_$RBD_count > 50, ">50", "low")
+
+data_$RBD_level = ifelse(data_$RBD_count > 50, "high RBD", "low RBD")
+
+data_$groups = paste0(data_$studyGroup, " - ", data_$RBD_level)
+data_ = dplyr::filter(data_, !is.na(abTiter) )
+
+ggplot(data_) + 
+  geom_boxplot(aes(fill = studyGroup, x = groups, y = abTiter), color = "black", outlier.shape = NA, alpha = 0.5) + 
+  geom_jitter(aes(fill = studyGroup, x = groups, y = abTiter, shape = RBD), color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  # geom_point(aes(fill = studyGroup, shape = RBD)) + 
+  labs(x = "Study group", y = "Ab titer at T3", title = "Effect of RBD count on Ab Titer, time point 3") + 
+  theme_bw() + 
+  scale_fill_manual(values = c(colors$studyGroupShort)) +
+  scale_shape_manual(values = c(21, 25))z
+
+ggsave(paste0("plots/abTiter/boxplots_RBD_with_AbTiter.png"), width = 6, height = 8, dpi = 500)
 
 ```
