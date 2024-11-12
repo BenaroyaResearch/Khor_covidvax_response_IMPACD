@@ -9141,7 +9141,7 @@ ggplot(data = dplyr::filter(pcaData_, cellType == "B")) +
 ggsave(paste0("plots/integratedAnalysis/pca/pca_Bcells_with_PC1_PC2_with_RBD.png"), width = 12, height = 5, dpi = 500)
 
 data_ = dplyr::filter(design, timePoint == "T3") %>%
-  dplyr::select(ALId, abTiter, studyGroup) %>%
+  dplyr::select(ALId, abTiter, studyGroup, sex, ageAtDraw) %>%
   distinct() %>%
   merge(distinct(dplyr::select(T3_RBD, ALId, RBD_count)), by = "ALId") 
 
@@ -9159,8 +9159,22 @@ ggplot(data_) +
   labs(x = "Study group", y = "Ab titer at T3", title = "Effect of RBD count on Ab Titer, time point 3") + 
   theme_bw() + 
   scale_fill_manual(values = c(colors$studyGroupShort)) +
-  scale_shape_manual(values = c(21, 25))z
+  scale_shape_manual(values = c(21, 25))
 
 ggsave(paste0("plots/abTiter/boxplots_RBD_with_AbTiter.png"), width = 6, height = 8, dpi = 500)
+
+```
+
+```{r matching for bernard}
+ggplot(data_) + 
+  geom_point(aes(fill = studyGroup, x = ageAtDraw, y = abTiter, shape = RBD), color = "black") + 
+  # geom_point(aes(fill = studyGroup, shape = RBD)) + 
+  labs(x = "Age", y = "Ab titer at T3", title = "Effect of RBD count on Ab Titer, time point 3") + 
+  theme_bw() + 
+  facet_wrap(~sex) +
+  scale_fill_manual(values = c(colors$studyGroupShort)) +
+  scale_shape_manual(values = c(21, 25))
+
+ggsave(paste0("plots/abTiter/RBD_with_AbTiter_by_sex_and_age.png"), width = 8, height = 4, dpi = 500)
 
 ```
