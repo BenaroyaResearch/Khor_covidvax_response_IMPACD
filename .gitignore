@@ -8,3 +8,5 @@ fcs_files
 data/**/*.Rdata
 data/**/*.RData
 analysis_results
+plots/CyTOF
+results/CyTOF
