@@ -744,3 +744,313 @@ makeBoxplots = function(stats, pctParent, weights, design, colors, filePath = NU
   
   return(ggboxplot)
 }
+
+
+ageEffects = function(models, subsets, design, pctParent, popCounts, weights) {
+  
+  # Message
+  message("Testing for age dependencies in ", length(models), " subsets")
+  
+  stats = c()
+  pb <- txtProgressBar(min = 0, max = length(models), style = 3)
+  i = 0
+  emm_options("msg.interaction" = FALSE)
+  AICs = c()
+  for (subset_ in names(models)) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    age_trends <- emtrends(models[[subset_]], 
+                           ~ studyGroup, 
+                           var = "ageAtDraw")
+    
+    age_trends = test(age_trends)
+    
+    age_trends$subset = subset_
+    
+    stats = rbind(stats, age_trends)
+    
+    AICs = c(AICs, AIC(models[[subset_]]))
+    
+    ### DONT FORGET TO ADD CORRELATION HERE
+    #     suppressMessages(
+    # tryCatch({
+    #   cor_results_ = data_ %>%
+    #         group_by(studyGroup, condition) %>%
+    #         summarise(correlation = cor(pctToModel, abTiterT2, use = "complete.obs"), 
+    #                   corr.p.value = cor.test(pctToModel, abTiterT2)$p.value)
+    # }, error = function(e) {
+    #   cor_results_ = data_ %>%
+    #         group_by(studyGroup, condition) %>%
+    #         summarise(correlation = NA, p_value = NA)
+    # })
+    # )
+    # cor_results_$subset = subset_
+    # cor_results_$TFHandRoot = TFHandRoot_
+    # 
+    # cor_results = rbind(cor_results, cor_results_)
+    
+  }
+  # close the progress bar
+  close(pb)
+  
+  emm_options("msg.interaction" = TRUE)
+  
+  names(AICs) = names(models)
+  stats = merge(stats, subsets, by = "subset")
+  
+  
+  stats$comparison = paste0(stats$studyGroup, " age effect")
+  comparisons = unique(stats$comparison)
+  
+  
+  message("Calculating summary statistics")
+  summaryStats = c()
+  
+  pb <- txtProgressBar(min = 0, max = length(comparisons), style = 3)
+  i = 0
+  
+  summaryStats = c()
+  for (comparison_ in comparisons) {
+    stats_ = stats %>% 
+      dplyr::filter(comparison == comparison_) %>%
+      dplyr::select(comparison, subset, studyGroup)
+    
+    studyGroup_ = unique(stats_$studyGroup)
+    
+    study_samples = dplyr::filter(design, studyGroup == studyGroup_)$sampleName
+    
+    counts_study = popCounts[stats_$subset , study_samples]
+    pctParent_study = pctParent[stats_$subset, study_samples]
+    weights_study = weights[stats_$subset, study_samples]
+    
+    # calculate the median and sd of the counts
+    # we have to make sure that we do this based on only the samples that had a 
+    # nonzero count in the parent population (which is what we use the weights for)
+    for (iSubset in 1:nrow(stats_) ) {
+      study_idx = weights_study[iSubset, ] > 0
+      
+      counts_study_subset = as.numeric(counts_study[iSubset, study_idx])
+      pctParent_study_subset = as.numeric(pctParent_study[iSubset, study_idx])
+      
+      stats_$medianCounts[iSubset] =   median(counts_study_subset)
+      stats_$meanCounts[iSubset] =     mean(counts_study_subset)
+      stats_$sdCounts[iSubset] =       sd(counts_study_subset)
+      
+      stats_$medianPctParent[iSubset] = median(pctParent_study_subset)
+      stats_$meanPctParent[iSubset] =   mean(pctParent_study_subset)
+      stats_$sdPctParent[iSubset] =     sd(pctParent_study_subset)
+      
+    }
+    
+    #merge into stats
+    summaryStats = rbind(summaryStats, stats_)
+    i = i + 1
+    setTxtProgressBar(pb, i)
+  }
+  
+  close(pb)
+  
+  summaryStats = dplyr::select(summaryStats, -studyGroup)
+  
+  stats = merge(stats, summaryStats, by = c("comparison", "subset"))
+  
+  stats = multipleTestCorrection(stats)
+  
+  return(stats)
+}
+
+modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutoff = 0.05, pCutoff = 0.05, medianCountCutoff = 10) {
+  
+  fullReport = c()
+  removed_from_report = c()
+  fullModifierComparisons = c()
+  
+  comparisons = dplyr::select(stats, comparison, studyGroup) %>% distinct()
+  
+  
+  verbose = T
+  
+  for (comparison_ in comparisons$comparison) {
+    
+    studyGroup_ = comparisons$studyGroup[comparisons$comparison == comparison_]
+    
+    stats_ = dplyr::filter(stats, 
+                           comparison == comparison_, 
+                           (medianCounts >= medianCountCutoff),
+                           fdr < fdrCutoff)
+    
+    if (nrow(stats_) == 0) {
+      message(paste0("No significant differences in ", comparison_, ". Skipping."))
+      next
+    }
+    
+    message(paste0("Starting modifier analysis of age trends in ", studyGroup_, "."))
+    
+    design_ = dplyr::filter(design, 
+                            studyGroup == studyGroup_)
+    
+    max_depth = max(stats_$depth)
+    
+    subpopulations = list()
+    for (depth_ in 1:max_depth) {
+      subpopulations[[depth_]] = dplyr::filter(stats_, depth == depth_)
+    }
+    
+    initialized = F
+    modifierComparisons = c()
+    
+    for (depth_ in 1:(max_depth-1) ) {
+      nPops = nrow(subpopulations[[depth_]])
+      
+      if (nPops == 0) {next}
+      
+      if (!initialized) {
+        # print(depth_)
+        report = subpopulations[[depth_]]
+        
+        report$modifierAnalysisAgainst = NA
+        report$modifierAnalysisDeltaEstimate = NA
+        report$modifierAnalysisPvalue = NA
+        report$modifierAnalysisSE = NA
+        report$modifierAnalysisDf = NA
+        report$modifierAnalysisT.ratio = NA
+        
+        initialized = T
+      }
+      
+      if (verbose) message(paste0("Modifier analysis of ", nrow(subpopulations[[depth_ + 1]]), " subpopulations with fdr corrected p-value < ", fdrCutoff, " at gating depth ", (depth_+1), ".") )
+      iPop = 0
+      
+      if (verbose) pb = txtProgressBar(min = iPop, max = nPops, style = 3)
+      
+      for (iPop in 1:nPops) {
+        if (verbose) setTxtProgressBar(pb, iPop)
+        
+        population_ = subpopulations[[depth_]][iPop, ]
+        
+        
+        data_x = data.frame(sampleName = colnames(pctParent),
+                            pctParent = as.numeric(pctParent[population_$subset,]),
+                            weights = as.numeric(weights[population_$subset,])
+        )
+        data_x = dplyr::filter(data_x, sampleName %in% design_$sampleName)
+        # data_x$weights[data_x$weights == 0] = 1e-10
+        data_x = dplyr::filter(data_x, weights > 0)
+        data_x$subset = "parent"
+        
+        # find children
+        children = dplyr::filter(stats_, terminal_node == population_$terminal_node, depth == depth_ + 1)
+        if (depth_ == 2) {
+          children = dplyr::filter(children, (modifier_1 == population_$modifier_1 | modifier_2 == population_$modifier_1) ) 
+        }
+        children$modifierAnalysisAgainst = NA
+        children$modifierAnalysisDeltaEstimate = NA
+        children$modifierAnalysisPvalue = NA
+        children$modifierAnalysisSE = NA
+        children$modifierAnalysisDf = NA
+        children$modifierAnalysisT.ratio = NA
+        
+        
+        if (sum(data_x$pctParent) == 0) {
+          next
+        }
+        
+        for (iChild_ in 1:nrow(children)) {
+          subset_ = children[iChild_, "subset"]
+          
+          data_y = data.frame(sampleName = colnames(pctParent),
+                              pctParent = as.numeric(pctParent[subset_,]),
+                              weights = as.numeric(weights[subset_,])
+          )
+          data_y = dplyr::filter(data_y, sampleName %in% design_$sampleName)
+          data_y$weights[data_y$weights == 0] = 1e-10
+          data_y$subset = "child"
+          
+          data_ = rbind(data_x, data_y)
+          
+          data_ = merge(data_, design_, by.x = "sampleName", by.y = "sampleName")
+          
+          fit = glm(pctParent ~ ageAtDraw * subset, data = data_,  weights = weights)
+          
+          age_trends = emtrends(fit, ~ subset, var = "ageAtDraw")
+          
+          contrast_results = contrast(age_trends, method = "pairwise")
+          contrast_results = as.data.frame(contrast_results)
+          
+          p_value_child_vs_parent = contrast_results$p.value[1]
+          
+          children$modifierAnalysisAgainst[iChild_] = population_$subset
+          children$modifierAnalysisDeltaEstimate[iChild_] = contrast_results$estimate[1]
+          children$modifierAnalysisPvalue[iChild_] = p_value_child_vs_parent
+          children$modifierAnalysisSE[iChild_] = contrast_results$SE[1]
+          children$modifierAnalysisDf[iChild_] = contrast_results$df[1]
+          children$modifierAnalysisT.ratio[iChild_] = contrast_results$t.ratio[1]
+          
+          if (p_value_child_vs_parent <= fdrCutoff) {
+            report = rbind(report, children[iChild_, ])
+          }
+          
+        }
+        
+        modifierComparisons_ = children %>% 
+          dplyr::select(child = subset, comparison = comparison, parent = modifierAnalysisAgainst, 
+                        pValueModifierAnalysis = modifierAnalysisPvalue, modifierAnalysisDeltaEstimate, 
+                        modifierAnalysisSE, modifierAnalysisDf, modifierAnalysisT.ratio,
+                        ageAtDraw.trend.child = ageAtDraw.trend, fdrChild = fdr)%>% 
+          dplyr::mutate(
+            ageAtDraw.trend.parent = population_$ageAtDraw.trend,
+            fdrParent = population_$fdr
+          )
+        
+        
+        modifierComparisons = rbind(modifierComparisons, modifierComparisons_)
+        
+      }
+      
+      # next, we need to add all those populations that were significant, but not tested during the modifier analysis, since the leaf node was not present in this depth
+      report_ = dplyr::filter(subpopulations[[depth_+1]], !(subset %in% modifierComparisons$child) )
+      if (nrow(report_) > 0) {
+        report_$modifierAnalysisAgainst = NA
+        report_$modifierAnalysisDeltaEstimate = NA
+        report_$modifierAnalysisPvalue = NA
+        report_$modifierAnalysisSE = NA
+        report_$modifierAnalysisDf = NA
+        report_$modifierAnalysisT.ratio = NA
+        
+        report = rbind(report, report_)
+      }
+      
+      if (verbose) close(pb) 
+      
+    }
+    
+    
+    report = distinct(report)
+    
+    fullReport = rbind(fullReport, report)
+    
+    fullModifierComparisons = rbind(fullModifierComparisons, modifierComparisons)
+    
+    if (!is.null(removed_from_report)) {
+      removed_from_report = distinct(removed_from_report)
+    }
+  }
+  
+  condensedReport = fullReport %>% 
+    dplyr::select(comparison = comparison, subset, 
+                  terminal_node, modifier_1, modifier_2, 
+                  ageAtDraw.trend, p.value, fdr, path, 
+                  medianCounts,	meanCounts,	sdCounts,
+                  medianPctParent,	meanPctParent,	sdPctParent
+    ) %>% 
+    dplyr::distinct() %>%
+    dplyr::arrange(fdr)
+  
+  modifierHits = condensedReport
+  modifierResults = fullReport
+  modifierComparisons = fullModifierComparisons
+  
+  # return(list(modifierResults = modifierResults, modifierComparisons = modifierComparisons, removedFromReport = removed_from_report))
+  return(list(modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons))
+}
