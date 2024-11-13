@@ -60,7 +60,7 @@ opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=F
 
 ```
 
-# Load a data set
+# Setup colors
 
 ```{r load data}
 
@@ -96,6 +96,8 @@ names(colors$compartment) = c("global", "antigen_specific")
 colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for the heatmap
 ```
 
+# Run DS vs TC comparisons
+
 ```{r load functions and figure out files}
 
 source("cytof_functions.R")
@@ -117,6 +119,291 @@ for (iFile in 69:length(files) ) {
   problems = c(problems, output)
 }
 
+```
+
+# Aging
+```{r run aging analyses}
+source("cytof_functions.R")
+
+# list all R data files in data/counts
+files = list.files("data/counts", pattern = ".Rdata", full.names = T)
+
+
+# for (iFile in 1:length(files) ) {
+for (iFile in 30 ) {
+  file = files[iFile]
+  # extract the name of the file, without the path and extension
+  name = gsub("data/counts/", "", file)
+  name = gsub(".Rdata", "", name)
+  
+  # output = run_DS_vs_TC(name)
+  
+  # problems = c(problems, output)
+}
 
 ```
 
+
+```{r add functions here}
+# run_age_analysis = function(cellSubset) {
+  message("Starting analysis of ", str_replace_all(cellSubset, "_", "/"))
+  
+  # Defaults -------------------------------------------------------------------
+  problem = NULL
+  fdrCutoff = 0.05
+  pCutoff = 0.05 # for modifier analysis
+  medianCellCutoff = 10
+  analysis = "ageEffects"
+  
+  # Set up directories ---------------------------------------------------------
+  tablesDir = file.path("results", "CyTOF", analysis)
+  statsDir = file.path(tablesDir, "stats")
+  level1Dir = file.path(tablesDir, "level1")
+  modifierDir = file.path(tablesDir, "modifierAnalysis")
+  
+  plotDir = file.path("plots", "CyTOF", analysis)
+  level1Plots = file.path(plotDir, "level1")
+  modifierPlots = file.path(plotDir, "modifierAnalysis")
+  
+  
+  dir.create(statsDir, showWarnings = FALSE, recursive = TRUE)
+  dir.create(level1Dir, showWarnings = FALSE, recursive = TRUE)
+  dir.create(modifierDir, showWarnings = FALSE, recursive = TRUE)
+  
+  dir.create(level1Plots, showWarnings = FALSE, recursive = TRUE)
+  dir.create(modifierPlots, showWarnings = FALSE, recursive = TRUE)
+  
+  # Load and prep data ---------------------------------------------------------
+  filePath = paste0("data/counts/", cellSubset, ".Rdata")
+  
+  load(filePath)
+  
+  pctParent = matrices[["pctParent"]]
+  popCounts = matrices[["popCounts"]]
+  parentCounts = matrices[["parentCounts"]]
+  
+  nodes = matrices[["nodes"]]
+  design = matrices[["design"]]
+  
+  design$studyGroup = "DS"
+  design$studyGroup[design$patientType == "Control"] = "TC"
+  design$studyGroup = factor(design$studyGroup, levels = c("TC", "DS"))
+  design$sex = factor(design$sex, levels = sort(unique(design$sex)))
+  
+  design = dplyr::filter(design, !control)
+  
+  # matrices already had IC removed, but now I am just going to make sure they are in the same order
+  pctParent = pctParent[, design$sampleName]
+  popCounts = popCounts[, design$sampleName]
+  parentCounts = parentCounts[, design$sampleName]
+  
+  weights = parentCounts
+  
+  table(design$timePoint, design$patientType)
+  
+  # remove all the T2 and T3
+  design = dplyr::filter(design, timePoint == "T1")
+  
+  table(design$ageAtDraw)
+  
+  pctParent = pctParent[, design$sampleName]
+  popCounts = popCounts[, design$sampleName]
+  parentCounts = parentCounts[, design$sampleName]
+  
+  weights = parentCounts
+  
+  
+  # Run linear model -----------------------------------------------------------
+  models = runModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
+  
+  if (length(models) == 0) {
+    message("No significant differences between DS and TC")
+    return(NULL)
+  }
+  
+  subsets = nodes
+  
+  # Create contrasts -----------------------------------------------------------
+  stats = ageEffects(models, subsets, design, pctParent, popCounts, weights)
+  
+  stats = dplyr::filter(stats, depth > 0)
+  
+  level1Results = getLevel1(stats)
+  
+  # Save results to spreadsheets -----------------------------------------------
+  saveToSpreadsheet(stats, file.path(statsDir, paste0(cellSubset, "_stats.xlsx")))
+  saveToSpreadsheet(level1Results, file.path(level1Dir, paste0(cellSubset, "_level1.xlsx")))
+  
+  # Run modifier analysis ------------------------------------------------------
+  if (nrow(dplyr::filter(stats, fdr < fdrCutoff)) == 0) {
+    message("No significant results for ", cellSubset)
+    return(NULL)
+  }
+  
+  modifierAnalysis = modifierAnalysisDSvsTC(stats, design, pctParent, weights, fdrCutoff = fdrCutoff, pCutoff = pCutoff)
+  
+  modifierHits = modifierAnalysis$modifierHits
+  modifierResults = modifierAnalysis$modifierResults
+  modifierComparisons = modifierAnalysis$modifierComparisons
+  
+  # Save modifier results to spreadsheet ---------------------------------------
+  saveModifierResultsToSpreadsheet(modifierHits, modifierResults, modifierComparisons, file.path(modifierDir, paste0(cellSubset, "_modifierAnalysis.xlsx")))
+  
+  results = list(stats = stats, modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons)
+  dir.create(file.path("analysis_results", analysis), showWarnings = FALSE, recursive = TRUE)
+  save(results, file = file.path("analysis_results", analysis, paste0(cellSubset, ".Rdata")))
+  
+  # Level 1 heatmap ------------------------------------------------------------
+  hmtitle = paste0("Sig. level 1 of ", str_replace_all(cellSubset, "_", "/"))
+  filePath = file.path(level1Plots, paste0("hm_", cellSubset, ".png"))
+  
+  # Make heatmap
+  hm = makeHeatmap(level1Results, pctParent, design, colors, hmtitle, filePath = filePath)
+  
+  # Level 1 boxplots -----------------------------------------------------------
+  # Regular 
+  title = paste0("Level 1 of ", str_replace_all(cellSubset, "_", "/"))
+  filePath = file.path(level1Plots, paste0("box_", cellSubset, "_with_stars.png"))
+  
+  makeBoxplots(level1Results, pctParent, weights, design, colors, filePath = filePath, title = title, add_stats = F)
+  
+  # With stats
+  title = paste0("Level 1 of ", str_replace_all(cellSubset, "_", "/"), " with significance indicator")
+  filePath = file.path(level1Plots, paste0("box_", cellSubset, ".png"))
+  
+  makeBoxplots(level1Results, pctParent, weights, design, colors, filePath = filePath, title = title, add_stats = T)
+  
+  # Modifier analysis heatmap --------------------------------------------------
+  filePath = file.path(modifierPlots, paste0("hm_", cellSubset, ".png"))
+  
+  hmtitle = paste0("Modifier analysis results of ", str_replace_all(cellSubset, "_", "/"))
+  
+  hm = makeHeatmap(modifierResults, pctParent, design, colors, hmtitle, filePath = filePath)
+  
+  # Return ---------------------------------------------------------------------
+#   return(problem)
+#   
+# }
+
+
+```
+
+
+```{r my functions}
+
+
+ageEffects = function(models, subsets, design, pctParent, popCounts, weights) {
+  
+  # Message
+  message("Testing for age dependencies in ", length(models), " subsets")
+  
+  stats = c()
+  pb <- txtProgressBar(min = 0, max = length(models), style = 3)
+  i = 0
+  emm_options("msg.interaction" = FALSE)
+  AICs = c()
+  for (subset_ in names(models)) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    age_trends <- emtrends(models[[subset_]], 
+                           ~ studyGroup, 
+                           var = "ageAtDraw")
+    
+    age_trends = test(age_trends)
+    
+    age_trends$subset = subset_
+    
+    stats = rbind(stats, age_trends)
+    
+    AICs = c(AICs, AIC(models[[subset_]]))
+    
+    ### DONT FORGET TO ADD CORRELATION HERE
+    #     suppressMessages(
+    # tryCatch({
+    #   cor_results_ = data_ %>%
+    #         group_by(studyGroup, condition) %>%
+    #         summarise(correlation = cor(pctToModel, abTiterT2, use = "complete.obs"), 
+    #                   corr.p.value = cor.test(pctToModel, abTiterT2)$p.value)
+    # }, error = function(e) {
+    #   cor_results_ = data_ %>%
+    #         group_by(studyGroup, condition) %>%
+    #         summarise(correlation = NA, p_value = NA)
+    # })
+    # )
+    # cor_results_$subset = subset_
+    # cor_results_$TFHandRoot = TFHandRoot_
+    # 
+    # cor_results = rbind(cor_results, cor_results_)
+    
+  }
+  # close the progress bar
+  close(pb)
+  
+  emm_options("msg.interaction" = TRUE)
+  
+  names(AICs) = names(models)
+  stats = merge(stats, subsets, by = "subset")
+  
+  
+  stats$comparison = paste0(stats$studyGroup, " age effect")
+  comparisons = unique(stats$comparison)
+  
+  
+  message("Calculating summary statistics")
+  summaryStats = c()
+  
+  pb <- txtProgressBar(min = 0, max = length(comparisons), style = 3)
+  i = 0
+  
+  summaryStats = c()
+  for (comparison_ in comparisons) {
+      stats_ = stats %>% 
+        dplyr::filter(comparison == comparison_) %>%
+        dplyr::select(comparison, subset, studyGroup)
+      
+      studyGroup_ = unique(stats_$studyGroup)
+      
+      study_samples = dplyr::filter(design, studyGroup == studyGroup_)$sampleName
+    
+      counts_study = popCounts[stats_$subset , study_samples]
+      pctParent_study = pctParent[stats_$subset, study_samples]
+      weights_study = weights[stats_$subset, study_samples]
+      
+      # calculate the median and sd of the counts
+      # we have to make sure that we do this based on only the samples that had a 
+      # nonzero count in the parent population (which is what we use the weights for)
+      for (iSubset in 1:nrow(stats_) ) {
+        study_idx = weights_study[iSubset, ] > 0
+        
+        counts_study_subset = as.numeric(counts_study[iSubset, study_idx])
+        pctParent_study_subset = as.numeric(pctParent_study[iSubset, study_idx])
+        
+        stats_$medianCounts[iSubset] =   median(counts_study_subset)
+        stats_$meanCounts[iSubset] =     mean(counts_study_subset)
+        stats_$sdCounts[iSubset] =       sd(counts_study_subset)
+      
+        stats_$medianPctParent[iSubset] = median(pctParent_study_subset)
+        stats_$meanPctParent[iSubset] =   mean(pctParent_study_subset)
+        stats_$sdPctParent[iSubset] =     sd(pctParent_study_subset)
+        
+      }
+    
+      #merge into stats
+      summaryStats = rbind(summaryStats, stats_)
+      i = i + 1
+      setTxtProgressBar(pb, i)
+    }
+  
+  close(pb)
+  
+  summaryStats = dplyr::select(summaryStats, -studyGroup)
+  
+  stats = merge(stats, summaryStats, by = c("comparison", "subset"))
+  
+  stats = multipleTestCorrection(stats)
+  
+  return(stats)
+}
+
+```
