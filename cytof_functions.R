@@ -209,10 +209,6 @@ getLevel1 = function(stats) {
 
 modifierAnalysisDSvsTC = function(stats, design, pctParent, weights, fdrCutoff = 0.05, pCutoff = 0.05) {
   
-  # fdrCutoff = 0.05 # cut off for whats significant in stats
-  # pCutoff = 0.05 # cut off when comparing child vs parent distribution
-  
-  
   fullReport = c()
   removed_from_report = c()
   fullModifierComparisons = c()
@@ -370,9 +366,14 @@ modifierAnalysisDSvsTC = function(stats, design, pctParent, weights, fdrCutoff =
   }
   
   condensedReport = fullReport %>% 
-    dplyr::select(comparison = comparison, subset, terminal_node, modifier_1, modifier_2, foldChange, fdr, path, 
-                  medianCountsControl,	meanCountsControl,	sdCountsControl,	medianCountsStudy,	meanCountsStudy,	sdCountsStudy,
-                  medianPctParentControl,	meanPctParentControl,	sdPctParentControl,	medianPctParentStudy,	meanPctParentStudy,	sdPctParentStudy) %>% 
+    dplyr::select(comparison = comparison, subset, 
+                  terminal_node, modifier_1, modifier_2, 
+                  foldChange, p.value, fdr, path, 
+                  medianCountsControl,	meanCountsControl,	sdCountsControl,
+                  medianCountsStudy,	meanCountsStudy,	sdCountsStudy,
+                  medianPctParentControl,	meanPctParentControl,	sdPctParentControl,	
+                  medianPctParentStudy,	meanPctParentStudy,	sdPctParentStudy
+                  ) %>% 
     dplyr::distinct() %>%
     dplyr::arrange(fdr)
   
