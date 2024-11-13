@@ -423,15 +423,16 @@ run_DS_vs_TC = function(cellSubset) {
   fdrCutoff = 0.05
   pCutoff = 0.05 # for modifier analysis
   medianCellCutoff = 10
+  analysis = "DS vs TC"
   
   # Set up directories ---------------------------------------------------------
-  tablesDir = file.path("results", "CyTOF", "DS_vs_TC")
+  tablesDir = file.path("results", "CyTOF", analysis)
   
   statsDir = file.path(tablesDir, "stats")
   level1Dir = file.path(tablesDir, "level1")
   modifierDir = file.path(tablesDir, "modifierAnalysis")
   
-  plotDir = file.path("plots", "CyTOF", "DS_vs_TC")
+  plotDir = file.path("plots", "CyTOF", analysis)
   level1Plots = file.path(plotDir, "level1")
   modifierPlots = file.path(plotDir, "modifierAnalysis")
   
@@ -507,8 +508,8 @@ run_DS_vs_TC = function(cellSubset) {
   level1Results = getLevel1(stats)
   
   # Save results to spreadsheets -----------------------------------------------
-  saveToSpreadsheet(stats, file.path(resultsDir, "CyTOF", "DS_vs_TC", "stats", paste0(cellSubset, "_stats.xlsx")))
-  saveToSpreadsheet(level1Results, file.path(resultsDir, "CyTOF", "DS_vs_TC", "level1", paste0(cellSubset, "_level1.xlsx")))
+  saveToSpreadsheet(stats, file.path(statsDir, paste0(cellSubset, "_stats.xlsx")))
+  saveToSpreadsheet(level1Results, file.path(level1Dir, paste0(cellSubset, "_level1.xlsx")))
   
   # Run modifier analysis ------------------------------------------------------
   if (nrow(dplyr::filter(stats, fdr < fdrCutoff)) == 0) {
@@ -525,8 +526,9 @@ run_DS_vs_TC = function(cellSubset) {
   # Save modifier results to spreadsheet ---------------------------------------
   saveModifierResultsToSpreadsheet(modifierHits, modifierResults, modifierComparisons, file.path(modifierDir, paste0(cellSubset, "_modifierAnalysis.xlsx")))
   
-  results = list(stats = stats, modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons)
-  save(results, file = file.path("analysis_results", paste0(cellSubset, ".Rdata")))
+  results = list(models = models, stats = stats, modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons)
+  dir.create(file.path("analysis_results", analysis), showWarnings = FALSE, recursive = TRUE)
+  save(results, file = file.path("analysis_results", analysis, paste0(cellSubset, ".Rdata")))
   
   # Level 1 heatmap ------------------------------------------------------------
   hmtitle = paste0("Sig. level 1 of ", str_replace_all(cellSubset, "_", "/"))
