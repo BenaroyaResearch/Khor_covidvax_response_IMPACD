@@ -289,7 +289,8 @@ for (iFile in 30 ) {
 
 ```
 
-
+## Function development
+### Contrast
 ```{r my functions}
 
 
@@ -407,7 +408,7 @@ ageEffects = function(models, subsets, design, pctParent, popCounts, weights) {
   return(stats)
 }
 ```
-## modifier
+### Modifier analysis
 ```{r modifier}
 modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutoff = 0.05, pCutoff = 0.05, medianCountCutoff = 10) {
   
@@ -589,7 +590,7 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
   condensedReport = fullReport %>% 
     dplyr::select(comparison = comparison, subset, 
                   terminal_node, modifier_1, modifier_2, 
-                  foldChange, p.value, fdr, path, 
+                  ageAtDraw.trend, p.value, fdr, path, 
                   medianCounts,	meanCounts,	sdCounts,
                   medianPctParent,	meanPctParent,	sdPctParent
                   ) %>% 
