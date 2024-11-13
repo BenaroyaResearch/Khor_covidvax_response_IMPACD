@@ -9125,11 +9125,23 @@ T3_RBD = read.csv("tables/T3_RBD_counts.csv")
 pcaData_ = dplyr::filter(pcaData, timePoint == "T3")
 pcaData_ = dplyr::left_join(pcaData_, distinct(dplyr::select(T3_RBD, ALId, RBD_count)), by = "ALId")
 pcaData_$RBD = ifelse(pcaData_$RBD_count > 50, ">50", "low")
+
+
+# matching DS to TC:
+matches = data.frame(DS = c("AL027", "AL095", "AL022", "AL049", "AL008", "AL168", "AL159", "AL006"), TC = c("AL030", "AL098", "AL023", "AL053", "AL010", "AL169", "AL161", "AL002"))
+matches = merge(matches, dplyr::select(pcaData_, ALId, PC1, PC2, cellType, compartment), by.x = "DS", by.y = "ALId")
+matches = merge(matches, dplyr::select(pcaData_, ALId, PC1, PC2, cellType, compartment), by.x = c("TC", "cellType", "compartment") , by.y = c("ALId", "cellType", "compartment"), suffixes = c("_DS", "_TC"))
+
+pcaData_$alpha = ifelse(pcaData_$ALId %in% matches$DS | pcaData_$ALId %in% matches$TC, 1, 0.5)
+
+dplyr::select(pcaData_, ALId, alpha)
   
 ggplot(data = dplyr::filter(pcaData_, cellType == "B")) +
+  # draw lines between points from the matches
+  geom_segment(data = dplyr::filter(matches, cellType == "B"), aes(x = PC1_DS, xend = PC1_TC, y = PC2_DS, yend = PC2_TC), color = "grey", alpha = 0.5) +
   geom_hline(yintercept = 1, linetype = 2, color = "grey") +
   geom_vline(xintercept = 0, linetype = 2, color = "grey") +
-  geom_point(aes(x = PC1, y = PC2, fill = studyGroup, shape = RBD), size = 2, alpha = 0.8) + 
+  geom_point(aes(x = PC1, y = PC2, fill = studyGroup, shape = RBD, alpha = alpha), size = 2) + 
   scale_fill_manual(values = colors$studyGroupShort) +
   scale_shape_manual(values = c(21, 25)) +
   labs(color = "study group") +
@@ -9138,30 +9150,49 @@ ggplot(data = dplyr::filter(pcaData_, cellType == "B")) +
   facet_wrap(~compartment, scales = "free") +
   labs(x = 'PC1', y = 'PC2', title = "PCA of B cells with markers for RBD count")
 
-ggsave(paste0("plots/integratedAnalysis/pca/pca_Bcells_with_PC1_PC2_with_RBD.png"), width = 12, height = 5, dpi = 500)
+ggsave(paste0("plots/integratedAnalysis/pca/pca_Bcells_with_PC1_PC2_with_RBD.png"), width = 9, height = 5, dpi = 500)
 
 data_ = dplyr::filter(design, timePoint == "T3") %>%
   dplyr::select(ALId, abTiter, studyGroup, sex, ageAtDraw) %>%
   distinct() %>%
   merge(distinct(dplyr::select(T3_RBD, ALId, RBD_count)), by = "ALId") 
 
-data_$RBD = ifelse(data_$RBD_count > 50, ">50", "low")
+data_$RBD = ifelse(data_$RBD_count >= 50, ">50", "low")
 
-data_$RBD_level = ifelse(data_$RBD_count > 50, "high RBD", "low RBD")
+data_$RBD_level = ifelse(data_$RBD_count >= 50, "high RBD", "low RBD")
 
 data_$groups = paste0(data_$studyGroup, " - ", data_$RBD_level)
 data_ = dplyr::filter(data_, !is.na(abTiter) )
 
-ggplot(data_) + 
+matches = data.frame(DS = c("AL027", "AL095", "AL022", "AL049", "AL008", "AL168", "AL159", "AL006"), TC = c("AL030", "AL098", "AL023", "AL053", "AL010", "AL169", "AL161", "AL002"))
+matches = merge(matches, dplyr::select(data_, ALId, groups, RBD_count, abTiter), by.x = "DS", by.y = "ALId")
+matches = merge(matches, dplyr::select(data_, ALId, groups, RBD_count, abTiter), by.x = c("TC") , by.y = c("ALId"), suffixes = c("_DS", "_TC"))
+
+data_$alpha = ifelse(data_$ALId %in% matches$DS | data_$ALId %in% matches$TC, 1, 0.5)
+
+ggplot(data = dplyr::filter(data_)) + 
+  geom_segment(data = dplyr::filter(matches), aes(x = groups_DS, xend = groups_TC, y = abTiter_DS, yend =abTiter_TC), color = "grey", alpha = 0.5) +
   geom_boxplot(aes(fill = studyGroup, x = groups, y = abTiter), color = "black", outlier.shape = NA, alpha = 0.5) + 
-  geom_jitter(aes(fill = studyGroup, x = groups, y = abTiter, shape = RBD), color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
-  # geom_point(aes(fill = studyGroup, shape = RBD)) + 
+  geom_point(aes(fill = studyGroup, x = groups, y = abTiter, shape = RBD, alpha = alpha), color = "black", size = 2) + 
+    # geom_jitter(aes(fill = studyGroup, x = groups, y = abTiter, shape = RBD, alpha = alpha), color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
   labs(x = "Study group", y = "Ab titer at T3", title = "Effect of RBD count on Ab Titer, time point 3") + 
   theme_bw() + 
   scale_fill_manual(values = c(colors$studyGroupShort)) +
   scale_shape_manual(values = c(21, 25))
 
 ggsave(paste0("plots/abTiter/boxplots_RBD_with_AbTiter.png"), width = 6, height = 8, dpi = 500)
+
+ggplot(data = dplyr::filter(data_, RBD_level == "high RBD")) + 
+  geom_segment(data = dplyr::filter(matches), aes(x = groups_DS, xend = groups_TC, y = abTiter_DS, yend =abTiter_TC), color = "grey", alpha = 0.5) +
+  geom_boxplot(aes(fill = studyGroup, x = groups, y = abTiter), color = "black", outlier.shape = NA, alpha = 0.5) + 
+  geom_point(aes(fill = studyGroup, x = groups, y = abTiter, shape = RBD, alpha = alpha), color = "black", size = 2) + 
+    # geom_jitter(aes(fill = studyGroup, x = groups, y = abTiter, shape = RBD, alpha = alpha), color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  labs(x = "Study group", y = "Ab titer at T3", title = "Effect of RBD count on Ab Titer, time point 3") + 
+  theme_bw() + 
+  scale_fill_manual(values = c(colors$studyGroupShort)) +
+  scale_shape_manual(values = c(21, 25))
+
+ggsave(paste0("plots/abTiter/boxplots_RBD_with_AbTiter_with_matching.png"), width = 5, height = 8, dpi = 500)
 
 ```
 
