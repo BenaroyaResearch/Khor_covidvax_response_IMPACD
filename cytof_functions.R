@@ -1069,3 +1069,89 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
   # return(list(modifierResults = modifierResults, modifierComparisons = modifierComparisons, removedFromReport = removed_from_report))
   return(list(modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons))
 }
+
+plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, fdrCutoff = 0.05, filePath = NULL, plotTitle = "Age trends plot", significant_only = T, add_trends = T) {
+  nCols = 5
+  
+  ageAtDraw = range(design$ageAtDraw)
+  ageAtDraw_vec = seq(ageAtDraw[1], ageAtDraw[2], length.out = 50)
+  
+  if (significant_only) {
+    data = dplyr::filter(data, fdr <= fdrCutoff)
+  }
+  
+  pctParent_ = pctParent[match(unique(data$subset), rownames(pctParent)), ]
+  pctParent_ = as.data.frame(pctParent_)
+  pctParent_$subset = rownames(pctParent_)
+  pctParent_ = tidyr::gather(pctParent_, key = "sampleName", value = "pctParent", -subset)
+  pctParent_ = merge(pctParent_, design, by.x = "sampleName", by.y = "sampleName")
+  
+  pctParent_$weights = NA
+  
+  # get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
+  for (subset_ in unique(pctParent_$subset)) {
+    pctParent_$weights[pctParent_$subset == subset_] = unlist(parentCounts[subset_, match(pctParent_$sampleName[pctParent_$subset == subset_], colnames(parentCounts))])
+  }
+  
+  pctParent_ = dplyr::filter(pctParent_, !is.na(weights), weights > 0)
+  
+  ggscatterplot = ggplot(pctParent_) 
+  
+  if (add_trends) {
+    predictions = c()
+    emm_options("msg.interaction" = FALSE)
+    
+    for (comparison_ in unique(data$comparison)) {
+      
+      data_ = dplyr::filter(data, comparison == comparison_)
+      studyGroup_ = unique(data_$studyGroup)
+      
+      for (subset_ in unique(data_$subset)) {
+        
+        if (data_$fdr[data_$subset == subset_] > fdrCutoff) { next }
+        
+        predictions_ = emmeans(models[[subset_]], 
+                               ~ studyGroup**ageAtDraw, cov.reduce = mean,
+                               at = list(ageAtDraw = ageAtDraw_vec, 
+                                         studyGroup = studyGroup_)
+        )
+        
+        predictions_ = as.data.frame(predictions_)
+        predictions_$subset = subset_
+        predictions_ = dplyr::rename(predictions_, pctParent = emmean)
+        predictions = rbind(predictions, predictions_)
+      }
+    }
+    emm_options("msg.interaction" = TRUE)
+    
+    ggscatterplot = ggscatterplot + 
+      # add the prediction data
+      geom_ribbon(data = predictions, aes(x = ageAtDraw, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+      geom_line(data = predictions, aes(x = ageAtDraw, y = pctParent, color = studyGroup), linewidth = 1, linetype = 4)
+  }
+  
+  ggscatterplot = ggscatterplot + 
+    geom_point(aes(fill = studyGroup, x = ageAtDraw, y = pctParent), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ subset, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "age", y = "percent parent", fill = "study group",
+         title = plotTitle ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+  
+  height_ = 2.5*ceiling(length(unique(pctParent_$subset))/nCols) + 0.5
+  
+  width_ = ifelse(length(unique(pctParent_$subset)) > nCols, 15, 3*length(unique(pctParent_$subset)) )
+  
+  if (is.null(filePath)) {
+    print(ggscatterplot)
+  } else {
+    ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300)
+  }
+  
+  return(ggboxplot)
+}
