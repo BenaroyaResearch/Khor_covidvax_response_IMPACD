@@ -254,17 +254,15 @@ for (iFile in 30 ) {
   dir.create(file.path("analysis_results", analysis), showWarnings = FALSE, recursive = TRUE)
   save(results, file = file.path("analysis_results", analysis, paste0(cellSubset, ".Rdata")))
   
-  # Level 1 boxplots ------------------------------------------------------------
+  # Level 1 scatter plots ------------------------------------------------------
   plotTitle = paste0("Age effects in level 1 of ", str_replace_all(cellSubset, "_", "/"))
   filePath = file.path(level1Plots, paste0("scatter_", cellSubset, ".png"))
-  scatterPlot = plotAgeTrends(level1Results, design, pctParent, parentCounts, models, colors, plotTitle = plotTitle, filePath = filePath, add_trends = T, significant_only = T)
+  scatterPlot = plotAgeTrends(level1Results, design, pctParent, parentCounts, models, colors, plotTitle = plotTitle, filePath = filePath, add_trends = T, significant_only = F)
   
-  # Modifier analysis heatmap --------------------------------------------------
-  filePath = file.path(modifierPlots, paste0("hm_", cellSubset, ".png"))
-  
-  hmtitle = paste0("Modifier analysis results of ", str_replace_all(cellSubset, "_", "/"))
-  
-  hm = makeHeatmap(modifierResults, pctParent, design, colors, hmtitle, filePath = filePath)
+  # Modifier analysis scatter plots --------------------------------------------
+  plotTitle = paste0("Significant age effects after modifier analysis of ", str_replace_all(cellSubset, "_", "/"))
+  filePath = file.path(modifierPlots, paste0("scatter_", cellSubset, ".png"))
+  scatterPlot = plotAgeTrends(modifierHits, design, pctParent, parentCounts, models, colors, plotTitle = plotTitle, filePath = filePath, add_trends = T, significant_only = T)
   
   # Return ---------------------------------------------------------------------
 #   return(problem)
@@ -573,7 +571,7 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
   }
   
   condensedReport = fullReport %>% 
-    dplyr::select(comparison = comparison, subset, 
+    dplyr::select(comparison = comparison, subset, studyGroup,
                   terminal_node, modifier_1, modifier_2, 
                   ageAtDraw.trend, p.value, fdr, path, 
                   medianCounts,	meanCounts,	sdCounts,

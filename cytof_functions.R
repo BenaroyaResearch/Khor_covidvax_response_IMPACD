@@ -1071,7 +1071,7 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
 }
 
 plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, fdrCutoff = 0.05, filePath = NULL, plotTitle = "Age trends plot", significant_only = T, add_trends = T) {
-  nCols = 5
+
   
   ageAtDraw = range(design$ageAtDraw)
   ageAtDraw_vec = seq(ageAtDraw[1], ageAtDraw[2], length.out = 50)
@@ -1079,6 +1079,13 @@ plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, 
   if (significant_only) {
     data = dplyr::filter(data, fdr <= fdrCutoff)
   }
+  
+  nCols = ceiling(sqrt(length(unique(data$subset))))
+  
+  height_ = 2*nCols + 0.5
+  
+  width_ = 3*nCols
+  
   
   pctParent_ = pctParent[match(unique(data$subset), rownames(pctParent)), ]
   pctParent_ = as.data.frame(pctParent_)
@@ -1143,14 +1150,14 @@ plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, 
     guides(color = "none") +
     theme(strip.text.x = element_text(size = 7))
   
-  height_ = 2.5*ceiling(length(unique(pctParent_$subset))/nCols) + 0.5
   
-  width_ = ifelse(length(unique(pctParent_$subset)) > nCols, 15, 3*length(unique(pctParent_$subset)) )
+
+  
   
   if (is.null(filePath)) {
     print(ggscatterplot)
   } else {
-    ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300)
+    ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
   }
   
   return(ggboxplot)
