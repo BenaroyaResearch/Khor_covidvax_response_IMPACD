@@ -588,7 +588,10 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
   return(list(modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons))
 }
 
+```
 
+### Scatter plots
+```{r scatter plots}
 
 plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, fdrCutoff = 0.05, filePath = NULL, plotTitle = "Age trends plot", significant_only = T, add_trends = T) {
   nCols = 5
