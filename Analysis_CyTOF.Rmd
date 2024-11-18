@@ -247,12 +247,8 @@ for (iFile in 30 ) {
   modifierResults = modifierAnalysis$modifierResults
   modifierComparisons = modifierAnalysis$modifierComparisons
   
-  # CONTINUE HEREEEEEE
-  # CONTINUE HEREEEEEE
-  # CONTINUE HEREEEEEE
   # Save modifier results to spreadsheet ---------------------------------------
   saveModifierResultsToSpreadsheet(modifierHits, modifierResults, modifierComparisons, file.path(modifierDir, paste0(cellSubset, "_modifierAnalysis.xlsx")))
-  # CONTINUE HEREEEEEE
   
   results = list(models = models, stats = stats, modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons)
   dir.create(file.path("analysis_results", analysis), showWarnings = FALSE, recursive = TRUE)

@@ -402,17 +402,32 @@ saveToSpreadsheet = function(stats, filename) {
 
 saveModifierResultsToSpreadsheet = function(modifierHits, modifierResults, modifierComparisons, filename) {
   wb <- createWorkbook()
-
-  # Write results to Excel file
-  addWorksheet(wb, sheetName = "DS vsTC hits")
-  writeData(wb, sheet = "DS vsTC hits", x = modifierHits)
-  
-  addWorksheet(wb, sheetName = "Hits with modifier comparisons")
-  writeData(wb, sheet = "Hits with modifier comparisons", x = modifierResults)
-  
-  addWorksheet(wb, sheetName = "All modifier comparisons")
-  writeData(wb, sheet = "All modifier comparisons", x = modifierComparisons)
     
+  for (comparison_ in unique(stats$comparison)) {
+    sheetName_ = paste0(comparison_, " hits")
+    sheetName_ = substr(sheetName_, 1, 31)
+    addWorksheet(wb, sheetName = sheetName_)
+    writeData(wb, sheet = sheetName_, 
+              x = dplyr::filter(modifierHits, comparison == comparison_) %>%
+                dplyr::arrange(fdr)
+              )
+  }
+  
+  for (comparison_ in unique(stats$comparison)) {
+    sheetName_ = paste0(comparison_, " + comparisons")
+    # truncate at 31 characters
+    sheetName_ = substr(sheetName_, 1, 31)
+    addWorksheet(wb, sheetName = sheetName_)
+    writeData(wb, sheet = sheetName_, 
+              x = dplyr::filter(modifierResults, comparison == comparison_)
+    )
+  }
+  
+  sheetName_ = "All modifer comparisons"
+  sheetName_ = substr(sheetName_, 1, 31)
+  addWorksheet(wb, sheetName = sheetName_)
+  writeData(wb, sheet = sheetName_, x = modifierComparisons)
+  
   saveWorkbook(wb, file = filename, overwrite = TRUE)
 }
 
