@@ -1155,10 +1155,6 @@ plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, 
     guides(color = "none") +
     theme(strip.text.x = element_text(size = 7))
   
-  
-
-  
-  
   if (is.null(filePath)) {
     print(ggscatterplot)
   } else {

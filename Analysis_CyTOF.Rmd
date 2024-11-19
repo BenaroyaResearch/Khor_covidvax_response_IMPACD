@@ -798,18 +798,21 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, refGroup =
   }
   
   
-  
-} # end of function
-
-
-ggplot() +
-    geom_point(data = data_, aes(color = studyGroup, x = ageAtDraw, y = pctParent), size = 2) +
-    # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  ggscatterplot = ggplot(plotData) +
+      # add the prediction data
+      geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+      geom_line(data = predictions, aes(x = pctParent, y = ageAtDraw, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point(aes(fill = studyGroup, x = pctParent, y = ageAtDraw), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ subset, scales = "free", ncol = nCols) +
     theme_bw() +
-    facet_wrap(~timePoint) +
-    labs(x = "Age at Draw", y = "Percent parent", fill = element_blank(), title = paste0("Age dependence of ", subset_) ) + 
-    scale_fill_manual(values = colors$studyGroupShort) +
-    scale_color_manual(values = colors$studyGroupShort)
-
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "age", y = "percent parent", fill = "study group",
+         title = plotTitle ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+} # end of function
 
 ```
