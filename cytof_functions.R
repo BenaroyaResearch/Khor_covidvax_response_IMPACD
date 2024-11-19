@@ -394,15 +394,27 @@ modifierAnalysisDSvsTC = function(stats, design, pctParent, weights, fdrCutoff =
 saveToSpreadsheet = function(stats, filename) {
   wb <- createWorkbook()
   
-  for (comparison_ in unique(stats$comparison)) {
-    stats_ = dplyr::filter(stats, comparison == comparison_) %>%
-      dplyr::arrange(fdr)
-    
-    # Write results to Excel file
-    addWorksheet(wb, sheetName = comparison_)
-    writeData(wb, sheet = comparison_, x = stats_)
-    
+  if ("comparison" %in% colnames(stats)) {
+    mode = "contrasts"
+  } else {
+    mode = "immune aging"
   }
+  
+  if (mode == "contrasts") {
+    for (comparison_ in unique(stats$comparison)) {
+      stats_ = dplyr::filter(stats, comparison == comparison_) %>%
+        dplyr::arrange(fdr)
+      
+      # Write results to Excel file
+      addWorksheet(wb, sheetName = comparison_)
+      writeData(wb, sheet = comparison_, x = stats_)
+    }
+  } else {
+    stats = stats %>% dplyr::arrange(fdr)
+    addWorksheet(wb, sheetName = "Immune system aging")
+    writeData(wb, sheet = "Immune system aging", x = stats)
+  }
+
   saveWorkbook(wb, file = filename, overwrite = TRUE)
 }
 
@@ -1162,4 +1174,391 @@ plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, 
   }
   
   return(ggboxplot)
+}
+
+run_age_analysis = function(cellSubset) {
+  message("Starting analysis of ", str_replace_all(cellSubset, "_", "/"))
+  
+  # Defaults -------------------------------------------------------------------
+  problem = NULL
+  fdrCutoff = 0.05
+  pCutoff = 0.05 # for modifier analysis
+  medianCellCutoff = 10
+  analysis = "ageEffects"
+  
+  # Set up directories ---------------------------------------------------------
+  tablesDir = file.path("results", "CyTOF", analysis)
+  statsDir = file.path(tablesDir, "stats")
+  level1Dir = file.path(tablesDir, "level1")
+  modifierDir = file.path(tablesDir, "modifierAnalysis")
+  agingDir = file.path(tablesDir, "immuneAge")
+  
+  plotDir = file.path("plots", "CyTOF", analysis)
+  level1Plots = file.path(plotDir, "level1")
+  modifierPlots = file.path(plotDir, "modifierAnalysis")
+  agingPlots = file.path(plotDir, "immuneAge")
+  
+  
+  dir.create(statsDir, showWarnings = FALSE, recursive = TRUE)
+  dir.create(level1Dir, showWarnings = FALSE, recursive = TRUE)
+  dir.create(modifierDir, showWarnings = FALSE, recursive = TRUE)
+  dir.create(agingDir, showWarnings = FALSE, recursive = TRUE)
+  
+  dir.create(level1Plots, showWarnings = FALSE, recursive = TRUE)
+  dir.create(modifierPlots, showWarnings = FALSE, recursive = TRUE)
+  dir.create(agingPlots, showWarnings = FALSE, recursive = TRUE)
+  
+  # Load and prep data ---------------------------------------------------------
+  filePath = paste0("data/counts/", cellSubset, ".Rdata")
+  
+  load(filePath)
+  
+  pctParent = matrices[["pctParent"]]
+  popCounts = matrices[["popCounts"]]
+  parentCounts = matrices[["parentCounts"]]
+  
+  nodes = matrices[["nodes"]]
+  design = matrices[["design"]]
+  
+  design$studyGroup = "DS"
+  design$studyGroup[design$patientType == "Control"] = "TC"
+  design$studyGroup = factor(design$studyGroup, levels = c("TC", "DS"))
+  design$sex = factor(design$sex, levels = sort(unique(design$sex)))
+  
+  design = dplyr::filter(design, !control)
+  
+  # matrices already had IC removed, but now I am just going to make sure they are in the same order
+  pctParent = pctParent[, design$sampleName]
+  popCounts = popCounts[, design$sampleName]
+  parentCounts = parentCounts[, design$sampleName]
+  
+  weights = parentCounts
+  
+  table(design$timePoint, design$patientType)
+  
+  # remove all the T2 and T3
+  design = dplyr::filter(design, timePoint == "T1")
+  
+  table(design$ageAtDraw)
+  
+  pctParent = pctParent[, design$sampleName]
+  popCounts = popCounts[, design$sampleName]
+  parentCounts = parentCounts[, design$sampleName]
+  
+  weights = parentCounts
+  
+  
+  # Run linear model -----------------------------------------------------------
+  models = runModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff, includeSex = F)
+  
+  if (length(models) == 0) {
+    message("No significant differences between DS and TC")
+    return(NULL)
+  }
+  
+  subsets = nodes
+  
+  # Create contrasts -----------------------------------------------------------
+  stats = ageEffects(models, subsets, design, pctParent, popCounts, weights)
+  
+  stats = dplyr::filter(stats, depth > 0)
+  stats = dplyr::filter(stats, fdr != 0)
+  
+  level1Results = getLevel1(stats)
+  
+  # Save results to spreadsheets -----------------------------------------------
+  saveToSpreadsheet(stats, file.path(statsDir, paste0(cellSubset, "_stats.xlsx")))
+  saveToSpreadsheet(level1Results, file.path(level1Dir, paste0(cellSubset, "_level1.xlsx")))
+  
+  # Run modifier analysis ------------------------------------------------------
+  if (nrow(dplyr::filter(stats, fdr < fdrCutoff)) == 0) {
+    message("No significant results for ", cellSubset)
+    return(NULL)
+  }
+  
+  modifierAnalysis = modifierAnalysisAgeEffect(stats, design, pctParent, weights, fdrCutoff = fdrCutoff, pCutoff = pCutoff)
+  
+  modifierHits = modifierAnalysis$modifierHits
+  modifierResults = modifierAnalysis$modifierResults
+  modifierComparisons = modifierAnalysis$modifierComparisons
+  
+  # remove lines where mean and sd are 0
+  modifierHits = dplyr::filter(modifierHits, !(meanPctParent == 100 & sdPctParent == 0))
+  modifierHits = dplyr::filter(modifierHits, !(meanPctParent == 0 & sdPctParent == 0))
+  # remove hits were slope is too small
+  modifierHits = dplyr::filter(modifierHits, abs(ageAtDraw.trend) > 0.01)
+  
+  # remove lines where mean and sd are 0
+  modifierResults = dplyr::filter(modifierResults, !(meanPctParent == 100 & sdPctParent == 0))
+  modifierResults = dplyr::filter(modifierResults, !(meanPctParent == 0 & sdPctParent == 0))
+  # remove hits were slope is too small
+  modifierResults = dplyr::filter(modifierResults, abs(ageAtDraw.trend) > 0.01)
+  
+  
+  # Save modifier results to spreadsheet ---------------------------------------
+  saveModifierResultsToSpreadsheet(modifierHits, modifierResults, modifierComparisons, file.path(modifierDir, paste0(cellSubset, "_modifierAnalysis.xlsx")))
+  
+  results = list(models = models, stats = stats, modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons, design = design, pctParent = pctParent, popCounts = popCounts, parentCounts = weights)
+  dir.create(file.path("analysis_results", analysis), showWarnings = FALSE, recursive = TRUE)
+  save(results, file = file.path("analysis_results", analysis, paste0(cellSubset, ".Rdata")))
+  
+  # Level 1 scatter plots ------------------------------------------------------
+  plotTitle = paste0("Age effects in level 1 of ", str_replace_all(cellSubset, "_", "/"))
+  filePath = file.path(level1Plots, paste0("scatter_", cellSubset, ".png"))
+  scatterPlot = plotAgeTrends(level1Results, design, pctParent, parentCounts, models, colors, plotTitle = plotTitle, filePath = filePath, add_trends = T, significant_only = F)
+  
+  if (nrow(dplyr::filter(modifierHits, fdr < fdrCutoff)) == 0) {
+    message("No significant results for ", cellSubset)
+    return(NULL)
+  }
+  
+  # Modifier analysis scatter plots --------------------------------------------
+  plotTitle = paste0("Significant age effects after modifier analysis of ", str_replace_all(cellSubset, "_", "/"))
+  filePath = file.path(modifierPlots, paste0("scatter_", cellSubset, ".png"))
+  scatterPlot = plotAgeTrends(modifierHits, design, pctParent, parentCounts, models, colors, plotTitle = plotTitle, filePath = filePath, add_trends = T, significant_only = T)
+  
+  
+  # Explore immune aging -------------------------------------------------------
+  immuneAging = modelImmuneAge(modifierHits, design, pctParent, parentCounts, colors, cellSubset = cellSubset, targetFolder = agingPlots, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05)
+  
+  immuneAgeStats = immuneAging$immuneAgeStats
+  
+  immungeAgeStats = dplyr::select(immuneAgeStats, -pValue_DS_prediced_vs_actual_age)
+  
+  saveToSpreadsheet(immuneAgeStats, file.path(agingDir, paste0(cellSubset, "_immuneAging.xlsx")))
+  # Return ---------------------------------------------------------------------
+  return(NULL)
+  #   
+}
+
+modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, cellSubset = "Subset", targetFolder = NULL, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05) {
+  ageTrends = dplyr::filter(ageTrends, studyGroup == refGroup, fdr <= fdrCutoff)
+  
+  message("Modeling immune age")
+  
+  ageModels = list()
+  
+  immuneAgeStats = c()
+  modelStats = c()
+  
+  j = 0
+  pb = txtProgressBar(min = j, max = length(unique(ageTrends$subset)), style = 3)
+  
+  predictions = c()
+  plotData = c()
+  
+  for (subset_ in unique(ageTrends$subset)) {
+    j = j + 1
+    setTxtProgressBar(pb, j)
+    
+    
+    data_ = data.frame(sampleName = colnames(pctParent),
+                       pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                       weights = as.numeric(parentCounts[subset_,]),
+                       subset = subset_
+    )
+    
+    data_ = dplyr::filter(data_, weights > 0)
+    
+    if (length(unique(data_$pctParent)) == 1) {next}
+    
+    
+    data_ = dplyr::filter(data_, sampleName %in% design$sampleName)
+    data_ = merge(data_, design, by.x = "sampleName", by.y = "sampleName")
+    
+    fit = glm(ageAtDraw ~ pctParent, data = data_[data_$studyGroup == refGroup, ], weights = data_$weights[data_$studyGroup == refGroup])
+    
+    ageModels[[subset_]] = fit
+    
+    stats_ <- emtrends(fit, var = "pctParent")
+    
+    stats_ = test(stats_)
+    stats_$subset = subset_
+    stats_$studyGroup = refGroup
+    
+    modelStats = rbind(modelStats, stats_)
+    
+    
+    ageModels[[subset_]] = fit
+    
+    data_$predictedAge = predict(fit, newdata = data_)
+    data_$delta = data_$predictedAge - data_$ageAtDraw
+    
+    predictions_ <- emmeans(fit, ~ pctParent,
+                            at = list(pctParent = seq(min(data_$pctParent), max(data_$pctParent), length.out = 50))
+    )
+    
+    predictions_ = as.data.frame(predictions_)
+    
+    predictions_ <- predictions_ %>%
+      rename(ageAtDraw = emmean) %>%
+      mutate(lower.CL = ageAtDraw - 1.96 * SE,
+             upper.CL = ageAtDraw + 1.96 * SE)
+    predictions_$studyGroup = "TC"
+    predictions_$subset = subset_
+    
+    predictions = rbind(predictions, predictions_)
+    
+    plotData = rbind(plotData, data_)
+    
+    
+    residuals_summary <- summary(data_$delta[data_$studyGroup == "DS"])
+    # print(residuals_summary)
+    
+    rmse <- sqrt(mean(data_$delta[data_$studyGroup == "DS"]^2))
+    # print(paste("RMSE:", rmse))
+    
+    # Step 4: Perform a paired t-test
+    t_test_result = t.test(data_$predictedAge[data_$studyGroup == "DS"],
+                           data_$ageAtDraw[data_$studyGroup == "DS"], paired = TRUE)
+    
+    t_test_result_DS_vs_TC = wilcox.test(data_$delta[data_$studyGroup == "DS"],
+                                         data_$delta[data_$studyGroup == "TC"], paired = FALSE, exact = FALSE)
+    
+    p_value = t_test_result$p.value
+    # print(paste("p-value:", p_value))
+    
+    p_value_DS_vs_TC = t_test_result_DS_vs_TC$p.value
+    
+    immuneAgeStats = rbind(immuneAgeStats, 
+                           data.frame(subset = subset_,
+                                      studyGroup = "DS",
+                                      refGroup = refGroup,
+                                      pValue_DS_prediced_vs_actual_age = p_value, 
+                                      pValue_DS_vs_TC = p_value_DS_vs_TC,
+                                      formula = "predicted - actual",
+                                      meanAgeDifference = mean(data_$delta[data_$studyGroup == "DS"]),
+                                      sdAgeDifference = sd(data_$delta[data_$studyGroup == "DS"]),
+                                      rmse = rmse
+                           )
+    )
+    
+    
+    
+  }
+  
+  close(pb)
+  message("Generating plots")
+  
+  nCols = ceiling(sqrt(length(unique(plotData$subset))))
+  
+  height_ = 2*nCols + 0.5
+  
+  width_ = 3*nCols
+  
+  targetFolder = file.path(plotDir, "immuneAge")
+  plotTitle = paste0(cellSubset, " immune age trends and scatter")
+  
+  message("  Scatter and trends plot")
+  ggscatterplot = ggplot(plotData) +
+    # add the prediction data
+    geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = pctParent, y = ageAtDraw, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point(aes(fill = studyGroup, x = pctParent, y = ageAtDraw), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ subset, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "percent parent", y = "age", fill = "study group",
+         title = plotTitle ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+  
+  if (is.null(targetFolder)) {
+    print(ggscatterplot)
+  } else {
+    filePath = file.path(targetFolder, paste0(cellSubset, "_trends_and_scatter.png"))
+    ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
+  }
+  
+  plotTitle = paste0(cellSubset, " immune age distribution DS vs TC")
+  
+  sigSubsets = dplyr::filter(immuneAgeStats, pValue_DS_vs_TC <= pCutoff)$subset
+  
+  myTest = function(x, y) {
+    wilcox.test(x, y, paired = FALSE, exact = FALSE)
+  }
+  
+  printT= function(x) {
+    if (x < 0.01) {
+      return("**")
+    } else if (x < 0.05) {
+      return("*")
+    } else {
+      return("ns")
+    }
+    # return(signif(x, digits = 3))
+  }
+  
+  message("  Box plots DS vs TC")
+  ggboxplot = ggplot(dplyr::filter(plotData, weights > 0), aes(x = studyGroup, y = delta, fill = studyGroup)) +
+    geom_boxplot(color = "black", alpha = 0.5, outlier.shape = NA) +
+    geom_jitter(shape = 21, size = 2, color = "black", stroke = 0.5, position = position_jitterdodge(dodge.width = 0.75))  +
+    geom_signif(data = dplyr::filter(plotData, subset %in% sigSubsets), comparisons = list(c("DS", "TC")), 
+                map_signif_level=printT, test = myTest) +
+    # additional settings
+    facet_wrap(~ subset, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    labs(x = "age", y = "percent parent", fill = "study group",
+         title = plotTitle ) +
+    theme(strip.text.x = element_text(size = 7)) +
+    scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
+  
+  if (is.null(targetFolder)) {
+    print(ggboxplot)
+  } else {
+    filePath = file.path(targetFolder, paste0(cellSubset, "_boxplots.png"))
+    ggsave(filePath, plot = ggboxplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
+  }
+  
+  
+  
+  immuneAgeStats$fdr = p.adjust(immuneAgeStats$pValue_DS_vs_TC, method = "fdr")
+  immuneAgeStats = dplyr::relocate(immuneAgeStats, fdr, .after = pValue_DS_vs_TC)
+  
+  immuneAgeStats$immuneAgeInDS = ifelse(immuneAgeStats$meanAgeDifference > 0 & immuneAgeStats$fdr <= fdrCutoff, "up",
+                                        ifelse(immuneAgeStats$meanAgeDifference < 0 & immuneAgeStats$fdr <= fdrCutoff, "down",
+                                               "ns"))
+  
+  nSigs = sum(immuneAgeStats$fdr <= fdrCutoff)
+  nDisplay = min(5, nSigs)
+  
+  message("  Volcano plot")
+  
+  plotTitle = paste0(str_replace_all(cellSubset, "_", "/"), " immune system aging in DS")
+  xlims = max(abs(immuneAgeStats$meanAgeDifference))
+  
+  ggvolcano = ggplot(immuneAgeStats, aes(x = meanAgeDifference, y = -log10(fdr))) +
+    geom_point(aes(fill = immuneAgeInDS), size = 3, shape = 21, alpha = 0.8) +
+    geom_hline(yintercept = -log10(fdrCutoff), linetype = 2, color = "grey50") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey50")
+  
+  if (nSigs > 0) {
+    ggvolcano = ggvolcano + 
+      geom_text_repel(data = top_n(immuneAgeStats, -5, fdr), aes(label = subset), 
+                      box.padding = 0.5, point.padding = 0.5, segment.color = 'grey50', size = 2) 
+  } 
+  
+  ggvolcano = ggvolcano + 
+    theme_bw() +
+    scale_fill_manual(values = colors$volcano) +
+    labs(x = "Mean immune system age difference of DS against TC", y = "-log10(fdr)", fill = "Immune system\nage in DS",
+         title = plotTitle) +
+    xlim(-xlims, xlims)
+  
+  if (is.null(targetFolder)) {
+    print(ggvolcano)
+  } else {
+    filePath = file.path(targetFolder, paste0(cellSubset, "_volcano.png"))
+    ggsave(filePath, plot = ggvolcano, width = 8, height = 5, units = "in", dpi = 300, limitsize = FALSE)
+  }
+  
+  figures = list(ggscatterplot, ggboxplot, ggvolcano)
+  ageing = list(ageModels = ageModels, modelStats = modelStats)
+  
+  return(list(immuneAgeStats = immuneAgeStats, ageModeling = ageing, figures = figures))
+  
 }
