@@ -1,4 +1,4 @@
-runModel = function(pctParent, popCounts, weights, design, family = "gaussian", cutOff = 10) {
+runModel = function(pctParent, popCounts, weights, design, family = "gaussian", includeSex = T, cutOff = 10) {
   #'@title runModel
   #'@description This function runs a linear model on the CyTOF data. It uses the pctParent, popCounts, weights and design data to fit a linear model using age, sex, and studyGroup as covariates. The function returns a list of models. Fits are only returned for subsets where the median count of at least on study group is greater than the cutOff.
   #'@param pctParent Matrix of percent parent data, with rows corresponding to subsets and columns corresponding to samples.
@@ -49,7 +49,13 @@ runModel = function(pctParent, popCounts, weights, design, family = "gaussian", 
     
     if (family == "gaussian") {
       data$weights[data$weights == 0] = 1e-10
-      fit = glm(pctParent ~ studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
+      
+      if (includeSex) {
+        fit = glm(pctParent ~ studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
+      } else {
+        fit = glm(pctParent ~ studyGroup*ageAtDraw, data = data, weights = data$weights)
+      }
+      
     } else if (family == "binomial") {
       
       # have to think about the weights - with a binomial model, they have to be integers (correspond to the "number of trials")
@@ -1053,7 +1059,7 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
   }
   
   condensedReport = fullReport %>% 
-    dplyr::select(comparison = comparison, subset, 
+    dplyr::select(comparison = comparison, subset, studyGroup,
                   terminal_node, modifier_1, modifier_2, 
                   ageAtDraw.trend, p.value, fdr, path, 
                   medianCounts,	meanCounts,	sdCounts,
@@ -1072,7 +1078,6 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
 
 plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, fdrCutoff = 0.05, filePath = NULL, plotTitle = "Age trends plot", significant_only = T, add_trends = T) {
 
-  
   ageAtDraw = range(design$ageAtDraw)
   ageAtDraw_vec = seq(ageAtDraw[1], ageAtDraw[2], length.out = 50)
   
@@ -1118,7 +1123,7 @@ plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, 
         if (data_$fdr[data_$subset == subset_] > fdrCutoff) { next }
         
         predictions_ = emmeans(models[[subset_]], 
-                               ~ studyGroup**ageAtDraw, cov.reduce = mean,
+                               ~ studyGroup*ageAtDraw, cov.reduce = mean,
                                at = list(ageAtDraw = ageAtDraw_vec, 
                                          studyGroup = studyGroup_)
         )

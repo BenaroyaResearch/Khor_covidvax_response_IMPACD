@@ -214,7 +214,7 @@ for (iFile in 30 ) {
   
   
   # Run linear model -----------------------------------------------------------
-  models = runModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
+  models = runModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff, includeSex = F)
   
   if (length(models) == 0) {
     message("No significant differences between DS and TC")
@@ -246,6 +246,19 @@ for (iFile in 30 ) {
   modifierHits = modifierAnalysis$modifierHits
   modifierResults = modifierAnalysis$modifierResults
   modifierComparisons = modifierAnalysis$modifierComparisons
+  
+  # remove lines where mean and sd are 0
+  modifierHits = dplyr::filter(modifierHits, !(meanPctParent == 100 & sdPctParent == 0))
+  modifierHits = dplyr::filter(modifierHits, !(meanPctParent == 0 & sdPctParent == 0))
+  # remove hits were slope is too small
+  modifierHits = dplyr::filter(modifierHits, abs(ageAtDraw.trend) > 0.01)
+  
+  # remove lines where mean and sd are 0
+  modifierResults = dplyr::filter(modifierResults, !(meanPctParent == 100 & sdPctParent == 0))
+  modifierResults = dplyr::filter(modifierResults, !(meanPctParent == 0 & sdPctParent == 0))
+  # remove hits were slope is too small
+  modifierResults = dplyr::filter(modifierResults, abs(ageAtDraw.trend) > 0.01)
+  
   
   # Save modifier results to spreadsheet ---------------------------------------
   saveModifierResultsToSpreadsheet(modifierHits, modifierResults, modifierComparisons, file.path(modifierDir, paste0(cellSubset, "_modifierAnalysis.xlsx")))
@@ -677,6 +690,88 @@ plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, 
   
   return(ggboxplot)
 }
+
+
+```
+
+### Aging
+
+```{r aging function}
+# stats = statsBackup
+ageTrends = modifierHits
+modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, refGroup = "TC", fdrCutoff = 0.05, ) {
+  ageTrends = dplyr::filter(ageTrends, studyGroup == refGroup, fdr <= fdrCutoff)
+  
+  ageModels = list()
+  
+  stats = c()
+  
+  j = 0
+  pb = txtProgressBar(min = j, max = length(unique(ageTrends$subset)), style = 3)
+  
+  predictions = c()
+  plotData = c()
+  
+  for (subset_ in unique(ageTrends$subset)) {
+    j = j + 1
+    setTxtProgressBar(pb, j)
+    
+    data_ = data.frame(sampleName = colnames(pctParent),
+                    pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                    weights = as.numeric(parentCounts[subset_,]),
+                    subset = subset_
+    )
+    
+    data_ = dplyr::filter(data_, sampleName %in% design$sampleName)
+    data_ = merge(data_, design, by.x = "sampleName", by.y = "sampleName")
+    
+    fit = glm(ageAtDraw ~ pctParent, data = data_[data_$studyGroup == refGroup, ], weights = data_$weights[data_$studyGroup == refGroup])
+    
+    ageModels[[subset_]] = fit
+    
+    age_trends <- emtrends(fit, var = "pctParent")
+    
+    age_trends = test(age_trends)
+    age_trends$subset = subset_
+    age_trends$studyGroup = refGroup
+
+    stats = rbind(stats, age_trends)
+    ageModels[[subset_]] = fit
+    
+    data_$predictedAge = predict(fit, newdata = data_)
+    data_$delta = data_$predictedAge - data_$ageAtDraw
+    
+    predictions_ <- emmeans(fit, ~ pctParent,
+                 at = list(pctParent = seq(min(data_$pctParent), max(data_$pctParent), length.out = 50))
+    )
+    
+    predictions_ = as.data.frame(predictions_)
+    
+    predictions_ <- predictions_ %>%
+        rename(ageAtDraw = emmean) %>%
+        mutate(lower.CL = ageAtDraw - 1.96 * SE,
+               upper.CL = ageAtDraw + 1.96 * SE)
+    predictions_$studyGroup = "TC"
+    predictions_$subset = subset_
+    
+    predictions = rbind(predictions, predictions_)
+    
+    plotData = rbind(plotData, data_)
+  }
+  
+  
+  
+}
+
+
+ggplot() +
+    geom_point(data = data_, aes(color = studyGroup, x = ageAtDraw, y = pctParent), size = 2) +
+    # geom_jitter(aes(color = patientType), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+    theme_bw() +
+    facet_wrap(~timePoint) +
+    labs(x = "Age at Draw", y = "Percent parent", fill = element_blank(), title = paste0("Age dependence of ", subset_) ) + 
+    scale_fill_manual(values = colors$studyGroupShort) +
+    scale_color_manual(values = colors$studyGroupShort)
 
 
 ```
