@@ -704,7 +704,8 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, refGroup =
   
   ageModels = list()
   
-  stats = c()
+  immuneAgeStats = c()
+  modelStats = c()
   
   j = 0
   pb = txtProgressBar(min = j, max = length(unique(ageTrends$subset)), style = 3)
@@ -716,11 +717,17 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, refGroup =
     j = j + 1
     setTxtProgressBar(pb, j)
     
+    
     data_ = data.frame(sampleName = colnames(pctParent),
                     pctParent = as.numeric(pctParent[subset_,]), # for other modeling
                     weights = as.numeric(parentCounts[subset_,]),
                     subset = subset_
     )
+    
+    data_ = dplyr::filter(data_, weights > 0)
+    
+    if (length(unique(data_$pctParent)) == 1) {next}
+    
     
     data_ = dplyr::filter(data_, sampleName %in% design$sampleName)
     data_ = merge(data_, design, by.x = "sampleName", by.y = "sampleName")
@@ -729,13 +736,15 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, refGroup =
     
     ageModels[[subset_]] = fit
     
-    age_trends <- emtrends(fit, var = "pctParent")
+    stats_ <- emtrends(fit, var = "pctParent")
     
-    age_trends = test(age_trends)
-    age_trends$subset = subset_
-    age_trends$studyGroup = refGroup
+    stats_ = test(stats_)
+    stats_$subset = subset_
+    stats_$studyGroup = refGroup
+    
+    modelStats = rbind(modelStats, stats_)
 
-    stats = rbind(stats, age_trends)
+    
     ageModels[[subset_]] = fit
     
     data_$predictedAge = predict(fit, newdata = data_)
@@ -757,11 +766,40 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, refGroup =
     predictions = rbind(predictions, predictions_)
     
     plotData = rbind(plotData, data_)
+    
+    
+    residuals_summary <- summary(data_$delta[data_$studyGroup == "DS"])
+    # print(residuals_summary)
+  
+    rmse <- sqrt(mean(data_$delta[data_$studyGroup == "DS"]^2))
+    # print(paste("RMSE:", rmse))
+    
+      # Step 4: Perform a paired t-test
+    t_test_result <- t.test(data_$predictedAge[data_$studyGroup == "DS"],
+                            data_$ageAtDraw[data_$studyGroup == "DS"], paired = TRUE)
+    
+    p_value <- t_test_result$p.value
+    # print(paste("p-value:", p_value))
+    
+    immuneAgeStats = rbind(immuneAgeStats, 
+                           data.frame(subset = subset_,
+                                      compartment = "global",
+                                      studyGroup = "DS",
+                                      pValue = p_value, 
+                                      formula = "predicted - actual",
+                                      meanAgeDifference = mean(data_$delta[data_$studyGroup == "DS"]),
+                                      sdAgeDifference = sd(data_$delta[data_$studyGroup == "DS"]),
+                                      rmse = rmse
+                                        )
+    )
+    
+    
+    
   }
   
   
   
-}
+} # end of function
 
 
 ggplot() +
