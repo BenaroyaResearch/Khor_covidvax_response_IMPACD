@@ -977,6 +977,9 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
         if (depth_ == 2) {
           children = dplyr::filter(children, (modifier_1 == population_$modifier_1 | modifier_2 == population_$modifier_1) ) 
         }
+        if (nrow(children) == 0) {
+          next
+        }
         children$modifierAnalysisAgainst = NA
         children$modifierAnalysisDeltaEstimate = NA
         children$modifierAnalysisPvalue = NA
@@ -1332,112 +1335,113 @@ run_age_analysis = function(cellSubset) {
 }
 
 modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, cellSubset = "Subset", targetFolder = NULL, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05) {
+  # Find the subsets that have shown a trend between age and pctParent
   ageTrends = dplyr::filter(ageTrends, studyGroup == refGroup, fdr <= fdrCutoff)
   
+  # Model age as function of pctParent -----------------------------------------
   message("Modeling immune age")
   
   ageModels = list()
-  
   immuneAgeStats = c()
   modelStats = c()
-  
-  j = 0
-  pb = txtProgressBar(min = j, max = length(unique(ageTrends$subset)), style = 3)
-  
   predictions = c()
   plotData = c()
   
+  j = 0
+  pb = txtProgressBar(min = j, max = length(unique(ageTrends$subset)), style = 3)
   for (subset_ in unique(ageTrends$subset)) {
     j = j + 1
     setTxtProgressBar(pb, j)
     
-    
+    ## Prep data and run model -------------------------------------------------
+    # Get and prepare data for current subset
     data_ = data.frame(sampleName = colnames(pctParent),
-                       pctParent = as.numeric(pctParent[subset_,]), # for other modeling
+                       pctParent = as.numeric(pctParent[subset_,]),
                        weights = as.numeric(parentCounts[subset_,]),
                        subset = subset_
     )
-    
     data_ = dplyr::filter(data_, weights > 0)
-    
     if (length(unique(data_$pctParent)) == 1) {next}
     
-    
+    # Combine with design matrix
     data_ = dplyr::filter(data_, sampleName %in% design$sampleName)
     data_ = merge(data_, design, by.x = "sampleName", by.y = "sampleName")
     
+    # linear modeling
     fit = glm(ageAtDraw ~ pctParent, data = data_[data_$studyGroup == refGroup, ], weights = data_$weights[data_$studyGroup == refGroup])
     
     ageModels[[subset_]] = fit
     
+    # Generate statistics and evaluate model ----------------------------------
     stats_ <- emtrends(fit, var = "pctParent")
-    
     stats_ = test(stats_)
     stats_$subset = subset_
     stats_$studyGroup = refGroup
-    
+
     modelStats = rbind(modelStats, stats_)
     
-    
-    ageModels[[subset_]] = fit
-    
+    # predict age for all samples
     data_$predictedAge = predict(fit, newdata = data_)
     data_$delta = data_$predictedAge - data_$ageAtDraw
     
+    plotData = rbind(plotData, data_)
+    
+    # generate data for trend and error bars
     predictions_ <- emmeans(fit, ~ pctParent,
                             at = list(pctParent = seq(min(data_$pctParent), max(data_$pctParent), length.out = 50))
     )
-    
     predictions_ = as.data.frame(predictions_)
-    
     predictions_ <- predictions_ %>%
       rename(ageAtDraw = emmean) %>%
       mutate(lower.CL = ageAtDraw - 1.96 * SE,
              upper.CL = ageAtDraw + 1.96 * SE)
     predictions_$studyGroup = "TC"
     predictions_$subset = subset_
-    
     predictions = rbind(predictions, predictions_)
     
-    plotData = rbind(plotData, data_)
-    
-    
+  
+    # Calculate stats for difference between DS and TC ------------------------
     residuals_summary <- summary(data_$delta[data_$studyGroup == "DS"])
-    # print(residuals_summary)
     
     rmse <- sqrt(mean(data_$delta[data_$studyGroup == "DS"]^2))
-    # print(paste("RMSE:", rmse))
     
-    # Step 4: Perform a paired t-test
-    t_test_result = t.test(data_$predictedAge[data_$studyGroup == "DS"],
+    # Perform t-test between predicted and actual age
+    test_result_DS_predicted_vs_actual_age = t.test(data_$predictedAge[data_$studyGroup == "DS"],
                            data_$ageAtDraw[data_$studyGroup == "DS"], paired = TRUE)
     
-    t_test_result_DS_vs_TC = wilcox.test(data_$delta[data_$studyGroup == "DS"],
+    # Perform test beween the deltas (delta = predicted - actual age) of DS vs TC
+    # We are asking if the difference between predicted and actual age is different between DS and TC
+    # which is to say is the model predicting age different in DS vs TC
+    test_result_DS_vs_TC = wilcox.test(data_$delta[data_$studyGroup == "DS"],
                                          data_$delta[data_$studyGroup == "TC"], paired = FALSE, exact = FALSE)
     
-    p_value = t_test_result$p.value
-    # print(paste("p-value:", p_value))
-    
-    p_value_DS_vs_TC = t_test_result_DS_vs_TC$p.value
-    
+    # Store stats
     immuneAgeStats = rbind(immuneAgeStats, 
                            data.frame(subset = subset_,
                                       studyGroup = "DS",
                                       refGroup = refGroup,
-                                      pValue_DS_prediced_vs_actual_age = p_value, 
-                                      pValue_DS_vs_TC = p_value_DS_vs_TC,
+                                      pValue_DS_predicted_vs_actual_age = test_result_DS_predicted_vs_actual_age$p.value, 
+                                      pValue_DS_vs_TC = test_result_DS_vs_TC$p.value,
                                       formula = "predicted - actual",
                                       meanAgeDifference = mean(data_$delta[data_$studyGroup == "DS"]),
                                       sdAgeDifference = sd(data_$delta[data_$studyGroup == "DS"]),
                                       rmse = rmse
+                                      )
                            )
-    )
-    
-    
-    
+
   }
   
   close(pb)
+  
+  # Compute fdrs
+  immuneAgeStats$fdr = p.adjust(immuneAgeStats$pValue_DS_vs_TC, method = "fdr")
+  immuneAgeStats = dplyr::relocate(immuneAgeStats, fdr, .after = pValue_DS_vs_TC)
+  
+  immuneAgeStats$immuneAgeInDS = ifelse(immuneAgeStats$meanAgeDifference > 0 & immuneAgeStats$fdr <= fdrCutoff, "up",
+                                        ifelse(immuneAgeStats$meanAgeDifference < 0 & immuneAgeStats$fdr <= fdrCutoff, "down",
+                                               "ns"))
+  
+  # Generate plots -------------------------------------------------------------
   message("Generating plots")
   
   nCols = ceiling(sqrt(length(unique(plotData$subset))))
@@ -1449,6 +1453,7 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, ce
   targetFolder = file.path(plotDir, "immuneAge")
   plotTitle = paste0(cellSubset, " immune age trends and scatter")
   
+  ## Scatter and trends plot --------------------------------------------------- 
   message("  Scatter and trends plot")
   ggscatterplot = ggplot(plotData) +
     # add the prediction data
@@ -1473,6 +1478,8 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, ce
     ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
   }
   
+  
+  ## Boxplot of difference between predicted and actual ages ------------------- 
   plotTitle = paste0(cellSubset, " immune age distribution DS vs TC")
   
   sigSubsets = dplyr::filter(immuneAgeStats, pValue_DS_vs_TC <= pCutoff)$subset
@@ -1481,7 +1488,7 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, ce
     wilcox.test(x, y, paired = FALSE, exact = FALSE)
   }
   
-  printT= function(x) {
+  printSignificance= function(x) {
     if (x < 0.01) {
       return("**")
     } else if (x < 0.05) {
@@ -1494,10 +1501,14 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, ce
   
   message("  Box plots DS vs TC")
   ggboxplot = ggplot(dplyr::filter(plotData, weights > 0), aes(x = studyGroup, y = delta, fill = studyGroup)) +
+    # boxes and jitter
     geom_boxplot(color = "black", alpha = 0.5, outlier.shape = NA) +
     geom_jitter(shape = 21, size = 2, color = "black", stroke = 0.5, position = position_jitterdodge(dodge.width = 0.75))  +
-    geom_signif(data = dplyr::filter(plotData, subset %in% sigSubsets), comparisons = list(c("DS", "TC")), 
-                map_signif_level=printT, test = myTest) +
+    # significance
+    geom_signif(data = dplyr::filter(plotData, subset %in% sigSubsets), 
+                comparisons = list(c("DS", "TC")), 
+                map_signif_level = printSignificance, 
+                test = myTest) +
     # additional settings
     facet_wrap(~ subset, scales = "free", ncol = nCols) +
     theme_bw() +
@@ -1505,6 +1516,7 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, ce
     labs(x = "age", y = "percent parent", fill = "study group",
          title = plotTitle ) +
     theme(strip.text.x = element_text(size = 7)) +
+    # expand y axis so that the significance markers are not cut off
     scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
   
   if (is.null(targetFolder)) {
@@ -1515,33 +1527,29 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, ce
   }
   
   
-  
-  immuneAgeStats$fdr = p.adjust(immuneAgeStats$pValue_DS_vs_TC, method = "fdr")
-  immuneAgeStats = dplyr::relocate(immuneAgeStats, fdr, .after = pValue_DS_vs_TC)
-  
-  immuneAgeStats$immuneAgeInDS = ifelse(immuneAgeStats$meanAgeDifference > 0 & immuneAgeStats$fdr <= fdrCutoff, "up",
-                                        ifelse(immuneAgeStats$meanAgeDifference < 0 & immuneAgeStats$fdr <= fdrCutoff, "down",
-                                               "ns"))
-  
+  ## Volcano plot --------------------------------------------------------------
+  message("  Volcano plot")
+  # Figure out how many subsets we are going to label in the plot
   nSigs = sum(immuneAgeStats$fdr <= fdrCutoff)
   nDisplay = min(5, nSigs)
-  
-  message("  Volcano plot")
   
   plotTitle = paste0(str_replace_all(cellSubset, "_", "/"), " immune system aging in DS")
   xlims = max(abs(immuneAgeStats$meanAgeDifference))
   
   ggvolcano = ggplot(immuneAgeStats, aes(x = meanAgeDifference, y = -log10(fdr))) +
     geom_point(aes(fill = immuneAgeInDS), size = 3, shape = 21, alpha = 0.8) +
+    # guide lines
     geom_hline(yintercept = -log10(fdrCutoff), linetype = 2, color = "grey50") +
     geom_vline(xintercept = 0, linetype = 2, color = "grey50")
   
+  # add labels to the top 5 (or less) most significant subsets
   if (nSigs > 0) {
     ggvolcano = ggvolcano + 
       geom_text_repel(data = top_n(immuneAgeStats, -5, fdr), aes(label = subset), 
                       box.padding = 0.5, point.padding = 0.5, segment.color = 'grey50', size = 2) 
   } 
   
+  # Additional settings
   ggvolcano = ggvolcano + 
     theme_bw() +
     scale_fill_manual(values = colors$volcano) +
@@ -1559,6 +1567,7 @@ modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, ce
   figures = list(ggscatterplot, ggboxplot, ggvolcano)
   ageing = list(ageModels = ageModels, modelStats = modelStats)
   
+  # Return the results ---------------------------------------------------------
   return(list(immuneAgeStats = immuneAgeStats, ageModeling = ageing, figures = figures))
   
 }
