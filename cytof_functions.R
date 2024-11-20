@@ -895,15 +895,16 @@ ageEffects = function(models, subsets, design, pctParent, popCounts, weights) {
 
 modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutoff = 0.05, pCutoff = 0.05, medianCountCutoff = 10) {
   
+  # Setup
   fullReport = c()
   removed_from_report = c()
   fullModifierComparisons = c()
   
-  comparisons = dplyr::select(stats, comparison, studyGroup) %>% distinct()
-  
-  
   verbose = T
   
+  comparisons = dplyr::select(stats, comparison, studyGroup) %>% distinct()
+  
+  # Modifier analysis for each comparison --------------------------------
   for (comparison_ in comparisons$comparison) {
     
     studyGroup_ = comparisons$studyGroup[comparisons$comparison == comparison_]
@@ -933,6 +934,7 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
     initialized = F
     modifierComparisons = c()
     
+    ## Step through different depths -------------------------------------------
     for (depth_ in 1:(max_depth-1) ) {
       nPops = nrow(subpopulations[[depth_]])
       
@@ -957,6 +959,7 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
       
       if (verbose) pb = txtProgressBar(min = iPop, max = nPops, style = 3)
       
+      # Step through all pops at this level ------------------------------------
       for (iPop in 1:nPops) {
         if (verbose) setTxtProgressBar(pb, iPop)
         
@@ -992,6 +995,7 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
           next
         }
         
+        # Compare parent to children pops ------------------------------------
         for (iChild_ in 1:nrow(children)) {
           subset_ = children[iChild_, "subset"]
           
@@ -1044,6 +1048,7 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
         
       }
       
+      # Save to report  --------------------------------------------------------
       # next, we need to add all those populations that were significant, but not tested during the modifier analysis, since the leaf node was not present in this depth
       report_ = dplyr::filter(subpopulations[[depth_+1]], !(subset %in% modifierComparisons$child) )
       if (nrow(report_) > 0) {
@@ -1073,6 +1078,7 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
     }
   }
   
+  # Cleanup reports and return -------------------------------------------------
   condensedReport = fullReport %>% 
     dplyr::select(comparison = comparison, subset, studyGroup,
                   terminal_node, modifier_1, modifier_2, 
@@ -1090,6 +1096,7 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
   # return(list(modifierResults = modifierResults, modifierComparisons = modifierComparisons, removedFromReport = removed_from_report))
   return(list(modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons))
 }
+
 
 plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, fdrCutoff = 0.05, filePath = NULL, plotTitle = "Age trends plot", significant_only = T, add_trends = T) {
   
