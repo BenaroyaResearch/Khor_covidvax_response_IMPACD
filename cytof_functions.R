@@ -1092,7 +1092,8 @@ modifierAnalysisAgeEffect = function(stats, design, pctParent, weights, fdrCutof
 }
 
 plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, fdrCutoff = 0.05, filePath = NULL, plotTitle = "Age trends plot", significant_only = T, add_trends = T) {
-
+  
+  # Set up for the plot --------------------------------------------------------  
   ageAtDraw = range(design$ageAtDraw)
   ageAtDraw_vec = seq(ageAtDraw[1], ageAtDraw[2], length.out = 50)
   
@@ -1100,13 +1101,12 @@ plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, 
     data = dplyr::filter(data, fdr <= fdrCutoff)
   }
   
+  # calculate plot dimensions
   nCols = ceiling(sqrt(length(unique(data$subset))))
-  
   height_ = 2*nCols + 0.5
-  
   width_ = 3*nCols
   
-  
+  # extract the data
   pctParent_ = pctParent[match(unique(data$subset), rownames(pctParent)), ]
   pctParent_ = as.data.frame(pctParent_)
   pctParent_$subset = rownames(pctParent_)
@@ -1122,8 +1122,10 @@ plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, 
   
   pctParent_ = dplyr::filter(pctParent_, !is.na(weights), weights > 0)
   
+  # Start the plot -------------------------------------------------------------
   ggscatterplot = ggplot(pctParent_) 
   
+  ## Calculate and add trends and ribbons if requested -------------------------
   if (add_trends) {
     predictions = c()
     emm_options("msg.interaction" = FALSE)
@@ -1157,6 +1159,7 @@ plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, 
       geom_line(data = predictions, aes(x = ageAtDraw, y = pctParent, color = studyGroup), linewidth = 1, linetype = 4)
   }
   
+  # Finish and export plot ----------------------------------------------------
   ggscatterplot = ggscatterplot + 
     geom_point(aes(fill = studyGroup, x = ageAtDraw, y = pctParent), color = "black", shape = 21, alpha = 0.5) + 
     # additional settings
