@@ -108,18 +108,14 @@ source("cytof_functions.R")
 # list all R data files in data/counts
 files = list.files("data/counts", pattern = ".Rdata", full.names = T)
 
-problems = c()
-
-# for (iFile in 1:length(files) ) {
-for (iFile in 69:length(files) ) {
+for (iFile in 1:length(files) ) {
   file = files[iFile]
   # extract the name of the file, without the path and extension
   name = gsub("data/counts/", "", file)
   name = gsub(".Rdata", "", name)
   
-  output = run_DS_vs_TC(name)
+  run_DS_vs_TC(name)
   
-  problems = c(problems, output)
 }
 
 ```
@@ -139,9 +135,7 @@ for (iFile in 63:length(files) ) {
   name = gsub("data/counts/", "", file)
   name = gsub(".Rdata", "", name)
   
-  output = run_age_analysis(name)
-  
-  # problems = c(problems, output)
+  run_age_analysis(name)
 }
 
 ```

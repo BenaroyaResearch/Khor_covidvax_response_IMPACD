@@ -453,7 +453,6 @@ run_DS_vs_TC = function(cellSubset) {
   message("Starting analysis of ", str_replace_all(cellSubset, "_", "/"))
   
   # Defaults -------------------------------------------------------------------
-  problem = NULL
   fdrCutoff = 0.05
   pCutoff = 0.05 # for modifier analysis
   medianCellCutoff = 10
@@ -531,14 +530,6 @@ run_DS_vs_TC = function(cellSubset) {
   # Create contrasts -----------------------------------------------------------
   stats = contrastDSvsTC(models, subsets, design, pctParent, popCounts, weights)
   
-  if (any(stats$modifier_1 == "Cd Removal")) {
-    stats = dplyr::filter(stats, modifier_1 != "Cd Removal")
-    stats = dplyr::filter(stats, modifier_2 != "Cd Removal")
-    stats = dplyr::filter(stats, terminal_node != "Cd Removal")
-    
-    problem = cellSubset
-  }
-  
   level1Results = getLevel1(stats)
   
   # Save results to spreadsheets -----------------------------------------------
@@ -592,7 +583,7 @@ run_DS_vs_TC = function(cellSubset) {
   hm = makeHeatmap(modifierResults, pctParent, design, colors, hmtitle, filePath = filePath)
   
   # Return ---------------------------------------------------------------------
-  return(problem)
+  return(NULL)
   
 }
 
