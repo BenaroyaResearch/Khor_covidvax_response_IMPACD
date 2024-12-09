@@ -565,7 +565,7 @@ run_DS_vs_TC = function(cellSubset) {
   # Level 1 boxplots -----------------------------------------------------------
   # Regular 
   title = paste0("Level 1 of ", str_replace_all(cellSubset, "_", "/"))
-  filePath = file.path(level1Plots, paste0("box_", cellSubset, "_with_stars.png"))
+  filePath = file.path(level1Plots, paste0("box_", cellSubset, ".png"))
   
   makeBoxplots(level1Results, pctParent, weights, design, colors, filePath = filePath, title = title, add_stats = F)
   
@@ -576,7 +576,7 @@ run_DS_vs_TC = function(cellSubset) {
   makeBoxplots(level1Results, pctParent, weights, design, colors, filePath = filePath, title = title, add_stats = T)
   
   # Modifier analysis heatmap --------------------------------------------------
-  filePath = file.path(modifierPlots, paste0("hm_", cellSubset, ".png"))
+  filePath = file.path(modifierPlots, paste0("hm_", cellSubset, "_with_significance.png"))
   
   hmtitle = paste0("Modifier analysis results of ", str_replace_all(cellSubset, "_", "/"))
   
