@@ -421,7 +421,7 @@ saveToSpreadsheet = function(stats, filename) {
 saveModifierResultsToSpreadsheet = function(modifierHits, modifierResults, modifierComparisons, filename) {
   wb <- createWorkbook()
     
-  for (comparison_ in unique(stats$comparison)) {
+  for (comparison_ in unique(modifierHits$comparison)) {
     sheetName_ = paste0(comparison_, " hits")
     sheetName_ = substr(sheetName_, 1, 31)
     addWorksheet(wb, sheetName = sheetName_)
@@ -431,7 +431,7 @@ saveModifierResultsToSpreadsheet = function(modifierHits, modifierResults, modif
               )
   }
   
-  for (comparison_ in unique(stats$comparison)) {
+  for (comparison_ in unique(modifierHits$comparison)) {
     sheetName_ = paste0(comparison_, " + comparisons")
     # truncate at 31 characters
     sheetName_ = substr(sheetName_, 1, 31)
@@ -1184,7 +1184,6 @@ run_age_analysis = function(cellSubset) {
   message("Starting analysis of ", str_replace_all(cellSubset, "_", "/"))
   
   # Defaults -------------------------------------------------------------------
-  problem = NULL
   fdrCutoff = 0.05
   pCutoff = 0.05 # for modifier analysis
   medianCellCutoff = 10
