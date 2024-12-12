@@ -1028,8 +1028,8 @@ names(completeRootPaths_) = paste0("CD4Treg/", names(TcellRootsMemory))
 completeRootPaths = c(completeRootPaths, completeRootPaths_)
 
 # CD8Teff
-completeRootPaths_ = paste(cellTypesTopLevel["CD4Treg"], c(TcellRootsMemory, TcellRootsCD8), sep = "/")
-names(completeRootPaths_) = paste0("CD4Treg/", names(c(TcellRootsMemory, TcellRootsCD8)))
+completeRootPaths_ = paste(cellTypesTopLevel["CD8Teff"], c(TcellRootsMemory, TcellRootsCD8), sep = "/")
+names(completeRootPaths_) = paste0("CD8Teff/", names(c(TcellRootsMemory, TcellRootsCD8)))
 
 completeRootPaths = c(completeRootPaths, completeRootPaths_)
 
@@ -1576,6 +1576,14 @@ rootPaths$present = rootPaths$name %in% presentCountFiles
 dplyr::filter(rootPaths, !present)
 
 # all roots accounted for, great!
+
+# run the missing ones
+for (missing in dplyr::filter(rootPaths, !present)$name) {
+  
+  path_ = which(rootPaths$name == missing)
+  # print(path_)
+  gateAndSave(path_)
+}
 
 
 
