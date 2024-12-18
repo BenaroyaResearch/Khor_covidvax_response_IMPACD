@@ -836,9 +836,9 @@ cellTypesTopLevel = c(
   "CD4TFH" = "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg-/CXCR5+",
   "CD4Treg" =	"CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg+",
   "CD8Teff"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+",
-  "NKT"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+"
+  "NKT"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+",
+  "NK" = "CD14-CD19-/DR+11c+-/pDC-/CD56+ NK"
 )
-
 
 TcellRootsMemory = c(
   "TrueNaive" =	"RA+/Q1: 155Gd_CD62L- , 167Er_CD27+ or Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm-",
@@ -983,6 +983,12 @@ gatesAll[[1]][[iGate]]
 completeRootPaths = c()
 
 names(cellTypesTopLevel)
+
+# Top level
+completeRootPaths_ = cellTypesTopLevel
+names(completeRootPaths_) = names(cellTypesTopLevel)
+
+completeRootPaths = c(completeRootPaths, completeRootPaths_)
 
 # Bcells
 completeRootPaths_ = paste(cellTypesTopLevel["Bcells"], BcellRoots, sep = "/")
@@ -1341,8 +1347,8 @@ for (rootPath_ in rootPaths$path) {
 
 ```{r a few more things that need to be added}
 # alice asked that we add a Cd Removal gate to all paths
-# rootPaths$pathOriginal = rootPaths$path
-rootPaths$path = rootPaths$pathOriginal
+rootPaths$pathOriginal = rootPaths$path
+# rootPaths$path = rootPaths$pathOriginal
 rootPaths$path = paste0("Cd Removal/", rootPaths$path)
 
 # one last test
