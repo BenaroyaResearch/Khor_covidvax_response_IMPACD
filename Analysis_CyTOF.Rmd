@@ -107,8 +107,8 @@ source("cytof_functions.R")
 
 # list all R data files in data/counts
 files = list.files("data/counts", pattern = ".Rdata", full.names = T)
-
-for (iFile in 1:length(files) ) {
+# issues: 66, 67, 
+for (iFile in 68:length(files) ) {
   file = files[iFile]
   # extract the name of the file, without the path and extension
   name = gsub("data/counts/", "", file)
@@ -128,7 +128,7 @@ source("cytof_functions.R")
 files = list.files("data/counts", pattern = ".Rdata", full.names = T)
 
 
-for (iFile in 63:length(files) ) {
+for (iFile in 67:length(files) ) {
 # for (iFile in 30 ) {
   file = files[iFile]
   # extract the name of the file, without the path and extension
