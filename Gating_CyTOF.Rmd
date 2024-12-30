@@ -1594,3 +1594,23 @@ for (missing in dplyr::filter(rootPaths, !present)$name) {
 
 
 ```
+
+
+```{r open and resave R data files}
+# I generated most of the counts files on the rstudio server instance. I noticed that those files were about 40 MB.
+# The same data files generated on my local machine would be only 4 MB. I suspect that the server instance is using a different compression, but
+# both files can be opened with any R version.
+# Hence, after running all the gating on the server, I am going to open and resave the files on my local machine, to take advantage of the better compression.
+# And then add the smaller files to the git repository.
+files = list.files("data/counts", pattern = ".Rdata", full.names = T)
+for (iFile in 1:length(files) ) {
+  file = files[iFile]
+  # extract the name of the file, without the path and extension
+  
+  load(file)
+  
+  save(matrices, file = file)
+  
+}
+
+```
