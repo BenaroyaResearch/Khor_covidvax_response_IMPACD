@@ -1322,11 +1322,11 @@ run_age_analysis = function(cellSubset) {
   
   
   # Explore immune aging -------------------------------------------------------
-  immuneAging = modelImmuneAge(modifierHits, design, pctParent, parentCounts, colors, cellSubset = cellSubset, targetFolder = agingPlots, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05)
+  immuneAging = modelImmuneAge(modifierHits, design, pctParent, parentCounts, colors, plotDir, cellSubset = cellSubset, targetFolder = agingPlots, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05)
   
   immuneAgeStats = immuneAging$immuneAgeStats
   
-  immungeAgeStats = dplyr::select(immuneAgeStats, -pValue_DS_prediced_vs_actual_age)
+  immungeAgeStats = dplyr::select(immuneAgeStats, -pValue_DS_predicted_vs_actual_age)
   
   saveToSpreadsheet(immuneAgeStats, file.path(agingDir, paste0(cellSubset, "_immuneAging.xlsx")))
   # Return ---------------------------------------------------------------------
@@ -1334,7 +1334,7 @@ run_age_analysis = function(cellSubset) {
   #   
 }
 
-modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, cellSubset = "Subset", targetFolder = NULL, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05) {
+modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, plotDir, cellSubset = "Subset", targetFolder = NULL, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05) {
   # Find the subsets that have shown a trend between age and pctParent
   ageTrends = dplyr::filter(ageTrends, studyGroup == refGroup, fdr <= fdrCutoff)
   
