@@ -837,7 +837,8 @@ cellTypesTopLevel = c(
   "CD4Treg" =	"CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD4+/Treg+",
   "CD8Teff"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT-/TCRgd-/CD8+",
   "NKT"	= "CD14-CD19-/DR+11c+-/pDC-/CD3+/NKT+",
-  "NK" = "CD14-CD19-/DR+11c+-/pDC-/CD56+ NK"
+  "NK" = "CD14-CD19-/DR+11c+-/pDC-/CD56+ NK",
+  "pDC" = "CD14-CD19-/DR+11c+/pDC+"
 )
 
 TcellRootsMemory = c(
@@ -858,7 +859,8 @@ TcellRootsTh = c(
 
 TcellRootsCD8 = c(
   "TPEX" = "Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm/PD1+/TIGIT+", # Use the RA+- version of the gates
-  "Tstem" = "Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm/PD1-/TIGIT-" # Use the RA+- version of the gates
+  "Tstem" = "Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm/PD1-/TIGIT-", # Use the RA+- version of the gates
+  "naive" =	"RA+/Q1: 155Gd_CD62L- , 167Er_CD27+ or Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm-"
 )
 
 BcellRoots = c(
@@ -998,6 +1000,12 @@ completeRootPaths = c(completeRootPaths, completeRootPaths_)
 
 
 # CD4Teff
+
+completeRootPaths_ = paste(cellTypesTopLevel["CD4Teff"], TcellRootsTh, sep = "/")
+names(completeRootPaths_) = paste0("CD4Teff/", names(TcellRootsTh))
+
+completeRootPaths = c(completeRootPaths, completeRootPaths_)
+
 completeRootPaths_ = paste(cellTypesTopLevel["CD4Teff"], TcellRootsMemory, sep = "/")
 names(completeRootPaths_) = paste0("CD4Teff/", names(TcellRootsMemory))
 
@@ -1011,6 +1019,7 @@ for (iPath in 1:length(addThTo)) {
   
   completeRootPaths = c(completeRootPaths, completeRootPaths_)
 }
+
 
 # CD4TFH
 completeRootPaths_ = paste(cellTypesTopLevel["CD4TFH"], TcellRootsMemory, sep = "/")
@@ -1047,6 +1056,17 @@ completeRootPaths = c(completeRootPaths, completeRootPaths_)
 
 names(completeRootPaths)
 
+
+rootPaths = data.frame(name = names(completeRootPaths), path = completeRootPaths)
+```
+
+
+### Add Cy Removal
+```{r add Cy removal gate}
+# alice asked that we add a Cd Removal gate to all paths
+rootPaths$pathOriginal = rootPaths$path
+# rootPaths$path = rootPaths$pathOriginal
+rootPaths$path = paste0("Cd Removal/", rootPaths$path)
 ```
 
 ## Test before gating
@@ -1281,9 +1301,6 @@ convertToMatrix = function(counts, depths = c(1, 2, 3)) {
 
 
 ```{r test my root pathing}
-
-rootPaths = data.frame(name = names(completeRootPaths), path = completeRootPaths)
-
 getRootPathTcells(rootPaths$path[1], gateListAll, gatesAll)
 getRootPathTcells(rootPaths$path[2], gateListAll, gatesAll)
 getRootPathTcells(rootPaths$path[10], gateListAll, gatesAll)
@@ -1345,13 +1362,8 @@ for (rootPath_ in rootPaths$path) {
 
 ## IMPACD gating test
 
-### Add Cy removal gate
 
 ```{r a few more things that need to be added}
-# alice asked that we add a Cd Removal gate to all paths
-rootPaths$pathOriginal = rootPaths$path
-# rootPaths$path = rootPaths$pathOriginal
-rootPaths$path = paste0("Cd Removal/", rootPaths$path)
 
 # one last test
 getRootPathTcells(rootPaths$path[58], gateListAll, gatesAll)
@@ -1558,12 +1570,12 @@ print(paste0("IMPACD gating all batches for: ", rootPaths$name[path_]) )
 ```
 
 
-```{r test the function}
-for (path_ in c(1:nrow(rootPaths))) {
-  gateAndSave(path_)
-}
-
-
+```{r run the gating}
+# only use this if you want to run all the gating
+# for a more targeted (some of the subsets might already exist) approach, see the next cell
+# for (path_ in c(1:nrow(rootPaths))) {
+#   gateAndSave(path_)
+# }
 
 ```
 
