@@ -1345,6 +1345,8 @@ for (rootPath_ in rootPaths$path) {
 
 ## IMPACD gating test
 
+### Add Cy removal gate
+
 ```{r a few more things that need to be added}
 # alice asked that we add a Cd Removal gate to all paths
 rootPaths$pathOriginal = rootPaths$path
@@ -1620,7 +1622,7 @@ for (iFile in 1:length(files) ) {
 ```{r export gates}
 # We might need the gates that were used to generate the counts files in the post analysis (e.g. supervised signatures).
 
-save(gateListAll, gatesAll, trans, file = "data/CyTOF_gates.Rdata")
+save(gateListAll, gatesAll, trans, rootPaths, file = "data/CyTOF_gates.Rdata")
 
 
 ```
