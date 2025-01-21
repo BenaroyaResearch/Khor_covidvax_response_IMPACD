@@ -1614,3 +1614,13 @@ for (iFile in 1:length(files) ) {
 }
 
 ```
+
+## Export gates
+
+```{r export gates}
+# We might need the gates that were used to generate the counts files in the post analysis (e.g. supervised signatures).
+
+save(gateListAll, gatesAll, trans, file = "data/CyTOF_gates.Rdata")
+
+
+```
