@@ -83,15 +83,97 @@ load(file = file.path("data/CyTOF_gates.Rdata"))
 
 ```{r get signatures}
 signatures = read.csv("tables/supervised_signatures.csv", header = T)
-
-
 ```
 
 ## Validate signatures
 
-```{r check that all the gates/roots are present}
+```{r check that all the roots are present}
 
+# check that all the gates/roots are present
+signatures$rootAvailable = (signatures$root %in% rootPaths$name)
 
+#Missing roots
+signatures[!signatures$rootAvailable,]$root
+
+# if all the roots are present, we should only have to check that also all gates are in our gating list
 
 ```
 
+```{r check that we have all gates}
+allNodeGates = unique(str_split(paste0(signatures$nodes, collapse = "/"), "/")[[1]])
+allNodeGates = allNodeGates[allNodeGates != ""]
+
+missingGates = allNodeGates[!(allNodeGates %in% gateListAll$node)]
+
+missingGates
+
+# gates that are missing mean that we will have to create them (and also later do target gating)
+
+```
+
+```{r add missing gates}
+for (iGate in 1:length(missingGates) ) {
+  
+  filterId = missingGates[iGate]
+  
+  if (str_detect(filterId, "and")) {
+    next
+    # skips the AND gates for now
+  } else {
+    filterIdpos = str_replace(filterId, "\\-$", "+")
+    
+    dependsOn = which(gateListAll$node == filterIdpos)
+    
+    if (!(filterIdpos %in% gateListAll$node)) { # catch the Tscm- gate which needs the Tscm gate
+      filterIdpos = str_replace(filterId, "\\-$", "")
+      dependsOn  = filterIdpos
+    }
+  }
+  
+  exprs <- paste0("!", filterIdpos)
+  gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterId)))
+  
+  # append to gates object
+  for (iBatch in 1:length(gatesAll) ) {
+    gatesAll[[iBatch]][[length(gatesAll[[iBatch]]) + 1]] = gate_
+  }
+  
+  # add gates this gates depends 
+  newGate = data.frame(node = filterId, idx = nrow(gateListAll) + 1, dependsOn = NA, type = "boolean")
+  # rbind with NAs to match the columns of gateListAll
+  gateListAll = bind_rows(gateListAll, newGate)
+  gateListAll$dependsOn[[nrow(gateListAll)]] = dependsOn
+}
+
+missingGates = allNodeGates[!allNodeGates %in% gateListAll$node]
+missingGates
+
+# Should be: "Q2: 155Gd_CD62L+ , 167Er_CD27+ AND Q3: 155Gd_CD62L+ , 167Er_CD27-"
+
+# Now, fix the this gates:
+filterId = missingGates[1]
+# remove the last character
+# parents = str_split(filterId, " and ")[[1]]
+# for some reason the above does not work in the which statement about 10 lines below, so I am going to add the parents manually
+parents = c("Q2: 155Gd_CD62L+ , 167Er_CD27+", "Q3: 155Gd_CD62L+ , 167Er_CD27-")
+
+# Build the or gate
+exprs <- paste0(parents, collapse = "&")
+gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterId)))
+
+for (iBatch in 1:length(gatesAll) ) {
+  gatesAll[[iBatch]][[length(gatesAll[[iBatch]]) + 1]] = gate_
+}
+
+# add gates this gates depends on, but since it exists for all the CD4/CD8 and RA+ and RA- combos, we need to loop over that as well
+
+for (CDx in c("CD4", "CD8")) {
+  for (RAx in c("RA+", "RA+-")) {
+    dependsOn = which( gateListAll$node %in% parents & gateListAll$cellType == CDx & gateListAll$RA == RAx)
+    newGate = data.frame(node = filterId, idx = nrow(gateListAll) + 1, dependsOn = NA, type = "boolean", cellType = CDx, RA = RAx)
+    gateListAll = bind_rows(gateListAll, newGate)
+    gateListAll$dependsOn[[nrow(gateListAll)]] = dependsOn
+  }
+}
+
+```
