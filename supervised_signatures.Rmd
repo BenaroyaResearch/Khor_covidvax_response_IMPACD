@@ -210,8 +210,13 @@ signatures$path = str_replace(signatures$path, "/$", "")
 ```
 
 ```{r run the gating}
-source("R/cytof_gating.R")
 gs = getGatingSet(design)
+
+# manually overwrite what the HLA gate depends on because the string lookup kept giving issues
+gateListAll[gateListAll$node == "HLA-DR+-",]$dependsOn = 78
+
+source("R/cytof_gating.R")
+
 data = gateSupervisedSignatures(gs, design, signatures, gateListAll, gatesAll)
 
 

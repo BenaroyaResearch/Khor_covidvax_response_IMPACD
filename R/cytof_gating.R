@@ -93,7 +93,6 @@ getRootPathTcells = function(pathToGate, gateList, gates, gs = NULL) {
         if (is.null(gs)) { 
           print(paste0("Extra node: ", gateList$node[idx])  )
         } else {
-          print(gateList$node[idx])
           additionalNode_ = add_new_node_workspace(gs, gateList$node[idx], gates[[idx]], parent)
         }
       }
@@ -331,8 +330,7 @@ gateSupervisedSignatures = function(gs, design, signatures, gateListAll, gatesAl
   print (paste0("Gating ", length(uniqueSignatures), " unique signatures across all batches.") )
   
   i = 1
-  for (signature_ in signatures$path) {
-    print(i)
+  for (signature_ in uniqueSignatures) {
     print(paste0(signature_) )
     
     for (batch_ in unique(design$batch) ) {
@@ -340,6 +338,10 @@ gateSupervisedSignatures = function(gs, design, signatures, gateListAll, gatesAl
 
     }
     i = i + 1
+  }
+  
+  for (batch_ in unique(design$batch) ) {
+    recompute(gs[[batch_]])
   }
   
   counts = getRawCounts(gs, design)
