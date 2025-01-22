@@ -177,3 +177,42 @@ for (CDx in c("CD4", "CD8")) {
 }
 
 ```
+
+
+# Gate signatures
+```{r set up for gating}
+# After thinking about this for quite a while, I decided that it will more efficient (and less confusing/hacky) 
+# to just gate the data in this file instead of trying to pull existing subsets out of the data files and then still 
+# having to gate the few signatures that were not gated in the IMPACD approach.
+
+# I am going to load one of the data sets from the IMPACD counting, just so I can get the design matrix
+load(file = file.path("data/counts/CD4Teff_Th2.Rdata"))
+
+design = matrices$design
+
+rm(matrices)
+
+# translate the paths into the actual gates
+signatures$path = lapply(signatures$root, function(x) {
+  roots = rootPaths$path[rootPaths$name == x]
+  if (length(roots) == 0) {
+    return(NA)
+  } else {
+    return(roots)
+  }
+})
+
+signatures$path = paste0(signatures$path, "/", signatures$nodes)
+
+#remove trailing slashes
+signatures$path = str_replace(signatures$path, "/$", "")
+
+```
+
+```{r run the gating}
+source("R/cytof_gating.R")
+gs = getGatingSet(design)
+data = gateSupervisedSignatures(gs, design, signatures, gateListAll, gatesAll)
+
+
+```
