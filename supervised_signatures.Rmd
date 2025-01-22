@@ -206,18 +206,60 @@ signatures$path = paste0(signatures$path, "/", signatures$nodes)
 
 #remove trailing slashes
 signatures$path = str_replace(signatures$path, "/$", "")
+signatures$subset = paste0(signatures$root, "/", signatures$nodes)
+signatures$subset = str_replace(signatures$subset, "/$", "")
 
 ```
 
 ```{r run the gating}
+source("R/cytof_gating.R")
+
 gs = getGatingSet(design)
 
 # manually overwrite what the HLA gate depends on because the string lookup kept giving issues
 gateListAll[gateListAll$node == "HLA-DR+-",]$dependsOn = 78
 
-source("R/cytof_gating.R")
+counts = gateSupervisedSignatures(gs, design, signatures, gateListAll, gatesAll)
+```
 
-data = gateSupervisedSignatures(gs, design, signatures, gateListAll, gatesAll)
+
+```{r process and save}
+
+# combine with design
+counts = merge(counts, design, by.x = "name", by.y = "fcsName")
+# rename column name to fcsName
+colnames(counts)[colnames(counts) == "name"] = "fcsName"
+
+counts = dplyr::filter(counts, control == FALSE)
+  
+
+counts$Population = str_replace(counts$Population, "^/", "")
+
+uniqueSignatures = dplyr::select(signatures, subset, path) %>% distinct()
+
+
+counts = merge(counts, uniqueSignatures, by.x = "Population", by.y = "path", all.x = TRUE)
+
+countsSignatures = dplyr::filter(counts, !is.na(subset))
+
+pctParent =     spread(dplyr::select(countsSignatures, sampleName, PercentParent, subset), key = sampleName, value = PercentParent)
+parentCounts =  spread(dplyr::select(countsSignatures, sampleName, ParentCount,   subset), key = sampleName, value = ParentCount)
+popCounts =     spread(dplyr::select(countsSignatures, sampleName, Count,         subset), key = sampleName, value = Count)
+
+allPopCounts = spread(dplyr::select(counts,            sampleName, Count,         Population), key = sampleName, value = Count)
+
+rownames(pctParent) = pctParent$subset
+rownames(parentCounts) = parentCounts$subset
+rownames(popCounts) = popCounts$subset
+rownames(allPopCounts) = allPopCounts$Population
+  
+pctParent = dplyr::select(pctParent, -subset)
+parentCounts = dplyr::select(parentCounts, -subset)
+popCounts = dplyr::select(popCounts, -subset)
+allPopCounts = dplyr::select(allPopCounts, -Population)
+  
+save(pctParent, parentCounts, popCounts, allPopCounts, design, signatures, uniqueSignatures, rootPaths, 
+     file = file.path("data/counts", paste0("supervised_signatures", ".Rdata")) )
 
 
 ```
