@@ -35,7 +35,7 @@ NKT/CD16neg,CXCR3+/CD95+,,NKT.CD16neg.CXCR3plus.CD95plus,"DS-filtered, 10-cluste
 CD4Teff/Th1,,CD4Teff,"Th1, % of total CD4",A/w Pneumovax,"Riese et al, Distinct immunological and molecular signatures underpinning influenza vaccine responsiveness in the elderly",,
 CD4Teff/Th17,,CD4Teff,"Th17, % of total CD4",A/w Pneumovax,"Riese et al, Distinct immunological and molecular signatures underpinning influenza vaccine responsiveness in the elderly",,
 NKT/CD16pos,,Cd Removal,"CD16+NK, % of PBMCs",A/w Pneumovax,"Riese et al, Distinct immunological and molecular signatures underpinning influenza vaccine responsiveness in the elderly",,
-CD8Teff/naive,,Cd Removal,"CD8Naive, % of PBMC",A/w Pneumovax,"Riese et al, Distinct immunological and molecular signatures underpinning influenza vaccine responsiveness in the elderly",,
+CD8Teff/TrueNaive,,Cd Removal,"CD8Naive, % of PBMC",A/w Pneumovax,"Riese et al, Distinct immunological and molecular signatures underpinning influenza vaccine responsiveness in the elderly",,
 CD4Treg,CD161+/CD45RA+,,Treg.CD161+CD45RA+,FluVax,"Tomic et al, SIMON, an Automated Machine Learning System, Reveals Immune Signatures of Influenza Vaccine Responses",,
 CD4Treg,CD161-/CD45RA+,,Treg.CD161-CD45RA+,FluVax,"Tomic et al, SIMON, an Automated Machine Learning System, Reveals Immune Signatures of Influenza Vaccine Responses",,
 CD4Treg,CD161+/CD45RA-,,Treg.CD161+CD45RA-,FluVax,"Tomic et al, SIMON, an Automated Machine Learning System, Reveals Immune Signatures of Influenza Vaccine Responses",,
