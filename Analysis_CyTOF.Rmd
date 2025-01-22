@@ -103,7 +103,7 @@ colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for th
 
 ```{r load functions and figure out files}
 
-source("cytof_functions.R")
+source("R/cytof_analysis.R")
 
 # list all R data files in data/counts
 files = list.files("data/counts", pattern = ".Rdata", full.names = T)
