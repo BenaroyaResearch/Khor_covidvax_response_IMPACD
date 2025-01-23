@@ -608,3 +608,34 @@ ggplot(signatureStats,
 ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot.pdf"), width = 9, height = 8)
 
 ```
+
+## Venn diagram
+
+```{r make venn diagram}
+library(VennDiagram)
+
+total_rows <- nrow(signatureStats)
+significant_rows <- sum(signatureStats$significant.TC, na.rm = TRUE)
+
+pct = round(significant_rows / total_rows * 100, 0)
+
+venn_plot <- draw.pairwise.venn(
+  area1 = total_rows,                 # Total number of rows
+  area2 = significant_rows,           # Number of significant rows
+  cross.area = significant_rows,      # All significant rows are part of the total rows
+  category = c(paste0(pct, "% recovery of significance"), ""),
+  fill = c("lightgrey", "#E02A1B"),
+  alpha = 0.5,
+  label.col = c("black", "black", "black"),
+  cex = 2,                            # Text size
+  cat.cex = 1.5,                      # Category label size
+  cat.pos = c(0, 180),                # Label positions
+  cat.dist = c(0.03, 0.03)            # Distance of labels from circles
+)
+
+pdf(file = file.path(plotsDir, "supervised_signatures", "all_signatures_venn.pdf"), width = 5, height = 5)
+grid.draw(venn_plot)
+dev.off()
+
+
+```
