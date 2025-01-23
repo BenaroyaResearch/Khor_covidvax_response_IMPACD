@@ -258,23 +258,26 @@ pctParent = dplyr::select(pctParent, -subset)
 parentCounts = dplyr::select(parentCounts, -subset)
 popCounts = dplyr::select(popCounts, -subset)
 allPopCounts = dplyr::select(allPopCounts, -Population)
-  
+
+if (0) { # only run this if you want to re-save the data
 save(pctParent, parentCounts, popCounts, allPopCounts, design, signatures, uniqueSignatures, rootPaths, 
      file = file.path("data/counts", paste0("supervised_signatures", ".Rdata")) )
-
+}
 
 ```
 
 # Test the supervised signatures
 
 ## Model pct parent
-```{r build models for all sigs}
+```{r set up for modeling}
 
 source("R/cytof_analysis.R")
 
-signatureGroups = dplyr::filter(signatures, timePoint != "T2") %>%
-  dplyr::select(name) %>% distinct()
+# subset to the CyTOF signatures
+signaturesCyTOF = dplyr::filter(signatures, timePoint %in% c("T1", ""))
 
+
+# prepp the design matrix
 design$studyGroup = "DS"
 design$studyGroup[design$patientType == "Control"] = "TC"
 design$studyGroup = factor(design$studyGroup, levels = c("TC", "DS"))
@@ -282,29 +285,67 @@ design$sex = factor(design$sex, levels = sort(unique(design$sex)))
 
 design = dplyr::filter(design, !control)
 
-# matrices already had IC removed, but now I am just going to make sure they are in the same order
-pctParent = pctParent[, design$sampleName]
-popCounts = popCounts[, design$sampleName]
-parentCounts = parentCounts[, design$sampleName]
-
-weights = parentCounts
-  
-table(design$timePoint, design$patientType)
-
-# remove all the T2 and T3
 design = dplyr::filter(design, timePoint == "T1")
 
-pctParent = pctParent[, design$sampleName]
-popCounts = popCounts[, design$sampleName]
-parentCounts = parentCounts[, design$sampleName]
+# There are some "duplicate" entries, but instead of modeling on the unique signatures,
+# I am going to brute force model on every entry. There are several reasons for this approach:
+# 1. While most entries are pctParent, some are pct of live
+# 2. It will help me with plotting later
+pctModelCyTOF = pctParent[signaturesCyTOF$subset, design$sampleName]
+popCountsCyTOF = popCounts[signaturesCyTOF$subset, design$sampleName]
+parentCountsCyTOF = parentCounts[signaturesCyTOF$subset, design$sampleName]
 
-weights = parentCounts
+signaturesCyTOF$idxInTables = 1:nrow(signaturesCyTOF)
+
+rownames(pctModelCyTOF) = signaturesCyTOF$idxInTables
+rownames(popCountsCyTOF) = signaturesCyTOF$idxInTables
+rownames(parentCountsCyTOF) = signaturesCyTOF$idxInTables
+```
+
+
+```{r add the pct of live}
+signatures_ = dplyr::filter(signaturesCyTOF, as_percent_of != "")
+
+for (i in 1:nrow(signatures_)) {
+  sig = signatures_[i,]
+  
+  # if it is a parent that is in the rootpaths, we can look up the subset/path from the rootPaths
+  if (sig$as_percent_of %in% rootPaths$name) {
+    path_ = rootPaths[rootPaths$name == sig$as_percent_of,]$path
+    parent = allPopCounts[path_, design$sampleName]
+  } else {
+    parent = allPopCounts[sig$as_percent_of, design$sampleName] # for some reason, this is not working for Cd Removal?! It tells me that sig$as_percent_of is not equal to "Cd Removal"
+    # Cd Removal" %in% rownames(allPopCounts)
+    # [1] TRUE
+    # sig$as_percent_of %in% rownames(allPopCounts)
+    # [1] FALSE
+    # sig$as_percent_of == "Cd Removal"
+    # [1] FALSE
+    # No idea what is going on .... it is type character, and it is in the rownames, I am just going to hardcode it for now
+    parent = allPopCounts["Cd Removal", design$sampleName] 
+  }
+  
+  # if there are NAs throw an error
+  if (any(is.na(parent))) {
+    stop(paste0("Was not able to look up the correct parent (", sig$as_percent_of, ") for ", sig$subset))
+  }
+  
+  pctModelCyTOF[sig$idxInTables,] = popCountsCyTOF[sig$idxInTables,] / parent *100
+  parentCountsCyTOF[sig$idxInTables, ] = parent
+}
+
+```
+
+```{r run modeling}
+weights = parentCountsCyTOF
+  
+table(design$timePoint, design$patientType)
 
 
 # a few signatures are pct of live cells or similar, I will run them later
   
 # Run linear model -----------------------------------------------------------
-models = runModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = 0)
+models = runModel(pctModelCyTOF, popCountsCyTOF, weights, design, family = "gaussian", cutOff = 0)
 
 models[[1]]
 
@@ -332,57 +373,201 @@ for (subset_ in names(models)) {
 }
 emm_options("msg.interaction" = TRUE)
 close(pb)
+ 
+
+
   
+
 stats$significant = stats$p.value < 0.05
+stats$idxInTables = stats$subset
+  
+# generate the summary stats (number of cells etc)
+summaryStats = c()
+for (iRow in 1:nrow(stats)) {
+    stats_ = stats[iRow,]
+    
+    studyGroup_ = stats_$studyGroup
+    
+    study_samples = dplyr::filter(design, studyGroup == studyGroup_)$sampleName
+    
+    counts_study = popCountsCyTOF[stats_$subset , study_samples]
+    pctParent_study = pctModelCyTOF[stats_$subset, study_samples]
+    weights_study = weights[stats_$subset, study_samples]
+    
+    # calculate the median and sd of the counts
+    # we have to make sure that we do this based on only the samples that had a 
+    # nonzero count in the parent population (which is what we use the weights for)
+
+    study_idx = weights_study > 0
+    
+    counts_study_subset = as.numeric(counts_study[, study_idx])
+    pctParent_study_subset = as.numeric(pctParent_study[, study_idx])
+    
+    stats_$medianCounts =   median(counts_study_subset)
+    stats_$meanCounts =     mean(counts_study_subset)
+    stats_$sdCounts =       sd(counts_study_subset)
+    
+    stats_$medianPctParent = median(pctParent_study_subset)
+    stats_$meanPctParent =   mean(pctParent_study_subset)
+    stats_$sdPctParent =     sd(pctParent_study_subset)
+      
+    
+    #merge into stats
+    summaryStats = rbind(summaryStats, stats_)
+}
+
+summaryStats = dplyr::select(summaryStats, studyGroup, subset, medianCounts, meanCounts, sdCounts, medianPctParent, meanPctParent, sdPctParent)
+
+stats = merge(stats, summaryStats, by = c("studyGroup", "subset"))
+
 
 # merge with the signatures
 
-signatureStats = merge(dplyr::filter(signatures, timePoint == ""), dplyr::filter(stats, studyGroup == "TC") %>% dplyr::select(subset, ageAtDraw.trend, p.value, significant), by.x = "subset", by.y = "subset")
+signatureStats = merge(signaturesCyTOF, 
+                       dplyr::filter(stats, studyGroup == "TC") %>% dplyr::select(-c(subset, studyGroup, SE, df, t.ratio) ), 
+                       by.x = "idxInTables", by.y = "idxInTables", all.x = TRUE)
 
-signatureStats = merge(signatureStats, dplyr::filter(stats, studyGroup == "DS") %>% dplyr::select(subset, ageAtDraw.trend, p.value, significant), by.x = "subset", by.y = "subset", suffixes = c(".TC", ".DS"))
+signatureStats = merge(signatureStats, 
+                       dplyr::filter(stats, studyGroup == "DS") %>% dplyr::select(-c(subset, studyGroup, SE, df, t.ratio) ), 
+                       by.x = "idxInTables", by.y = "idxInTables", all.x = TRUE,
+                       suffixes = c(".TC", ".DS"))
+
+
+
+write.csv(signatureStats, file = file.path(resultsDir, "supervisedSignatures", "CyTOF_signatures_stats.csv"), row.names = FALSE)
 
 
 ```
 
-## Model the not direct parents e.g Bcells as pct of live cells
+## Plot by signature data set
 
-```{r build more models}
-signatures_ = dplyr::filter(signatures, as_percent_of != "")
+```{r colors}
 
-pctOf = popCounts[signatures_$subset, design$sampleName]
-weightsOf = weights[signatures_$subset, design$sampleName]
-popCountsOf = popCounts[signatures_$subset, design$sampleName]
+colors = c()
 
-for (i in 1:nrow(signatures_)) {
-  sig = signatures_[i,]
+# colors$heatmap = colorRamp2(c(-4, 0, 4), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
+
+col_fun = colorRamp2(c(-3, 0, 3), c("#2166AC", "white", "#B2182B")) # colors for the heatmap
+colors$heatmap = col_fun
+
+colors$studyGroup = c("#40A184", "#E0795C")
+colors$studyGroup = c("black", "#E6847D")
+names(colors$studyGroup) = c("Control", "Down Syndrome")
+
+# colors$studyGroupShort = c("#40A184", "#E0795C")
+colors$studyGroupShort = c("black", "#E6847D")
+names(colors$studyGroupShort) = c("TC", "DS")
+
+# colors$condition = c("#60B1F5", "#F5A01D", "#89F572", "#A0488B")
+# names(colors$condition) = unique(design$condition)
+# 
+# colors$timePoint = c("#CCEDE7", "#8AA19D", "#6D7F7B")
+# names(colors$timePoint) = sort(unique(design$timePoint))
+
+colors$sex = c("#F0A8A8", "#60B1F5")
+names(colors$sex) = c("female", "male")
+
+colors$compartment = c("#D5EFD3", "#EFD2B9")
+names(colors$compartment) = c("global", "antigen_specific")
+
+colors$volcano = c("#2166AC", "#B2182B", "#E7E7E7")
+names(colors$volcano) = c("down", "up", "ns")
+
+# make a color map ageAtDraw
+# colors$ageAtDraw = colorRamp2(c(min(design$ageAtDraw), max(design$ageAtDraw)), c("#E7E7E7", "#818181")) # colors for the heatmap
+colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for the heatmap
+```
+
+```{r loop over the signatures}
+
+# This code is adapted from the plotAgeTrends function in the CyTOF analysis script
+ageAtDraw = range(design$ageAtDraw)
+ageAtDraw_vec = seq(ageAtDraw[1], ageAtDraw[2], length.out = 50)
+
+for (source in signatureStats$name) {
+  plotTitle = paste0("Age trends in ", source)
   
-  # if it is a parent that is in the rootpaths, we can look up the subset/path from the rootPaths
-  if (sig$as_percent_of %in% rootPaths$name) {
-    path_ = rootPaths[rootPaths$name == sig$as_percent_of,]$path
-    parent = allPopCounts[path_, design$sampleName]
-  } else {
-    parent = allPopCounts[sig$as_percent_of, design$sampleName] # for some reason, this is not working for Cd Removal?! It tells me that sig$as_percent_of is not equal to "Cd Removal"
-    # Cd Removal" %in% rownames(allPopCounts)
-    # [1] TRUE
-    # sig$as_percent_of %in% rownames(allPopCounts)
-    # [1] FALSE
-    # sig$as_percent_of == "Cd Removal"
-    # [1] FALSE
-    # No idea what is going on .... it is type character, and it is in the rownames, I am just going to hardcode it for now
-    parent = allPopCounts["Cd Removal", design$sampleName] 
+  signatureStats_ = signatureStats[signatureStats$name == source,]
+  
+  pctParent_ = pctModelCyTOF[signatureStats_$idxInTables, ]
+  pctParent_ = as.data.frame(pctParent_)
+  pctParent_$subset = rownames(pctParent_)
+  pctParent_ = tidyr::gather(pctParent_, key = "sampleName", value = "pctParent", -subset)
+  pctParent_ = merge(pctParent_, design, by.x = "sampleName", by.y = "sampleName")
+
+  pctParent_$weights = NA
+  
+  pctParent_ = merge(pctParent_, dplyr::select(signatureStats_, idxInTables, signature = subset) , by.x = "subset", by.y = "idxInTables")
+  
+  pctParent_$signature= str_replace(pctParent_$signature, "Q2: 155Gd_CD62L+ , 167Er_CD27+ and Q3: 155Gd_CD62L+ , 167Er_CD27-", "CD62+")
+  
+  
+  # get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
+  for (subset_ in unique(pctParent_$subset)) {
+    pctParent_$weights[pctParent_$subset == subset_] = unlist(parentCountsCyTOF[subset_, match(pctParent_$sampleName[pctParent_$subset == subset_], colnames(parentCountsCyTOF))])
   }
   
-  # if there are NAs throw an error
-  if (any(is.na(parent))) {
-    stop(paste0("Was not able to look up the correct parent (", sig$as_percent_of, ") for ", sig$subset))
-  }
+  pctParent_ = dplyr::filter(pctParent_, !is.na(weights), weights > 0)
   
-  pctOf[sig$subset,] = pctOf[sig$subset,] / parent
-  weightsOf[sig$subset,] = parent
+  
+  # add predictions and trends
+  predictions = c()
+  emm_options("msg.interaction" = FALSE)
+  
+  studyGroup_ = "TC"
+  
+  nCols = ceiling(sqrt(length(unique(signatureStats_$subset))))
+  height_ = 2*nCols + 0.5
+  width_ = 4*nCols
+      
+  for (subset_ in unique(signatureStats_$idxInTables)) {
+    if (is.na(signatureStats_$p.value.TC[signatureStats_$idxInTables == subset_])) { next }
+    if (signatureStats_$p.value.TC[signatureStats_$idxInTables == subset_] > 0.05) { next }
+    
+    predictions_ = emmeans(models[[as.character(subset_)]], 
+                           ~ studyGroup*ageAtDraw, cov.reduce = mean,
+                           at = list(ageAtDraw = ageAtDraw_vec, 
+                                     studyGroup = studyGroup_)
+    )
+    
+    predictions_ = as.data.frame(predictions_)
+    predictions_$subset = subset_
+    predictions_ = dplyr::rename(predictions_, pctParent = emmean)
+    predictions = rbind(predictions, predictions_)
+  }
+  emm_options("msg.interaction" = TRUE)
+
+  ggscatterplot = ggplot(pctParent_) 
+
+  
+  if (!is.null(predictions)) {
+     predictions = merge(predictions, dplyr::select(signatureStats_, idxInTables, signature = subset) , by.x = "subset", by.y = "idxInTables")
+     
+    ggscatterplot = ggscatterplot + 
+      # add the prediction data
+      geom_ribbon(data = predictions, aes(x = ageAtDraw, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+      geom_line(data = predictions, aes(x = ageAtDraw, y = pctParent, color = studyGroup), linewidth = 1, linetype = 4)
+  }
+ 
+  ggscatterplot = ggscatterplot + 
+    geom_point(aes(fill = studyGroup, x = ageAtDraw, y = pctParent), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ signature, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "age", y = "percent parent", fill = "study group",
+         title = plotTitle ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+  
+  ggscatterplot
+  
+  filePath = file.path(plotsDir, "supervised_signatures", paste0(str_replace_all(source, "/", "-"), "_age_trends.pdf") )
+  
+  ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
   
 }
-
-
-modelsOf = runModel(pctOf, popCountsOf, weightsOf, design, family = "gaussian", cutOff = 0)
 
 ```
