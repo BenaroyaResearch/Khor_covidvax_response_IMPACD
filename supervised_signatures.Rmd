@@ -478,6 +478,7 @@ names(colors$volcano) = c("down", "up", "ns")
 colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for the heatmap
 ```
 
+## Scatter plots
 ```{r loop over the signatures}
 
 # This code is adapted from the plotAgeTrends function in the CyTOF analysis script
@@ -569,5 +570,41 @@ for (source in signatureStats$name) {
   ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
   
 }
+
+```
+
+
+## Dot plots
+
+```{r make dotplots}
+signatureStats$color = ifelse(signatureStats$p.value.TC < 0.05, "significant", "ns")
+signatureStats$color[is.na(signatureStats$p.value.TC)] = "ns"
+
+signatureStats$color = factor(signatureStats$color, levels = c("significant", "ns"))
+
+signatureStats$size = -log10(signatureStats$p.value.TC)
+signatureStats$size[is.na(signatureStats$p.value.TC)] = min(-log10(signatureStats$p.value.TC), na.rm = TRUE)
+
+pattern <- "Q2: 155Gd_CD62L\\+ , 167Er_CD27\\+ and Q3: 155Gd_CD62L\\+ , 167Er_CD27-"
+signatureStats$subset <- str_squish(signatureStats$subset)
+str_detect(signatureStats$subset, pattern)
+signatureStats$subset <- str_replace(
+  signatureStats$subset,
+  pattern,
+  "CD62+"
+)
+
+ggplot(signatureStats,
+                  aes(x = subset, y = name, fill = color, size = size)) + 
+  geom_point(shape = 21, color = "black") +
+  scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey")) +
+  coord_flip() +
+  # scale_color_manual(values = colors$volcano) +
+  scale_size_continuous(range = c(1, 5)) +
+  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+
+ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot.pdf"), width = 9, height = 8)
 
 ```
