@@ -214,12 +214,13 @@ signatures$subset = str_replace(signatures$subset, "/$", "")
 ```{r run the gating}
 source("R/cytof_gating.R")
 
-gs = getGatingSet(design)
-
 # manually overwrite what the HLA gate depends on because the string lookup kept giving issues
 gateListAll[gateListAll$node == "HLA-DR+-",]$dependsOn = 78
 
-counts = gateSupervisedSignatures(gs, design, signatures, gateListAll, gatesAll)
+if (0) { # only run this if you want to re-gate the data
+  gs = getGatingSet(design)
+  counts = gateSupervisedSignatures(gs, design, signatures, gateListAll, gatesAll)
+}
 ```
 
 
@@ -261,5 +262,127 @@ allPopCounts = dplyr::select(allPopCounts, -Population)
 save(pctParent, parentCounts, popCounts, allPopCounts, design, signatures, uniqueSignatures, rootPaths, 
      file = file.path("data/counts", paste0("supervised_signatures", ".Rdata")) )
 
+
+```
+
+# Test the supervised signatures
+
+## Model pct parent
+```{r build models for all sigs}
+
+source("R/cytof_analysis.R")
+
+signatureGroups = dplyr::filter(signatures, timePoint != "T2") %>%
+  dplyr::select(name) %>% distinct()
+
+design$studyGroup = "DS"
+design$studyGroup[design$patientType == "Control"] = "TC"
+design$studyGroup = factor(design$studyGroup, levels = c("TC", "DS"))
+design$sex = factor(design$sex, levels = sort(unique(design$sex)))
+
+design = dplyr::filter(design, !control)
+
+# matrices already had IC removed, but now I am just going to make sure they are in the same order
+pctParent = pctParent[, design$sampleName]
+popCounts = popCounts[, design$sampleName]
+parentCounts = parentCounts[, design$sampleName]
+
+weights = parentCounts
+  
+table(design$timePoint, design$patientType)
+
+# remove all the T2 and T3
+design = dplyr::filter(design, timePoint == "T1")
+
+pctParent = pctParent[, design$sampleName]
+popCounts = popCounts[, design$sampleName]
+parentCounts = parentCounts[, design$sampleName]
+
+weights = parentCounts
+
+
+# a few signatures are pct of live cells or similar, I will run them later
+  
+# Run linear model -----------------------------------------------------------
+models = runModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = 0)
+
+models[[1]]
+
+stats = c()
+AICs = c()
+
+i = 0
+pb = txtProgressBar(min = i, max = length(models), style = 3)
+emm_options("msg.interaction" = FALSE)
+for (subset_ in names(models)) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    age_trends <- emtrends(models[[subset_]], 
+                           ~ studyGroup, 
+                           var = "ageAtDraw")
+    
+    age_trends = test(age_trends)
+    
+    age_trends$subset = subset_
+    
+    stats = rbind(stats, age_trends)
+    
+    AICs = c(AICs, AIC(models[[subset_]]))
+}
+emm_options("msg.interaction" = TRUE)
+close(pb)
+  
+stats$significant = stats$p.value < 0.05
+
+# merge with the signatures
+
+signatureStats = merge(dplyr::filter(signatures, timePoint == ""), dplyr::filter(stats, studyGroup == "TC") %>% dplyr::select(subset, ageAtDraw.trend, p.value, significant), by.x = "subset", by.y = "subset")
+
+signatureStats = merge(signatureStats, dplyr::filter(stats, studyGroup == "DS") %>% dplyr::select(subset, ageAtDraw.trend, p.value, significant), by.x = "subset", by.y = "subset", suffixes = c(".TC", ".DS"))
+
+
+```
+
+## Model the not direct parents e.g Bcells as pct of live cells
+
+```{r build more models}
+signatures_ = dplyr::filter(signatures, as_percent_of != "")
+
+pctOf = popCounts[signatures_$subset, design$sampleName]
+weightsOf = weights[signatures_$subset, design$sampleName]
+popCountsOf = popCounts[signatures_$subset, design$sampleName]
+
+for (i in 1:nrow(signatures_)) {
+  sig = signatures_[i,]
+  
+  # if it is a parent that is in the rootpaths, we can look up the subset/path from the rootPaths
+  if (sig$as_percent_of %in% rootPaths$name) {
+    path_ = rootPaths[rootPaths$name == sig$as_percent_of,]$path
+    parent = allPopCounts[path_, design$sampleName]
+  } else {
+    parent = allPopCounts[sig$as_percent_of, design$sampleName] # for some reason, this is not working for Cd Removal?! It tells me that sig$as_percent_of is not equal to "Cd Removal"
+    # Cd Removal" %in% rownames(allPopCounts)
+    # [1] TRUE
+    # sig$as_percent_of %in% rownames(allPopCounts)
+    # [1] FALSE
+    # sig$as_percent_of == "Cd Removal"
+    # [1] FALSE
+    # No idea what is going on .... it is type character, and it is in the rownames, I am just going to hardcode it for now
+    parent = allPopCounts["Cd Removal", design$sampleName] 
+  }
+  
+  # if there are NAs throw an error
+  if (any(is.na(parent))) {
+    stop(paste0("Was not able to look up the correct parent (", sig$as_percent_of, ") for ", sig$subset))
+  }
+  
+  pctOf[sig$subset,] = pctOf[sig$subset,] / parent
+  weightsOf[sig$subset,] = parent
+  
+}
+
+
+modelsOf = runModel(pctOf, popCountsOf, weightsOf, design, family = "gaussian", cutOff = 0)
 
 ```
