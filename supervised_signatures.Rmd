@@ -681,3 +681,43 @@ grid.draw(venn_plot)
 dev.off()
 
 ```
+
+# Aging
+
+```{r model immune aging}
+
+# rename a few things so that it works better with the existing function
+stats$subset = as.character(stats$subset)
+stats$fdr = stats$p.value
+
+plotDir = file.path(plotsDir, "supervised_signatures")
+
+signatureSetsToUse = list("Unfiltered, 6-cluster", "Unfiltered, 10-cluster", "DS-filtered, 7-cluster", "DS-filtered, 10-cluster", "FluVax", c("FluVax", "Flu2", "Flu3"))
+
+immungeAging = list()
+
+for (signatureSet in signatureSetsToUse) {
+  print(signatureSet)
+  stats_ = dplyr::filter(stats, subset %in% dplyr::filter(signatureStats, name %in% signatureSet)$idxInTables, studyGroup == "TC")
+  
+  stats_$idxInTables = stats_$subset
+  stats_$subset = signatureStats$subset[match(stats_$subset, signatureStats$idxInTables)]
+  stats_ = stats_[!duplicated(stats_$subset), ]
+ 
+  pctModelCyTOF_ = pctModelCyTOF[stats_$idxInTables, ]
+  parentCountsCyTOF_ = parentCountsCyTOF[stats_$idxInTables, ]
+
+  rownames(pctModelCyTOF_) = stats_$subset
+  rownames(parentCountsCyTOF_) = stats_$subset
+  
+  cellSubset = paste0(signatureSet, collapse = "_")
+
+  immuneAging_ = modelImmuneAge(stats_, design, pctModelCyTOF_, parentCountsCyTOF_, colors, plotDir, cellSubset = cellSubset, targetFolder = plotDir, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05)
+  
+  immuneAging[[cellSubset]] = immuneAging_
+}
+
+
+
+
+```
