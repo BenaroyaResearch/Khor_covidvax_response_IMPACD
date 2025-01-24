@@ -1,5 +1,5 @@
 ---
-title: "Covid vax response - T cells IMPACD and analysis"
+title: "Covid vax response - Gate validation and IMPACD gating of CyTOF data"
 author: "Stephan Pribitzer"
 date: "`r format(Sys.time(), '%d %B, %Y')`"
 output:
