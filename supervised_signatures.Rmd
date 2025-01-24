@@ -694,7 +694,7 @@ plotDir = file.path(plotsDir, "supervised_signatures")
 
 signatureSetsToUse = list("Unfiltered, 6-cluster", "Unfiltered, 10-cluster", "DS-filtered, 7-cluster", "DS-filtered, 10-cluster", "FluVax", c("FluVax", "Flu2", "Flu3"))
 
-immungeAging = list()
+immuneAging = list()
 
 for (signatureSet in signatureSetsToUse) {
   print(signatureSet)
