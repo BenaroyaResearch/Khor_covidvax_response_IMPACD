@@ -578,9 +578,9 @@ for (source in signatureStats$name) {
 
 ```{r make dotplots}
 signatureStats$color = ifelse(signatureStats$p.value.TC < 0.05, "significant", "ns")
-signatureStats$color[is.na(signatureStats$p.value.TC)] = "ns"
+signatureStats$color[is.na(signatureStats$p.value.TC)] = "too few cells"
 
-signatureStats$color = factor(signatureStats$color, levels = c("significant", "ns"))
+signatureStats$color = factor(signatureStats$color, levels = c("significant", "ns", "too few cells"))
 
 signatureStats$size = -log10(signatureStats$p.value.TC)
 signatureStats$size[is.na(signatureStats$p.value.TC)] = min(-log10(signatureStats$p.value.TC), na.rm = TRUE)
@@ -597,7 +597,7 @@ signatureStats$subset <- str_replace(
 ggplot(signatureStats,
                   aes(x = subset, y = name, fill = color, size = size)) + 
   geom_point(shape = 21, color = "black") +
-  scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey")) +
+  scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey", "too few cells" = "black")) +
   coord_flip() +
   # scale_color_manual(values = colors$volcano) +
   scale_size_continuous(range = c(1, 5)) +
@@ -606,6 +606,23 @@ ggplot(signatureStats,
   theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
 
 ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot.pdf"), width = 9, height = 8)
+
+# now with faceting
+ggplot(signatureStats,
+                  aes(x = subset, y = name, fill = color, size = size)) + 
+  geom_point(shape = 21, color = "black") +
+  scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey", "too few cells" = "black")) +
+  coord_flip() +
+  # scale_color_manual(values = colors$volcano) +
+  scale_size_continuous(range = c(1, 5)) +
+  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)") +
+  theme_bw() +
+  facet_wrap(~ name, scales = "free", ncol = 4) +
+  # remove titles from facets
+  theme(strip.text = element_blank())
+  # theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+
+ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot_faceted.pdf"), width = 16, height = 8)
 
 ```
 
@@ -616,6 +633,7 @@ library(VennDiagram)
 
 total_rows <- nrow(signatureStats)
 significant_rows <- sum(signatureStats$significant.TC, na.rm = TRUE)
+too_small_rows <- sum(is.na(signatureStats$significant.TC))
 
 pct = round(significant_rows / total_rows * 100, 0)
 
@@ -637,5 +655,29 @@ pdf(file = file.path(plotsDir, "supervised_signatures", "all_signatures_venn.pdf
 grid.draw(venn_plot)
 dev.off()
 
+# Create the three-circle Venn diagram
+grid.newpage()
+venn_plot <- draw.triple.venn(
+  area1 = total_rows,                 # Total number of rows
+  area2 = significant_rows,           # Number of significant rows
+  area3 = too_small_rows,             # Number of rows with too few cells
+  n12 = significant_rows,             # Overlap between total and significant
+  n23 = 0,                            # Overlap between significant and too small rows
+  n13 = too_small_rows,                            # Overlap between total and too small rows
+  n123 = 0,                           # Overlap of all three sets (if applicable)
+  category = c(paste0("Total signatures: ", total_rows), "significant", "too small"),
+  fill = c("lightgrey", "#E02A1B", "black"),
+  alpha = 0.5,
+  label.col = "black",
+  cex = 2,                            # Text size for counts
+  cat.cex = 1.5,                      # Text size for labels
+  cat.pos = c(-10, 0, 0),            # Adjust positions of labels
+  cat.dist = c(0.05, -0.1, -0.1)      # Adjust distance of labels
+)
+
+# Save the Venn diagram to a file
+pdf(file = file.path(plotsDir, "supervised_signatures", "all_signatures_venn_with_small.pdf"), width = 5, height = 5)
+grid.draw(venn_plot)
+dev.off()
 
 ```
