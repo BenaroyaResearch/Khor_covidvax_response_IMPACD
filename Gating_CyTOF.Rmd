@@ -859,8 +859,8 @@ TcellRootsTh = c(
 
 TcellRootsCD8 = c(
   "TPEX" = "Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm/PD1+/TIGIT+", # Use the RA+- version of the gates
-  "Tstem" = "Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm/PD1-/TIGIT-", # Use the RA+- version of the gates
-  "naive" =	"RA+/Q1: 155Gd_CD62L- , 167Er_CD27+ or Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm-"
+  "Tstem" = "Q2: 155Gd_CD62L+ , 167Er_CD27+/Tscm/PD1-/TIGIT-" # Use the RA+- version of the gates
+
 )
 
 BcellRoots = c(
