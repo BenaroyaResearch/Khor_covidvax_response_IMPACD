@@ -578,12 +578,12 @@ ggplot(signatureStats,
   scale_size_continuous(range = c(1, 5)) +
   labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)") +
   theme_bw() +
-  facet_wrap(~ name, scales = "free", ncol = 4) +
+  facet_wrap(~ name, scales = "free", ncol = 5) +
   # remove titles from facets
   theme(strip.text = element_blank())
   # theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
 
-ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot_faceted.pdf"), width = 16, height = 8)
+ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot_faceted.pdf"), width = 19, height = 8)
 
 ```
 
@@ -643,8 +643,9 @@ dev.off()
 
 ```
 
-# Aging
+# Immune Aging
 
+## Model on individual subsets
 ```{r model immune aging}
 
 # rename a few things so that it works better with the existing function
@@ -678,7 +679,6 @@ for (signatureSet in signatureSetsToUse) {
   immuneAging[[cellSubset]] = immuneAging_
 }
 
-
-
-
 ```
+
+## Module approach
