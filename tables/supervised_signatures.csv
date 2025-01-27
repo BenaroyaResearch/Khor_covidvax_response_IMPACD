@@ -72,3 +72,16 @@ CD8Teff,CD39+,,CD8.CD39+,Flu2,"Tsang, Global Analyses of Human Immune Variation 
 Bcells/non-PB/SwitchedMemory,CD38 hi+,,B.SwitchedMemory.CD38+,Flu2,"Tsang, Global Analyses of Human Immune Variation Reveal Baseline Predictors of Postvaccination Responses",,T2-T1
 Bcells/non-PB/SwitchedMemory,IgA low+,,B.SwitchedMemory.IgA+,Flu2,"Tsang, Global Analyses of Human Immune Variation Reveal Baseline Predictors of Postvaccination Responses",,T2-T1
 Bcells/non-PB/SwitchedMemory,,,B.SwitchedMemory,Flu3,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+CD8Teff,CD57+,,CD57+CD8,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+NK,CD57+,,CD57+NK,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+NK,,Cd Removal,NK,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+CD4Teff,PD1+,,PD1+CD4,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+CD4Teff,CD27+,,CD27+CD4,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+CD8Teff,PD1+,,PD1+CD8,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+Bcells/non-PB/naive,,,naïve B cells,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+CD8Teff/CentralMemory,,,Central Memory CD8,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+CD8Teff/EffectorMemory,,,Effector Memory CD8,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+CD8Teff/TrueNaive,,,Naïve CD8,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+CD4Teff/TrueNaive,,,Naïve CD4,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+Bcells,,Cd Removal,B cells,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
+CD8Teff,CD27+,,CD27+CD8,Alpert,"Kennedy, The composition of immune cells serves as a predictor of adaptive immunity in a cohort of 50‐ to 74‐year‐old adults",,
