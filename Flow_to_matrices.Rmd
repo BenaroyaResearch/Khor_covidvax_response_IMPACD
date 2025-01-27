@@ -1,0 +1,194 @@
+---
+title: "Covid vax response - Gate validation and IMPACD gating of flow data"
+author: "Stephan Pribitzer"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+editor_options: 
+  chunk_output_type: console
+---   
+
+The purpose of this script is to get the counts of the B and T cell data sets from our flow cytometry data
+into a shape that is consistent with our CyTOF analysis. This should then let us streamline down stream analysis.
+
+```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
+baseDir = getwd()
+dataDir = file.path(baseDir,'data')
+plotsDir = file.path(baseDir,'plots')
+resultsDir = file.path(baseDir, 'results')
+tablesDir = file.path(baseDir, 'tables')
+fcsDir = file.path(baseDir, "fcs_files")
+
+dir.create(dataDir, recursive = T, showWarnings = F)
+dir.create(plotsDir, recursive = T, showWarnings = F)
+dir.create(resultsDir, recursive = T, showWarnings = F)
+dir.create(tablesDir, recursive = T, showWarnings = F)
+dir.create(fcsDir, recursive = T, showWarnings = F)
+```
+
+```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
+library(tidyverse)
+library(data.table)
+library(knitr)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+
+library(readxl) # open excels
+library(circlize) # color gradients
+
+library(flowWorkspace)
+library(CytoML)
+library(tidyverse)
+library(IMPACD)
+library(UpSetR)
+
+library(tidyverse)
+library(betareg)
+library(limma)
+library(emmeans)
+library(circlize)
+library(ComplexHeatmap)
+library(openxlsx)
+library(VennDiagram)
+```
+
+# Bcell data
+```{r load some datasets from the gating step}
+
+# design matrix
+load(file.path(dataDir, "Bcells", "design_Bcells.Rdata"))
+
+# the raw counts
+load(file.path(dataDir, "Bcells", "countObjects.Rdata"))
+
+popCounts = counts
+
+
+design = dplyr::filter(design, !is.na(patientType))
+
+nodes = data.frame(pathInCompartment = unique(counts$subset))
+```
+
+## Global compartment
+```{r expand on the nodes}
+nodes$depth = str_count(nodes$path, "/") + 1
+
+pathing = str_split(str_remove(nodes$path, '^/'), "/", simplify = TRUE)
+
+nodes$terminal_node = pathing[cbind(1:nrow(pathing), nodes$depth)]
+
+max_modifiers = 2
+
+for (i_modifier in 1:max_modifiers ){
+  column_name = paste0("modifier", "_", i_modifier)
+  
+  nodes[[column_name]] = ""
+  
+  idx = which(nodes$depth>i_modifier)
+  
+  nodes[idx, column_name] = pathing[cbind(idx, i_modifier)]
+}
+
+nodes$rootPath = "Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/non-PB"
+
+nodes$root = "global/Bcells/non-PB"
+
+nodes$subset = paste0(nodes$root, "/", nodes$pathInCompartment)
+
+nodes$path = paste0(nodes$rootPath, "/", nodes$pathInCompartment)
+
+```
+
+```{r process the global B cell compartment}
+designGlobal = dplyr::filter(design, group == "pre")
+
+countsGlobal = counts[ , str_detect(colnames(counts), "Pre") & str_detect(colnames(counts), "all_Bcells")]
+popCountsGlobal = popCounts[ , str_detect(colnames(popCounts), "Pre") & str_detect(colnames(popCounts), "all_Bcells")]
+pctParentGlobal = pctParent[ , str_detect(colnames(popCounts), "Pre") & str_detect(colnames(popCounts), "all_Bcells")]
+
+colnames(countsGlobal) = str_replace(colnames(countsGlobal), "_all_Bcells", "")
+colnames(popCountsGlobal) = str_replace(colnames(popCountsGlobal), "_all_Bcells", "")
+colnames(pctParentGlobal) = str_replace(colnames(pctParentGlobal), "_all_Bcells", "")
+
+rownames(countsGlobal) = counts$subset
+rownames(popCountsGlobal) = popCounts$subset
+rownames(pctParentGlobal) = popCounts$subset
+
+designGlobal = dplyr::filter(designGlobal, sample_name %in% colnames(countsGlobal))
+
+# ensure everything is in the same order
+countsGlobal = countsGlobal[nodes$pathInCompartment , designGlobal$sample_name]
+popCountsGlobal = popCountsGlobal[nodes$pathInCompartment , designGlobal$sample_name]
+pctParentGlobal = pctParentGlobal[nodes$pathInCompartment , designGlobal$sample_name]
+
+
+```
+
+```{r save the global B cell compartment}
+
+matrices = list(counts = countsGlobal, 
+                popCounts = popCountsGlobal, 
+                pctParent = pctParentGlobal,
+                design = designGlobal,
+                nodes = nodes)
+
+save(matrices, file = file.path(dataDir, "counts", "global_Bcells_non-PB.Rdata"))
+```
+
+## Antigen specific-compartment
+
+```{r expand on the nodes}
+nodes$rootPath = "Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/non-PB/RBD+"
+
+nodes$root = "ag-specific/Bcells/non-PB"
+
+nodes$subset = paste0(nodes$root, "/", nodes$pathInCompartment)
+
+nodes$path = paste0(nodes$rootPath, "/", nodes$pathInCompartment)
+
+```
+
+
+```{r process the antigen specific B cell compartment}
+designAg = dplyr::filter(design, group == "enriched")
+
+countsAg = counts[ , str_detect(colnames(counts), "Enriched") & str_detect(colnames(counts), "antigen_specific")]
+popCountsAg = popCounts[ , str_detect(colnames(popCounts), "Enriched") & str_detect(colnames(popCounts), "antigen_specific")]
+pctParentAg = pctParent[ , str_detect(colnames(popCounts), "Enriched") & str_detect(colnames(popCounts), "antigen_specific")]
+
+colnames(countsAg) = str_replace(colnames(countsAg), "_antigen_specific", "")
+colnames(popCountsAg) = str_replace(colnames(popCountsAg), "_antigen_specific", "")
+colnames(pctParentAg) = str_replace(colnames(pctParentAg), "_antigen_specific", "")
+
+rownames(countsAg) = counts$subset
+rownames(popCountsAg) = popCounts$subset
+rownames(pctParentAg) = popCounts$subset
+
+designAg = dplyr::filter(designAg, sample_name %in% colnames(countsAg))
+
+# ensure everything is in the same order
+countsAg = countsAg[nodes$pathInCompartment , designAg$sample_name]
+popCountsAg = popCountsAg[nodes$pathInCompartment , designAg$sample_name]
+pctParentAg = pctParentAg[nodes$pathInCompartment , designAg$sample_name]
+
+```
+
+```{r save the antigen specific B cell compartment}
+
+matrices = list(counts = countsAg, 
+                popCounts = popCountsAg, 
+                pctParent = pctParentAg,
+                design = designAg,
+                nodes = nodes)
+
+save(matrices, file = file.path(dataDir, "counts", "ag-specific_Bcells_non-PB.Rdata"))
+
+
+
+
+```
