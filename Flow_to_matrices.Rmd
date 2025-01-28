@@ -157,9 +157,9 @@ nodes$path = paste0(nodes$rootPath, "/", nodes$pathInCompartment)
 ```{r process the antigen specific B cell compartment}
 designAg = dplyr::filter(design, group == "enriched")
 
-countsAg = counts[ , str_detect(colnames(counts), "Enriched") & str_detect(colnames(counts), "antigen_specific")]
-popCountsAg = popCounts[ , str_detect(colnames(popCounts), "Enriched") & str_detect(colnames(popCounts), "antigen_specific")]
-pctParentAg = pctParent[ , str_detect(colnames(popCounts), "Enriched") & str_detect(colnames(popCounts), "antigen_specific")]
+countsAg = counts[ , str_detect(colnames(counts), "_Enrich") & str_detect(colnames(counts), "antigen_specific")]
+popCountsAg = popCounts[ , str_detect(colnames(popCounts), "_Enrich") & str_detect(colnames(popCounts), "antigen_specific")]
+pctParentAg = pctParent[ , str_detect(colnames(popCounts), "_Enrich") & str_detect(colnames(popCounts), "antigen_specific")]
 
 colnames(countsAg) = str_replace(colnames(countsAg), "_antigen_specific", "")
 colnames(popCountsAg) = str_replace(colnames(popCountsAg), "_antigen_specific", "")
@@ -187,8 +187,5 @@ matrices = list(counts = countsAg,
                 nodes = nodes)
 
 save(matrices, file = file.path(dataDir, "counts", "ag-specific_Bcells_non-PB.Rdata"))
-
-
-
 
 ```
