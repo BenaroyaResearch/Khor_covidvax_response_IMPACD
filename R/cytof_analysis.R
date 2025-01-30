@@ -1177,7 +1177,7 @@ plotAgeTrends = function(data, design, pctParent, parentCounts, models, colors, 
     ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
   }
   
-  return(ggboxplot)
+  return(ggscatterplot)
 }
 
 run_age_analysis = function(cellSubset) {
