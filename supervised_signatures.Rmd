@@ -217,45 +217,46 @@ if (0) { # only run this if you want to re-gate the data
 ```
 
 
-```{r process and save}
-
-# combine with design
-counts = merge(counts, design, by.x = "name", by.y = "fcsName")
-# rename column name to fcsName
-colnames(counts)[colnames(counts) == "name"] = "fcsName"
-
-counts = dplyr::filter(counts, control == FALSE)
+```{r process and save or load}
+if (0) { # only run this if you want to re-gate the data
+  # combine with design
+  counts = merge(counts, design, by.x = "name", by.y = "fcsName")
+  # rename column name to fcsName
+  colnames(counts)[colnames(counts) == "name"] = "fcsName"
   
-
-counts$Population = str_replace(counts$Population, "^/", "")
-
-uniqueSignatures = dplyr::select(signatures, subset, path) %>% distinct()
-
-
-counts = merge(counts, uniqueSignatures, by.x = "Population", by.y = "path", all.x = TRUE)
-
-countsSignatures = dplyr::filter(counts, !is.na(subset))
-
-pctParent =     spread(dplyr::select(countsSignatures, sampleName, PercentParent, subset), key = sampleName, value = PercentParent)
-parentCounts =  spread(dplyr::select(countsSignatures, sampleName, ParentCount,   subset), key = sampleName, value = ParentCount)
-popCounts =     spread(dplyr::select(countsSignatures, sampleName, Count,         subset), key = sampleName, value = Count)
-
-allPopCounts = spread(dplyr::select(counts,            sampleName, Count,         Population), key = sampleName, value = Count)
-
-rownames(pctParent) = pctParent$subset
-rownames(parentCounts) = parentCounts$subset
-rownames(popCounts) = popCounts$subset
-rownames(allPopCounts) = allPopCounts$Population
+  counts = dplyr::filter(counts, control == FALSE)
+    
   
-pctParent = dplyr::select(pctParent, -subset)
-parentCounts = dplyr::select(parentCounts, -subset)
-popCounts = dplyr::select(popCounts, -subset)
-allPopCounts = dplyr::select(allPopCounts, -Population)
-
-if (0) { # only run this if you want to re-save the data
-save(pctParent, parentCounts, popCounts, allPopCounts, design, signatures, uniqueSignatures, rootPaths, 
-     file = file.path("data/counts", paste0("supervised_signatures", ".Rdata")) )
-}
+  counts$Population = str_replace(counts$Population, "^/", "")
+  
+  uniqueSignatures = dplyr::select(signatures, subset, path) %>% distinct()
+  
+  
+  counts = merge(counts, uniqueSignatures, by.x = "Population", by.y = "path", all.x = TRUE)
+  
+  countsSignatures = dplyr::filter(counts, !is.na(subset))
+  
+  pctParent =     spread(dplyr::select(countsSignatures, sampleName, PercentParent, subset), key = sampleName, value = PercentParent)
+  parentCounts =  spread(dplyr::select(countsSignatures, sampleName, ParentCount,   subset), key = sampleName, value = ParentCount)
+  popCounts =     spread(dplyr::select(countsSignatures, sampleName, Count,         subset), key = sampleName, value = Count)
+  
+  allPopCounts = spread(dplyr::select(counts,            sampleName, Count,         Population), key = sampleName, value = Count)
+  
+  rownames(pctParent) = pctParent$subset
+  rownames(parentCounts) = parentCounts$subset
+  rownames(popCounts) = popCounts$subset
+  rownames(allPopCounts) = allPopCounts$Population
+    
+  pctParent = dplyr::select(pctParent, -subset)
+  parentCounts = dplyr::select(parentCounts, -subset)
+  popCounts = dplyr::select(popCounts, -subset)
+  allPopCounts = dplyr::select(allPopCounts, -Population)
+  
+  save(pctParent, parentCounts, popCounts, allPopCounts, design, signatures, uniqueSignatures, rootPaths, 
+       file = file.path("data/counts", paste0("supervised_signatures", ".Rdata")) )
+  } else {
+    load(file = file.path("data/counts", paste0("supervised_signatures", ".Rdata")) )
+  }
 
 ```
 
@@ -682,3 +683,162 @@ for (signatureSet in signatureSetsToUse) {
 ```
 
 ## Module approach
+
+```{r model aging by modules}
+# In this loop we are stepping through all modules and calculate all the statistics, predictions, etc for each
+# These results then get stored in larger dataframes that we are going to use to plot them all together (or pull them out from there)
+moduleModels = list()
+moduleStats = c()
+modulePredictions = c()
+modulePlotData = c()
+moduleAgingStats = c()
+
+for (signatureSet in signatureSetsToUse) {
+  signatureName = paste0(signatureSet, collapse = "_")
+  
+  signatureStats_ = signatureStats[signatureStats$name %in% signatureSet,]
+  # subset to only the significant ones
+  signatureStats_ = dplyr::filter(signatureStats_, p.value.TC < 0.05)
+  
+  pctParent_ = pctModelCyTOF[signatureStats_$idxInTables, ]
+  
+  signatureScores = data.frame(sampleName = colnames(pctParent_), score = colMeans(pctParent_) )
+  
+  data_ = merge(design, signatureScores, by = "sampleName")
+  
+  fit = glm(ageAtDraw ~ studyGroup*score, data = data_)
+  moduleModels[[signatureName]] = fit
+  
+  stats_ <- emtrends(fit, var = "score")
+  stats_ = test(stats_)
+  stats_$module = signatureName
+  moduleStats = rbind(moduleStats, as.data.frame(stats_) )
+  
+  data_$predictedAge = predict(fit, newdata = data_)
+  data_$delta = data_$predictedAge - data_$ageAtDraw
+  data_$module = signatureName
+  modulePlotData = rbind(modulePlotData, data_)
+  
+  predictions_ <- emmeans(fit, ~ score, data = data_,
+                          at = list(score = seq(min(data_$score), max(data_$score), length.out = 50),
+                                    studyGroup = "TC")
+                  )
+  
+  predictions_ = as.data.frame(predictions_)
+  predictions_ <- predictions_ %>%
+    rename(ageAtDraw = emmean) %>%
+    mutate(lower.CL = ageAtDraw - 1.96 * SE,
+           upper.CL = ageAtDraw + 1.96 * SE)
+  predictions_$studyGroup = "TC"
+  predictions_$subset = subset_
+  predictions_$module = signatureName
+
+  modulePredictions = rbind(modulePredictions, predictions_)  
+  
+  residuals_summary <- summary(data_$delta[data_$studyGroup == "DS"])
+    
+  rmse <- sqrt(mean(data_$delta[data_$studyGroup == "DS"]^2))
+    
+  # Perform t-test between predicted and actual age
+  test_result_DS_predicted_vs_actual_age = t.test(data_$predictedAge[data_$studyGroup == "DS"],
+                           data_$ageAtDraw[data_$studyGroup == "DS"], paired = TRUE)
+    
+  # Perform test beween the deltas (delta = predicted - actual age) of DS vs TC
+  # We are asking if the difference between predicted and actual age is different between DS and TC
+  # which is to say is the model predicting age different in DS vs TC
+  test_result_DS_vs_TC = wilcox.test(data_$delta[data_$studyGroup == "DS"],
+                                       data_$delta[data_$studyGroup == "TC"], paired = FALSE, exact = FALSE)
+  
+  # Store stats
+  moduleAgingStats = rbind(moduleAgingStats, 
+                         data.frame(module = signatureName,
+                                    studyGroup = "DS",
+                                    refGroup = "TC",
+                                    pValue_DS_predicted_vs_actual_age = test_result_DS_predicted_vs_actual_age$p.value, 
+                                    pValue_DS_vs_TC = test_result_DS_vs_TC$p.value,
+                                    formula = "predicted - actual",
+                                    meanAgeDifference = mean(data_$delta[data_$studyGroup == "DS"]),
+                                    sdAgeDifference = sd(data_$delta[data_$studyGroup == "DS"]),
+                                    rmse = rmse
+                                    )
+                         )
+
+}
+
+
+# wrire out the module stats to a single excel with worksheets for moduleStats and moduleAgingStats
+wb <- createWorkbook()
+
+addWorksheet(wb, sheetName = "DS vs TC diffs in modules")
+writeData(wb, sheet = "DS vs TC diffs in modules", x = dplyr::arrange(moduleAgingStats, pValue_DS_vs_TC) )
+
+addWorksheet(wb, sheetName = "module stats")
+writeData(wb, sheet = "module stats", x = moduleStats)
+
+addWorksheet(wb, sheetName = "modules")
+writeData(wb, sheet = "modules", x = signatureStats)
+
+saveWorkbook(wb, file = file.path(resultsDir, "supervisedSignatures", "module_results.xlsx"), overwrite = TRUE)
+
+```
+
+### Visualizations
+
+```{r scatter plots for modules}
+ggplot(modulePlotData) +
+    # add the prediction data
+    geom_ribbon(data = modulePredictions, aes(x = score, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = modulePredictions, aes(x = score, y = ageAtDraw, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point(aes(fill = studyGroup, x = score, y = ageAtDraw), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ module, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "age", y = "module score", fill = "study group",
+         title = "Age as function of module score" ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+
+ggsave(file = file.path(plotsDir, "supervised_signatures", "module_scatter_plots.png"), width = 12, height = 5)
+
+
+myTest = function(x, y) {
+    wilcox.test(x, y, paired = FALSE, exact = FALSE)
+}
+
+printSignificance= function(x) {
+    if (x < 0.01) {
+      return("**")
+    } else if (x < 0.05) {
+      return("*")
+    } else {
+      return("ns")
+    }
+    # return(signif(x, digits = 3))
+  }
+  
+ggplot(modulePlotData, aes(x = studyGroup, y = delta, fill = studyGroup)) +
+    # boxes and jitter
+    geom_boxplot(color = "black", alpha = 0.5, outlier.shape = NA) +
+    geom_jitter(shape = 21, size = 2, color = "black", stroke = 0.5, position = position_jitterdodge(dodge.width = 0.75))  +
+    # significance
+    geom_signif(data = modulePlotData,
+                comparisons = list(c("DS", "TC")),
+                map_signif_level = printSignificance,
+                test = myTest) +
+    # additional settings
+    facet_wrap(~ module, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    labs(x = "age", y = "difference predicted age to actual age", fill = "study group",
+         title = "Differences between predicted and actual age" ) +
+    theme(strip.text.x = element_text(size = 7)) +
+    # expand y axis so that the significance markers are not cut off
+    scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
+
+ggsave(file = file.path(plotsDir, "supervised_signatures", "module_boxplots.png"), width = 12, height = 5)
+
+
+```
