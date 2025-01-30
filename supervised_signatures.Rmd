@@ -801,7 +801,7 @@ ggplot(modulePlotData) +
     guides(color = "none") +
     theme(strip.text.x = element_text(size = 7))
 
-ggsave(file = file.path(plotsDir, "supervised_signatures", "module_scatter_plots.png"), width = 12, height = 5)
+ggsave(file = file.path(plotsDir, "supervised_signatures", "modules_scatter_plots.png"), width = 12, height = 5)
 
 
 myTest = function(x, y) {
@@ -813,6 +813,8 @@ printSignificance= function(x) {
       return("**")
     } else if (x < 0.05) {
       return("*")
+    } else if (x < 0.1) {
+      return("+")
     } else {
       return("ns")
     }
@@ -838,7 +840,28 @@ ggplot(modulePlotData, aes(x = studyGroup, y = delta, fill = studyGroup)) +
     # expand y axis so that the significance markers are not cut off
     scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
 
-ggsave(file = file.path(plotsDir, "supervised_signatures", "module_boxplots.png"), width = 12, height = 5)
+ggsave(file = file.path(plotsDir, "supervised_signatures", "modules_boxplots.png"), width = 12, height = 5)
+
+
+moduleAgingStats$immuneAgeInDS = ifelse(moduleAgingStats$meanAgeDifference > 0 & moduleAgingStats$pValue_DS_vs_TC <= 0.1, "up",
+                                        ifelse(moduleAgingStats$meanAgeDifference < 0 & moduleAgingStats$pValue_DS_vs_TC <= 0.1, "down",
+                                               "ns"))
+xlim = max(max(abs(moduleAgingStats$meanAgeDifference)), 1)
+
+ggplot(moduleAgingStats, aes(x = meanAgeDifference, y = -log10(pValue_DS_vs_TC))) +
+    geom_point(aes(fill = immuneAgeInDS), size = 3, shape = 21, alpha = 0.8) +
+    # guide lines
+    geom_hline(yintercept = -log10(0.1), linetype = 2, color = "grey50") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+    geom_text_repel(data = top_n(moduleAgingStats, -5, pValue_DS_vs_TC), aes(label = module), 
+                      box.padding = 0.5, point.padding = 0.5, segment.color = 'grey50', size = 2) +
+    scale_fill_manual(values = colors$volcano) +
+    labs(x = "Mean immune system age difference of DS against TC", y = "-log10(p)", fill = "Immune system\nage in DS",
+         title = "Mean immune age difference DS vs TC in modules") +
+    theme_bw() +
+    xlim(-xlim, xlim)
+  
+ggsave(file = file.path(plotsDir, "supervised_signatures", "modules_volcano.png"), width = 12, height = 5)
 
 
 ```
