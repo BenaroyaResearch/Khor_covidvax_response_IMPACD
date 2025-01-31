@@ -785,10 +785,15 @@ saveWorkbook(wb, file = file.path(resultsDir, "supervisedSignatures", "module_re
 ### Visualizations
 
 ```{r scatter plots for modules}
+
+# subset to only significant ones
+modulePredictions_ = dplyr::filter(modulePredictions, module %in% dplyr::filter(moduleStats, p.value < 0.05)$module )
+
+
 ggplot(modulePlotData) +
     # add the prediction data
-    geom_ribbon(data = modulePredictions, aes(x = score, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
-    geom_line(data = modulePredictions, aes(x = score, y = ageAtDraw, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_ribbon(data = modulePredictions_, aes(x = score, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = modulePredictions_, aes(x = score, y = ageAtDraw, color = studyGroup), linewidth = 1, linetype = 4) +
     geom_point(aes(fill = studyGroup, x = score, y = ageAtDraw), color = "black", shape = 21, alpha = 0.5) + 
     # additional settings
     facet_wrap(~ module, scales = "free", ncol = nCols) +
@@ -796,7 +801,7 @@ ggplot(modulePlotData) +
     scale_fill_manual(values = colors$studyGroupShort) + 
     # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
     scale_color_manual(values = colors$studyGroupShort) +
-    labs(x = "age", y = "module score", fill = "study group",
+    labs(x = "module score", y = "age", fill = "study group",
          title = "Age as function of module score" ) +
     guides(color = "none") +
     theme(strip.text.x = element_text(size = 7))
