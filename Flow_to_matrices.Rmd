@@ -189,3 +189,100 @@ matrices = list(counts = countsAg,
 save(matrices, file = file.path(dataDir, "counts", "ag-specific_Bcells_non-PB.Rdata"))
 
 ```
+
+# Tcell data
+
+## RO+ T cells
+```{r setup for the tcells}
+# this appears to be the best starting point for me to extract the Tcell data - the data file which contains the analysis of the T cell data
+load(file.path(dataDir, "workspaces", "Combined_data.RData"))
+
+```
+
+```{r prep design matrix}
+# we are going to focus only on the spike samples here
+design = dplyr::filter(design, condition == "SP")
+design = dplyr::filter(design, !is.na(patientType))
+```
+
+```{r clean up and prep the nodes}
+roots = nodes_
+
+print(roots)
+
+nodes = subsets
+
+# rename some fields
+nodes = dplyr::rename(nodes, pathInCompartment = subset, terminal_node = leafNode)
+
+```
+
+### global
+```{r process the global T cell compartment}
+designGlobal = dplyr::filter(design, compartment == "global")
+designGlobal = dplyr::arrange(designGlobal, ALId, timePoint)
+
+parentCountsGlobal = parentCounts[nodes$pathInCompartment , designGlobal$sampleNameRoot]
+popCountsGlobal = popCounts[nodes$pathInCompartment , designGlobal$sampleNameRoot]
+pctParentGlobal = pctParent[nodes$pathInCompartment , designGlobal$sampleNameRoot]
+
+colnames(parentCountsGlobal) = designGlobal$sampleName
+colnames(popCountsGlobal) = designGlobal$sampleName
+colnames(pctParentGlobal) = designGlobal$sampleName
+
+
+designGlobal = dplyr::select(designGlobal, -c(root, compartment, ALId_root, ALId_compartment, sampleNameRoot))
+designGlobal = distinct(designGlobal)
+
+nodes$rootPath = "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+"
+
+nodes$root = "global/Tcells/RO+"
+
+nodes$subset = paste0(nodes$root, "/", nodes$pathInCompartment)
+
+nodes$path = paste0(nodes$rootPath, "/", nodes$pathInCompartment)
+
+matrices = list(parentCounts = parentCountsGlobal, 
+                popCounts = popCountsGlobal, 
+                pctParent = pctParentGlobal,
+                design = designGlobal,
+                nodes = nodes)
+
+save(matrices, file = file.path(dataDir, "counts", "global_Tcells_ROp.Rdata"))
+
+```
+
+### antigen specific
+```{r process the global T cell compartment}
+designAg = dplyr::filter(design, compartment == "antigen_specific")
+designAg = dplyr::arrange(designAg, ALId, timePoint)
+
+parentCountsAg = parentCounts[nodes$pathInCompartment , designAg$sampleNameRoot]
+popCountsAg = popCounts[nodes$pathInCompartment , designAg$sampleNameRoot]
+pctParentAg = pctParent[nodes$pathInCompartment , designAg$sampleNameRoot]
+
+colnames(parentCountsAg) = designAg$sampleName
+colnames(popCountsAg) = designAg$sampleName
+colnames(pctParentAg) = designAg$sampleName
+
+
+designAg = dplyr::select(designAg, -c(root, compartment, ALId_root, ALId_compartment, sampleNameRoot))
+designAg = distinct(designAg)
+
+nodes$rootPath = "/LYM/BC/Live/CD3+dump-/NKT-/TCRgd-/CD4+/Treg-/CD4_RO+/CD4_AIM++"
+
+nodes$root = "ag-specific/Tcells/RO+"
+
+nodes$subset = paste0(nodes$root, "/", nodes$pathInCompartment)
+
+nodes$path = paste0(nodes$rootPath, "/", nodes$pathInCompartment)
+
+matrices = list(parentCounts = parentCountsAg, 
+                popCounts = popCountsAg, 
+                pctParent = pctParentAg,
+                design = designGlobal,
+                nodes = nodes)
+
+save(matrices, file = file.path(dataDir, "counts", "ag-specific_Tcells_ROp.Rdata"))
+
+```
