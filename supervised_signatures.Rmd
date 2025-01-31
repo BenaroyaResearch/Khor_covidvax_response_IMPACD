@@ -737,7 +737,7 @@ for (signatureSet in signatureSetsToUse) {
   
   data_ = merge(design, signatureScores, by = "sampleName")
   
-  fit = glm(ageAtDraw ~ studyGroup*score, data = data_)
+  fit = glm(ageAtDraw ~ score, data = dplyr::filter(data_, studyGroup == "TC") )
   moduleModels[[signatureName]] = fit
   
   stats_ <- emtrends(fit, var = "score")
@@ -751,9 +751,7 @@ for (signatureSet in signatureSetsToUse) {
   modulePlotData = rbind(modulePlotData, data_)
   
   predictions_ <- emmeans(fit, ~ score, data = data_,
-                          at = list(score = seq(min(data_$score), max(data_$score), length.out = 50),
-                                    studyGroup = "TC")
-                  )
+                          at = list(score = seq(min(data_$score), max(data_$score), length.out = 50)))
   
   predictions_ = as.data.frame(predictions_)
   predictions_ <- predictions_ %>%
@@ -948,8 +946,7 @@ for (signatureSet in signatureSetsToUse) {
   modulePcaPlotData = rbind(modulePcaPlotData, data_)
   
   predictions_ <- emmeans(fit, ~ score, data = data_,
-                          at = list(score = seq(min(data_$score), max(data_$score), length.out = 50),
-                                    studyGroup = "TC"))
+                          at = list(score = seq(min(data_$score), max(data_$score), length.out = 50)) )
   
   predictions_ = as.data.frame(predictions_)
   predictions_ <- predictions_ %>%
