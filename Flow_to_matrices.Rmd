@@ -107,22 +107,22 @@ nodes$path = paste0(nodes$rootPath, "/", nodes$pathInCompartment)
 ```{r process the global B cell compartment}
 designGlobal = dplyr::filter(design, group == "pre")
 
-countsGlobal = counts[ , str_detect(colnames(counts), "Pre") & str_detect(colnames(counts), "all_Bcells")]
+parentCountsGlobal = parentCounts[ , str_detect(colnames(counts), "Pre") & str_detect(colnames(counts), "all_Bcells")]
 popCountsGlobal = popCounts[ , str_detect(colnames(popCounts), "Pre") & str_detect(colnames(popCounts), "all_Bcells")]
 pctParentGlobal = pctParent[ , str_detect(colnames(popCounts), "Pre") & str_detect(colnames(popCounts), "all_Bcells")]
 
-colnames(countsGlobal) = str_replace(colnames(countsGlobal), "_all_Bcells", "")
+colnames(parentCountsGlobal) = str_replace(colnames(parentCountsGlobal), "_all_Bcells", "")
 colnames(popCountsGlobal) = str_replace(colnames(popCountsGlobal), "_all_Bcells", "")
 colnames(pctParentGlobal) = str_replace(colnames(pctParentGlobal), "_all_Bcells", "")
 
-rownames(countsGlobal) = counts$subset
+rownames(parentCountsGlobal) = counts$subset
 rownames(popCountsGlobal) = popCounts$subset
 rownames(pctParentGlobal) = popCounts$subset
 
-designGlobal = dplyr::filter(designGlobal, sample_name %in% colnames(countsGlobal))
+designGlobal = dplyr::filter(designGlobal, sample_name %in% colnames(parentCountsGlobal))
 
 # ensure everything is in the same order
-countsGlobal = countsGlobal[nodes$pathInCompartment , designGlobal$sample_name]
+parentCountsGlobal = parentCountsGlobal[nodes$pathInCompartment , designGlobal$sample_name]
 popCountsGlobal = popCountsGlobal[nodes$pathInCompartment , designGlobal$sample_name]
 pctParentGlobal = pctParentGlobal[nodes$pathInCompartment , designGlobal$sample_name]
 
@@ -131,7 +131,7 @@ pctParentGlobal = pctParentGlobal[nodes$pathInCompartment , designGlobal$sample_
 
 ```{r save the global B cell compartment}
 
-matrices = list(counts = countsGlobal, 
+matrices = list(parentCounts = parentCountsGlobal, 
                 popCounts = popCountsGlobal, 
                 pctParent = pctParentGlobal,
                 design = designGlobal,
@@ -157,22 +157,22 @@ nodes$path = paste0(nodes$rootPath, "/", nodes$pathInCompartment)
 ```{r process the antigen specific B cell compartment}
 designAg = dplyr::filter(design, group == "enriched")
 
-countsAg = counts[ , str_detect(colnames(counts), "_Enrich") & str_detect(colnames(counts), "antigen_specific")]
+parentCountsAg = parentCounts[ , str_detect(colnames(counts), "_Enrich") & str_detect(colnames(counts), "antigen_specific")]
 popCountsAg = popCounts[ , str_detect(colnames(popCounts), "_Enrich") & str_detect(colnames(popCounts), "antigen_specific")]
 pctParentAg = pctParent[ , str_detect(colnames(popCounts), "_Enrich") & str_detect(colnames(popCounts), "antigen_specific")]
 
-colnames(countsAg) = str_replace(colnames(countsAg), "_antigen_specific", "")
+colnames(parentCountsAg) = str_replace(colnames(parentCountsAg), "_antigen_specific", "")
 colnames(popCountsAg) = str_replace(colnames(popCountsAg), "_antigen_specific", "")
 colnames(pctParentAg) = str_replace(colnames(pctParentAg), "_antigen_specific", "")
 
-rownames(countsAg) = counts$subset
+rownames(parentCountsAg) = counts$subset
 rownames(popCountsAg) = popCounts$subset
 rownames(pctParentAg) = popCounts$subset
 
-designAg = dplyr::filter(designAg, sample_name %in% colnames(countsAg))
+designAg = dplyr::filter(designAg, sample_name %in% colnames(parentCountsAg))
 
 # ensure everything is in the same order
-countsAg = countsAg[nodes$pathInCompartment , designAg$sample_name]
+parentCountsAg = parentCountsAg[nodes$pathInCompartment , designAg$sample_name]
 popCountsAg = popCountsAg[nodes$pathInCompartment , designAg$sample_name]
 pctParentAg = pctParentAg[nodes$pathInCompartment , designAg$sample_name]
 
@@ -180,7 +180,7 @@ pctParentAg = pctParentAg[nodes$pathInCompartment , designAg$sample_name]
 
 ```{r save the antigen specific B cell compartment}
 
-matrices = list(counts = countsAg, 
+matrices = list(parentCounts = parentCountsAg, 
                 popCounts = popCountsAg, 
                 pctParent = pctParentAg,
                 design = designAg,
