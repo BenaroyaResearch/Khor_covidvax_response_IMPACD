@@ -7,13 +7,15 @@ colors = c()
 col_fun = colorRamp2(c(-3, 0, 3), c("#2166AC", "white", "#B2182B")) # colors for the heatmap
 colors$heatmap = col_fun
 
-colors$studyGroup = c("#40A184", "#E0795C")
-colors$studyGroup = c("black", "#E6847D")
-names(colors$studyGroup) = c("Control", "Down Syndrome")
+colors$patientType = c("black", "#E6847D")
+names(colors$patientType) = c("Control", "Down Syndrome")
 
 # colors$studyGroupShort = c("#40A184", "#E0795C")
 colors$studyGroupShort = c("black", "#E6847D")
 names(colors$studyGroupShort) = c("TC", "DS")
+
+colors$studyGroup = c("black", "#E6847D")
+names(colors$studyGroup) = c("TC", "DS")
 
 # colors$condition = c("#60B1F5", "#F5A01D", "#89F572", "#A0488B")
 # names(colors$condition) = unique(design$condition)
