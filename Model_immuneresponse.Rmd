@@ -120,13 +120,52 @@ ggplot(design, aes(x = ageAtDraw, y = abTiter, color = studyGroup)) +
   geom_point() +
   # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   theme_bw() +
-  labs(x = "Age at Draw", y = "Ab Titer", fill = element_blank()) +
+  labs(x = "Age at Draw", y = "Spike Ab", fill = element_blank()) +
   scale_fill_manual(values = colors$studyGroup) +
   scale_color_manual(values = colors$studyGroup) + 
   facet_grid(~timePoint)
 
 ggsave(file = file.path(plotsDir, "AbTiter_response_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
 
+printSignificance= function(x) {
+    if (x < 0.01) {
+      return("**")
+    } else if (x < 0.05) {
+      return("*")
+    } else if (x < 0.1) {
+      return("+")
+    } else {
+      return("ns")
+    }
+    # return(signif(x, digits = 3))
+}
 
+myTest = function(x, y) {
+    wilcox.test(x, y, paired = FALSE, exact = FALSE)
+}
+
+
+# for each timepoint, test the difference in antibody titer between the two groups
+stats = design %>%
+  group_by(timePoint) %>%
+  do({
+    test = myTest(.$abTiter[.$studyGroup == "TC"], .$abTiter[.$studyGroup == "DS"])
+    p = test$p.value
+    label = printSignificance(p)
+    data.frame(timePoint = .$timePoint[1], p = p, label = label)
+  })
+
+
+ggplot(design_,) + 
+  geom_boxplot(aes(fill = studyGroup, x = timePoint, y = abTiter), color = "black", outlier.shape = NA, alpha = 0.5) + 
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = abTiter), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  theme_bw() +
+  geom_text(data = dplyr::filter(stats, p < 0.1), aes(x = timePoint, y = 160, label = label), color = "black", size = 10, vjust = 0.5) +
+  geom_segment(data = dplyr::filter(stats, p < 0.1), aes(x = timePointNumeric - bar_width,
+                                    xend = timePointNumeric + bar_width, y = signif_position, yend = signif_position), color = "black", size = 0.8)
+  labs(x = "Time point", y = "Spike Ab", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroup)
+  # scale_color_manual(values = colors$studyGroup)
+  # facet_grid(~timePoint)
 
 ```
