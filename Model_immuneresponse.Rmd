@@ -214,7 +214,7 @@ ggplot(design, aes(x = ageAtDraw, y = RBDperMil, fill = studyGroup)) +
   geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
   # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   theme_bw() +
-  labs(x = "Age at Draw", y = "#S positive B-cells per mil", fill = element_blank()) +
+  labs(x = "Age at Draw", y = "log 10 #S positive B-cells per mil", fill = element_blank()) +
   scale_fill_manual(values = colors$studyGroup) +
   # scale_color_manual(values = colors$studyGroup) + 
   # log 10 scale
@@ -237,13 +237,13 @@ statsRBD = design %>%
 statsRBD = statsRBD %>%
   mutate(timePointNumeric = as.numeric(as.factor(timePoint)),
          bar_width = 0.2,  # Controls width of the segment
-         signif_position = max(log10(design_$RBDperMil), na.rm = TRUE) * 1.1)  # Adjusts position above the highest value
-
+         # signif_position = max(design_$RBDperMil, na.rm = TRUE) * 1.1)  # Adjusts position above the highest value
+         signif_position = 2000)  # Adjusts position above the highest value
 
 
 ggplot(design_,) + 
-  geom_boxplot(aes(fill = studyGroup, x = timePoint, y = log10(RBDperMil)), color = "black", outlier.shape = NA, alpha = 0.5) + 
-  geom_jitter(aes(fill = studyGroup, x = timePoint, y = log10(RBDperMil)), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  geom_boxplot(aes(fill = studyGroup, x = timePoint, y = RBDperMil), color = "black", outlier.shape = NA, alpha = 0.5) + 
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = RBDperMil), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
   theme_bw() +
   geom_text(data = dplyr::filter(statsRBD, p < 0.1), 
             aes(x = timePoint, y = signif_position, label = label), 
@@ -252,7 +252,103 @@ ggplot(design_,) +
                aes(x = timePointNumeric - bar_width, xend = timePointNumeric + bar_width, 
                    y = signif_position, yend = signif_position), 
                color = "black", size = 0.8) +
-  labs(x = "Time point", y = "Spike Ab", fill = element_blank()) +
+  labs(x = "Time point", y = "log 10 #S positive B-cells per mil", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroup) +
+  # log 10 scale
+  scale_y_log10() +
+  # expand the y axis
+  # change y limits
+  scale_y_continuous(limits = c(0, 2100))
+  # scale_y_continuous(expand = expansion(mult = c(0.1, .1))) 
+  # scale_color_manual(values = colors$studyGroup)
+  # facet_grid(~timePoint
+
+ggsave(file = file.path(plotsDir, "RBD_per_mil_by_timePoint_boxplot.png"), width = 8, height = 5, units = "in", dpi = 300)
+
+```
+
+## IgG+ and IgD+ B cell counts
+
+```{r extract the IgG+ and IgD+ counts}
+load(file.path(dataDir, "counts", "ag-specific_Bcells_non-PB.Rdata")) # load one of the Bcell data sets from flow
+counts = matrices$popCounts
+
+# extract the IgG+ and IgD+ counts
+counts = counts[c("IgG+", "IgD+"), ]
+#extract ALID from rownames that have a pattern like Export_Enrich_B19_AL186
+colnames(counts) = str_extract(colnames(counts), "AL\\d+")
+
+
+counts = as.data.frame(t(counts))
+counts$ALId <- rownames(counts)
+
+# merge with design
+design = merge(design, counts, by = "ALId", all.x = TRUE)
+
+design$IgGperMil = design$`IgG+`* design$RBDperMil
+design$IgDperMil = design$`IgD+`* design$RBDperMil
+
+```
+
+```{r make the usual plots}
+
+design_ = design %>%
+  select(studyGroup, ageAtDraw, timePoint, IgGperMil, IgDperMil) %>%
+  dplyr::filter(timePoint != "T1") %>%
+  pivot_longer(cols = c(IgGperMil, IgDperMil), 
+               names_to = "IgType", 
+               values_to = "Frequency")
+
+# Convert IgType to a factor for better plotting
+design_$IgType = factor(design_$IgType, levels = c("IgGperMil", "IgDperMil"), labels = c("IgG+", "IgD+"))
+
+
+ggplot(design_, aes(x = ageAtDraw, y = Frequency, fill = studyGroup)) + 
+  geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Age at Draw", y = "log 10 #IgG+/IgD+ per mil S positive B cells", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroup) +
+  # scale_color_manual(values = colors$studyGroup) + 
+  # log 10 scale
+  scale_y_log10() +
+  facet_grid(IgType~timePoint)
+
+ggsave(file = file.path(plotsDir, "IgG_IgD_per_mil_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
+
+statsIgX = design_ %>%
+  # log10 transform the RBDperMil
+  mutate(log10Frequency = log10(Frequency)) %>%
+  group_by(timePoint, IgType) %>%
+  do({
+    test = myTest(.$log10Frequency[.$studyGroup == "TC"], .$log10Frequency[.$studyGroup == "DS"])
+    p = test$p.value
+    label = printSignificance(p)
+    data.frame(timePoint = .$timePoint[1], p = p, label = label)
+  })
+
+
+
+statsIgX = statsIgX %>%
+  mutate(timePointNumeric = as.numeric(as.factor(timePoint)) - 1, # subtract one here since we excluded T1
+         bar_width = 0.2,  # Controls width of the segment
+         signif_position = max(design_$Frequency, na.rm = TRUE) * 1.1)  # Adjusts position above the highest value
+
+
+
+ggplot(design_,) + 
+  geom_boxplot(aes(fill = studyGroup, x = timePoint, y = Frequency), color = "black", outlier.shape = NA, alpha = 0.5) + 
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = Frequency), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  theme_bw() +
+  geom_text(data = dplyr::filter(statsIgX, p < 0.1), 
+            aes(x = timePoint, y = signif_position, label = label), 
+            color = "black", size = 6, vjust = -0.5) +
+  geom_segment(data = dplyr::filter(statsIgX, p < 0.1), 
+               aes(x = timePointNumeric - bar_width, xend = timePointNumeric + bar_width, 
+                   y = signif_position, yend = signif_position), 
+               color = "black", size = 0.8) +
+  labs(x = "Time point", y = "log 10 #IgG+/IgD+ per mil S positive B cells", fill = element_blank()) +
+  facet_grid(~IgType) +
   scale_fill_manual(values = colors$studyGroup) +
   # log 10 scale
   scale_y_log10() +
@@ -261,8 +357,8 @@ ggplot(design_,) +
   # scale_color_manual(values = colors$studyGroup)
   # facet_grid(~timePoint)
 
-ggsave(file = file.path(plotsDir, "RBD_per_mil_by_timePoint_boxplot.png"), width = 8, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(plotsDir, "IgG_IgD_per_mil_by_timePoint_boxplot.png"), width = 6, height = 5, units = "in", dpi = 300)
+
+
 
 ```
-
-## IgG+ B cell counts
