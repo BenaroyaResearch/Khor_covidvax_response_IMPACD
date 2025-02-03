@@ -45,4 +45,88 @@ opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=F
 
 source("R/colors.R")
 
+plotsDir = file.path(plotsDir, "vaccine_response")
+resultsDir = file.path(resultsDir, "vaccine_response")
+
+dir.create(plotsDir, recursive = T, showWarnings = F)
+dir.create(resultsDir, recursive = T, showWarnings = F)
+
+```
+
+# Antibody Titer data
+
+```{r load data}
+
+# load data
+load(file.path(dataDir, "counts", "ag-specific_Bcells_non-PB.Rdata")) # load one of the Bcell data sets from flow
+
+design = matrices$design
+colnames(design)
+
+rm(matrices)
+
+
+abTiter = read.csv(file.path(tablesDir, "ab_titer.csv"))
+colnames(abTiter) = c("testId", "abTiter")
+
+RBD = read.csv(file.path(tablesDir, "RBD_data.csv"))
+
+timePoints = read.csv(file.path(tablesDir, "timePoints.csv"))
+
+design = merge(design, RBD, by = "ALId")
+
+design = merge(design, abTiter, by = "testId")
+
+design = merge(design, timePoints, by = "testId")
+```
+
+```{r some final additions to the design}
+design$studyGroup = "TC"
+design$studyGroup[design$patientType == "Down Syndrome"] = "DS"
+design$studyGroup = factor(design$studyGroup, levels = c("TC", "DS"))
+
+design$timePoint
+design$timePoint = factor(design$timePoint, levels = sort(unique(design$timePoint)))
+
+design$sex
+design$sex = factor(design$sex, levels = sort(unique(design$sex)))
+
+```
+
+
+```{r add antibody titer by timepoints}
+# we also want to do some predictive modeling with the antibody titer, so we are going to add the antibody titer data by time point by test/sample
+abTiter = dplyr::select(design, ALId, timePoint, abTiter)
+
+abTiter_T2 = dplyr::filter(abTiter, timePoint == "T2") %>% 
+  dplyr::select(ALId, abTiter) %>%
+  dplyr::rename(abTiter_T2 = abTiter)
+
+abTiter_T3 = dplyr::filter(abTiter, timePoint == "T3") %>%
+  dplyr::select(ALId, abTiter) %>%
+  dplyr::rename(abTiter_T3 = abTiter)
+
+design = merge(design, abTiter_T2, by = "ALId", all.x = TRUE)
+design = merge(design, abTiter_T3, by = "ALId", all.x = TRUE)
+```
+
+# Visualize the antibody titer data
+
+```{r basic plots}
+
+design_ = dplyr::filter(design, !is.na(abTiter) )
+
+ggplot(design, aes(x = ageAtDraw, y = abTiter, color = studyGroup)) + 
+  geom_point() +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Age at Draw", y = "Ab Titer", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroup) +
+  scale_color_manual(values = colors$studyGroup) + 
+  facet_grid(~timePoint)
+
+ggsave(file = file.path(plotsDir, "AbTiter_response_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
+
+
+
 ```
