@@ -1,3 +1,5 @@
+
+# Colors ---------------------------------------------------------------
 colors = c()
 
 # colors$heatmap = colorRamp2(c(-4, 0, 4), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
@@ -31,3 +33,17 @@ names(colors$volcano) = c("down", "up", "ns")
 # make a color map ageAtDraw
 # colors$ageAtDraw = colorRamp2(c(min(design$ageAtDraw), max(design$ageAtDraw)), c("#E7E7E7", "#818181")) # colors for the heatmap
 colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for the heatmap
+
+# shared paths --------------------------------------------------------
+baseDir = getwd()
+dataDir = file.path(baseDir,'data')
+plotsDir = file.path(baseDir,'plots')
+resultsDir = file.path(baseDir, 'results')
+tablesDir = file.path(baseDir, 'tables')
+fcsDir = file.path(baseDir, "fcs_files")
+
+dir.create(dataDir, recursive = T, showWarnings = F)
+dir.create(plotsDir, recursive = T, showWarnings = F)
+dir.create(resultsDir, recursive = T, showWarnings = F)
+dir.create(tablesDir, recursive = T, showWarnings = F)
+dir.create(fcsDir, recursive = T, showWarnings = F)
