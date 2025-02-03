@@ -118,13 +118,13 @@ design = merge(design, abTiter_T3, by = "khorLabId", all.x = TRUE)
 
 design_ = dplyr::filter(design, !is.na(abTiter) )
 
-ggplot(design, aes(x = ageAtDraw, y = abTiter, color = studyGroup)) + 
-  geom_point() +
+ggplot(design, aes(x = ageAtDraw, y = abTiter, fill = studyGroup)) + 
+  geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
   # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   theme_bw() +
   labs(x = "Age at Draw", y = "Spike Ab", fill = element_blank()) +
   scale_fill_manual(values = colors$studyGroup) +
-  scale_color_manual(values = colors$studyGroup) + 
+  # scale_color_manual(values = colors$studyGroup) + 
   facet_grid(~timePoint)
 
 ggsave(file = file.path(plotsDir, "AbTiter_response_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
@@ -148,7 +148,7 @@ myTest = function(x, y) {
 
 
 # for each timepoint, test the difference in antibody titer between the two groups
-stats = design %>%
+statsAbTiter = design %>%
   group_by(timePoint) %>%
   do({
     test = myTest(.$abTiter[.$studyGroup == "TC"], .$abTiter[.$studyGroup == "DS"])
@@ -157,7 +157,7 @@ stats = design %>%
     data.frame(timePoint = .$timePoint[1], p = p, label = label)
   })
 
-stats = stats %>%
+statsAbTiter = statsAbTiter %>%
   mutate(timePointNumeric = as.numeric(as.factor(timePoint)),
          bar_width = 0.2,  # Controls width of the segment
          signif_position = max(design_$abTiter, na.rm = TRUE) * 1.1)  # Adjusts position above the highest value
@@ -166,12 +166,12 @@ stats = stats %>%
 
 ggplot(design_,) + 
   geom_boxplot(aes(fill = studyGroup, x = timePoint, y = abTiter), color = "black", outlier.shape = NA, alpha = 0.5) + 
-  geom_jitter(aes(fill = studyGroup, x = timePoint, y = abTiter), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75)) + 
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = abTiter), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
   theme_bw() +
-  geom_text(data = dplyr::filter(stats, p < 0.1), 
+  geom_text(data = dplyr::filter(statsAbTiter, p < 0.1), 
             aes(x = timePoint, y = signif_position, label = label), 
             color = "black", size = 6, vjust = -0.5) +
-  geom_segment(data = dplyr::filter(stats, p < 0.1), 
+  geom_segment(data = dplyr::filter(statsAbTiter, p < 0.1), 
                aes(x = timePointNumeric - bar_width, xend = timePointNumeric + bar_width, 
                    y = signif_position, yend = signif_position), 
                color = "black", size = 0.8) +
@@ -191,19 +191,78 @@ ggsave(file = file.path(plotsDir, "AbTiter_response_by_timePoint_boxplot.png"), 
 
 ```{r correlation plots}
 
-ggplot(dplyr::filter(design, !is.na(abTiter_T2), !is.na(abTiter_T3)), aes(x = abTiter_T2, y = abTiter_T3, color = studyGroup)) + 
-  geom_point() +
+ggplot(dplyr::filter(design, !is.na(abTiter_T2), !is.na(abTiter_T3)), aes(x = abTiter_T2, y = abTiter_T3, fill = studyGroup)) + 
+  geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
   # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   theme_bw() +
   labs(x = "Spike Ab at T2", y = "Spike Ab at T3", fill = element_blank()) +
   # add diagonals
-  geom_abline(intercept = 0, slope = 1, linetype = "dashed") +
-  scale_fill_manual(values = colors$studyGroup) +
-  scale_color_manual(values = colors$studyGroup)
+  # geom_abline(intercept = 0, slope = 1, linetype = "dashed") +
+  scale_fill_manual(values = colors$studyGroup)
+  # scale_color_manual(values = colors$studyGroup)
 
-ggsave(file = file.path(plotsDir, "AbTiter_response_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
-
-
-
+ggsave(file = file.path(plotsDir, "AbTiter_T2_with_T3.png"), width = 7, height = 5, units = "in", dpi = 300)
 
 ```
+
+# Antigen specific B cell counts
+
+```{r antigen specific B cell counts}
+design_ = dplyr::filter(design, !is.na(RBDperMil) )
+
+ggplot(design, aes(x = ageAtDraw, y = RBDperMil, fill = studyGroup)) + 
+  geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "Age at Draw", y = "#S positive B-cells per mil", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroup) +
+  # scale_color_manual(values = colors$studyGroup) + 
+  # log 10 scale
+  scale_y_log10() +
+  facet_grid(~timePoint)
+
+ggsave(file = file.path(plotsDir, "RBD_per_mil_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
+
+statsRBD = design %>%
+  # log10 transform the RBDperMil
+  mutate(log10RBDperMil = log10(RBDperMil)) %>%
+  group_by(timePoint) %>%
+  do({
+    test = myTest(.$log10RBDperMil[.$studyGroup == "TC"], .$log10RBDperMil[.$studyGroup == "DS"])
+    p = test$p.value
+    label = printSignificance(p)
+    data.frame(timePoint = .$timePoint[1], p = p, label = label)
+  })
+
+statsRBD = statsRBD %>%
+  mutate(timePointNumeric = as.numeric(as.factor(timePoint)),
+         bar_width = 0.2,  # Controls width of the segment
+         signif_position = max(log10(design_$RBDperMil), na.rm = TRUE) * 1.1)  # Adjusts position above the highest value
+
+
+
+ggplot(design_,) + 
+  geom_boxplot(aes(fill = studyGroup, x = timePoint, y = log10(RBDperMil)), color = "black", outlier.shape = NA, alpha = 0.5) + 
+  geom_jitter(aes(fill = studyGroup, x = timePoint, y = log10(RBDperMil)), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
+  theme_bw() +
+  geom_text(data = dplyr::filter(statsRBD, p < 0.1), 
+            aes(x = timePoint, y = signif_position, label = label), 
+            color = "black", size = 6, vjust = -0.5) +
+  geom_segment(data = dplyr::filter(statsRBD, p < 0.1), 
+               aes(x = timePointNumeric - bar_width, xend = timePointNumeric + bar_width, 
+                   y = signif_position, yend = signif_position), 
+               color = "black", size = 0.8) +
+  labs(x = "Time point", y = "Spike Ab", fill = element_blank()) +
+  scale_fill_manual(values = colors$studyGroup) +
+  # log 10 scale
+  scale_y_log10() +
+  # expand the y axis
+  scale_y_continuous(expand = expansion(mult = c(0.1, .1))) 
+  # scale_color_manual(values = colors$studyGroup)
+  # facet_grid(~timePoint)
+
+ggsave(file = file.path(plotsDir, "RBD_per_mil_by_timePoint_boxplot.png"), width = 8, height = 5, units = "in", dpi = 300)
+
+```
+
+## IgG+ B cell counts
