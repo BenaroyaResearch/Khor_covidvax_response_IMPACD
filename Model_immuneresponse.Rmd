@@ -78,6 +78,7 @@ design = merge(design, RBD, by = "ALId")
 design = merge(design, abTiter, by = "testId")
 
 design = merge(design, timePoints, by = "testId")
+
 ```
 
 ```{r some final additions to the design}
@@ -110,6 +111,12 @@ design = merge(design, abTiter_T2, by = "khorLabId", all.x = TRUE)
 design = merge(design, abTiter_T3, by = "khorLabId", all.x = TRUE)
 
 rm(abTiter, abTiter_T2, abTiter_T3)
+
+design_ = dplyr::filter(design, timePoint == "T1") %>%
+  dplyr::select(khorLabId, abTiter_T1 = abTiter, abTiter_T2, abTiter_T3) %>% 
+  distinct()
+
+write.csv(design_, file.path(tablesDir, "donorIds_and_abTiter.csv"), row.names = FALSE)
 ```
 
 # Visualize the antibody titer data
@@ -1164,5 +1171,5 @@ ggplot(design_) +
   ylim(0, 151)
 
 
-ggsave(file = file.path(plotsDir, "IgG_IgD_response_with_age_and_fit.png"), width = 9, height = 6, units = "in", dpi = 300)
+ggsave(file = file.path(plotsDir, "IgG+IgD_vs_AbTiter_T3_with_fit.png"), width = 9, height = 5, units = "in", dpi = 300)
 ```
