@@ -108,6 +108,8 @@ abTiter_T3 = dplyr::filter(abTiter, timePoint == "T3") %>%
 
 design = merge(design, abTiter_T2, by = "khorLabId", all.x = TRUE)
 design = merge(design, abTiter_T3, by = "khorLabId", all.x = TRUE)
+
+rm(abTiter, abTiter_T2, abTiter_T3)
 ```
 
 # Visualize the antibody titer data
@@ -996,6 +998,171 @@ fits[[modelName]] = fit
 
 ## By T2 spike-specific B cell frequencies
 
+```{r setup ab titer modeling structures}
+ageStats = data.frame()
+sexStats = data.frame()
+groupStats = data.frame()
+fits = list()
+predictions = data.frame()
+
+variable = "abTiter_T3"
+```
+
+```{r DS vs TC stats for completeness}
+modelName = "ln_abTiter_T3 ~ studyGroup * log10_RBDperMil"
+
+design_ = dplyr::filter(design, !is.na(RBDperMil), !is.na(abTiter_T3), timePoint %in% c("T2"))
+design_$log10_RBDperMil = log10(design_$RBDperMil)
+design_$ln_abTiter_T3 = log(design_$abTiter_T3)
+
+ggplot(design_, aes(x = RBDperMil, y = log(abTiter_T3), fill = studyGroup)) + 
+  geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "#S positive B-cells per mil", y = "ln (Spike Ab at T3)", fill = element_blank()) +
+  # add diagonals
+  # geom_abline(intercept = 0, slope = 1, linetype = "dashed") +
+  scale_x_log10() +
+  scale_fill_manual(values = colors$studyGroup)
+  # scale_color_manual(values = colors$studyGroup)
+
+ggsave(file = file.path(plotsDir, "RBDperMil_vs_AbTiter_T3.png"), width = 6, height = 5, units = "in", dpi = 300)
+
+
+fit = glm(as.formula(modelName), data = design_)
+
+pairwise_contrasts = contrast(emmeans(fit, ~ studyGroup), method = "pairwise")
+pairwise_contrasts = as.data.frame(pairwise_contrasts)
+pairwise_contrasts$model = modelName
+pairwise_contrasts$variable = variable
+
+groupStats = rbind(groupStats, pairwise_contrasts)
+
+group_trends = emtrends(fit, ~ studyGroup, var = "log10_RBDperMil")
+group_trends = test(group_trends)
+group_trends$model = modelName
+group_trends$variable = variable
+
+fits[[modelName]] = fit
+```
+
+```{r model the ab titer response studyGroup * ageAtDraw}
+# let's see if age helps
+modelName = "ln_abTiter_T3 ~ studyGroup * log10_RBDperMil * ageAtDraw"
+
+fit = glm(as.formula(modelName), data = design_)
+
+pairwise_contrasts = contrast(emmeans(fit, ~ studyGroup), method = "pairwise")
+pairwise_contrasts = as.data.frame(pairwise_contrasts)
+pairwise_contrasts$model = modelName
+pairwise_contrasts$variable = variable
+
+groupStats = rbind(groupStats, pairwise_contrasts)
+
+group_trends = emtrends(fit, ~ studyGroup, var = "log10_RBDperMil")
+group_trends = test(group_trends)
+group_trends$model = modelName
+group_trends$variable = variable
+
+fits[[modelName]] = fit
+```
+
+There might be some trend in the healthy cohort that correlates with age.
+
 ## T3 Ab Titer response as a function of T2 ag-specific IgG+ and IgD+ frequencies
 
+```{r setup ab titer modeling structures}
+ageStats = data.frame()
+sexStats = data.frame()
+groupStats = data.frame()
+fits = list()
+predictions = data.frame()
 
+variable = "abTiter_T3"
+```
+
+```{r DS vs TC stats for completeness}
+design_ = design %>%
+  select(studyGroup, ageAtDraw, timePoint, sex, IgGperMil, IgDperMil, abTiter_T3) %>%
+  dplyr::filter(timePoint == "T2") %>%
+  pivot_longer(cols = c(IgGperMil, IgDperMil), 
+               names_to = "IgType", 
+               values_to = "Frequency")
+
+# Convert IgType to a factor for better plotting
+design_$IgType = factor(design_$IgType, levels = c("IgGperMil", "IgDperMil"), labels = c("IgG+", "IgD+"))
+
+
+modelName = "abTiter_T3 ~ studyGroup * Frequency * IgType"
+
+ggplot(design_, aes(x = Frequency, y = abTiter_T3, fill = studyGroup)) + 
+  geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "% IgG+/IgD+ of S positive B cells", y = "Spike Ab at T3", fill = element_blank()) +
+  # add diagonals
+  # geom_abline(intercept = 0, slope = 1, linetype = "dashed") +
+  # scale_x_log10() +
+  facet_grid(~IgType) + 
+  scale_fill_manual(values = colors$studyGroup)
+  # scale_color_manual(values = colors$studyGroup)
+
+ggsave(file = file.path(plotsDir, "IgG+IgD_vs_AbTiter_T3.png"), width = 9, height = 5, units = "in", dpi = 300)
+
+fit = glm(as.formula(modelName), data = design_)
+
+pairwise_contrasts = contrast(emmeans(fit, ~ studyGroup, by = c("IgType")), method = "pairwise")
+pairwise_contrasts = as.data.frame(pairwise_contrasts)
+pairwise_contrasts$model = modelName
+pairwise_contrasts$variable = variable
+
+groupStats = rbind(groupStats, pairwise_contrasts)
+
+group_trends = emtrends(fit, ~ studyGroup, var = "Frequency", by = c("IgType"))
+group_trends = test(group_trends)
+group_trends$model = modelName
+group_trends$variable = variable
+
+fits[[modelName]] = fit
+
+predictions_ = emmeans(fit, 
+                       ~ studyGroup * Frequency * IgType, cov.reduce = mean,
+                       at = list(studyGroup = c("TC", "DS"),
+                                 Frequency = seq(min(design_$Frequency), max(design_$Frequency), 1),
+                                 IgType = c("IgG+", "IgD+")
+                                 )
+                       )
+predictions_ = as.data.frame(predictions_)
+predictions_$model = modelName
+predictions_$variable = variable
+
+predictions = rbind(predictions, predictions_)
+
+```
+
+```{r plot the age effect for ab titer response studyGroup * ageAtDraw}
+predictions_$group = paste(predictions_$studyGroup, predictions_$IgType)
+group_trends$group = paste(group_trends$studyGroup, group_trends$IgType)
+predictions_ = dplyr::filter(predictions_, group %in% dplyr::filter(group_trends, p.value < 0.05)$group)
+
+predictions_$upper.CL[predictions_$upper.CL > 151] = 151
+predictions_$lower.CL[predictions_$lower.CL < 0] = 0
+
+ggplot(design_) + 
+  geom_ribbon(data = predictions_, aes(x = Frequency, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+  geom_line(data = predictions_, aes(x = Frequency, y = emmean, color = studyGroup), linewidth = 1, linetype = 4) + 
+  geom_point(aes(x = Frequency, y = abTiter_T3, fill = studyGroup), shape = 21, color = "black", size = 2, alpha = 0.8) +
+  # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
+  theme_bw() +
+  labs(x = "% IgG+/IgD+ of S positive B cells", y = "Spike Ab at T3", fill = element_blank()) +
+  # add diagonals
+  # geom_abline(intercept = 0, slope = 1, linetype = "dashed") +
+  # scale_x_log10() +
+  facet_grid(~IgType) + 
+  scale_fill_manual(values = colors$studyGroup) +
+  scale_color_manual(values = colors$studyGroup, guide = "none") +
+  ylim(0, 151)
+
+
+ggsave(file = file.path(plotsDir, "IgG_IgD_response_with_age_and_fit.png"), width = 9, height = 6, units = "in", dpi = 300)
+```
