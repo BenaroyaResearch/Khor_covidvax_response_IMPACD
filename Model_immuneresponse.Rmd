@@ -658,7 +658,7 @@ ggplot(design_) +
   scale_y_log10() +
   facet_grid(~timePoint)
 
-ggsave(file = file.path(plotsDir, "RBDperMil_response_with_age_and_fit.png"), width = 5, height = 4, units = "in", dpi = 300)
+ggsave(file = file.path(plotsDir, "RBDperMil_response_with_age_and_fit.png"), width = 9, height = 4, units = "in", dpi = 300)
 ```
 
 
@@ -733,7 +733,7 @@ ggplot(design_) +
   facet_grid(timePoint~sex) +
   scale_y_log10()
 
-ggsave(file = file.path(plotsDir, "AbTiter_response_with_age_and_fit_by_sex.png"), width = 5, height = 4, units = "in", dpi = 300)
+ggsave(file = file.path(plotsDir, "RBDperMil_response_with_age_and_fit_by_sex.png"), width = 9, height = 6, units = "in", dpi = 300)
 ```
 
 ```{r save abtiter modeling to excel}
