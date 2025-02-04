@@ -371,25 +371,49 @@ ggsave(file = file.path(plotsDir, "IgG_IgD_per_mil_by_timePoint_boxplot.png"), w
 # Age and sex dependence
 
 ```{r setup structures}
-ageStats = data.frame()
-sexStats = data.frame()
-groupStats = data.frame()
+allAgeStats = list()
+allSexStats = list()
+allGroupStats = list()
 allFits = list()
-predictions = data.frame()
 
 ageAtDraw_vec = seq(min(design$ageAtDraw, na.rm = TRUE), max(design$ageAtDraw, na.rm = TRUE), 1)
-
-
 ```
 
 ## Ab Titer response
 
-```{r model the ab titer response studyGroup * ageAtDraw}
-modelName = "abTiter ~ studyGroup * ageAtDraw"
+```{r setup ab titer modeling structures}
+ageStats = data.frame()
+sexStats = data.frame()
+groupStats = data.frame()
+fits = list()
+predictions = data.frame()
+```
+
+```{r DS vs TC stats for completeness}
+modelName = "abTiter ~ studyGroup"
 
 design_ = dplyr::filter(design, !is.na(abTiter) , timePoint == "T3")
 
-fit = glm(log(abTiter) ~ studyGroup * ageAtDraw, data = design_)
+fit = glm(as.formula(modelName), data = design_)
+
+pairwise_contrasts = contrast(emmeans(fit, ~ studyGroup), method = "pairwise")
+pairwise_contrasts = as.data.frame(pairwise_contrasts)
+pairwise_contrasts$model = modelName
+pairwise_contrasts$variable = "abTiter"
+pairwise_contrasts$timePoint = "T3"
+
+groupStats = rbind(groupStats, pairwise_contrasts)
+
+fits[[modelName]] = fit
+```
+
+```{r model the ab titer response studyGroup * ageAtDraw}
+modelName = "log(abTiter) ~ studyGroup * ageAtDraw"
+
+# fit the model using modelName expression
+fit = glm(as.formula(modelName), data = design_)
+
+fits[[modelName]] = fit
 
 # check for age effects
 age_trends <- emtrends(fit, ~ studyGroup, var = "ageAtDraw")
@@ -443,11 +467,13 @@ ggsave(file = file.path(plotsDir, "AbTiter_response_with_age_and_fit.png"), widt
 
 
 ```{r model the ab titer response studyGroup * ageAtDraw * sex}
-modelName = "abTiter ~ studyGroup * ageAtDraw * sex"
+modelName = "log(abTiter) ~ studyGroup * ageAtDraw * sex"
 
 design_ = dplyr::filter(design, !is.na(abTiter) , timePoint == "T3")
 
-fit = glm(log(abTiter) ~ studyGroup * ageAtDraw * sex, data = design_)
+fit = glm(as.formula(modelName), data = design_)
+
+fits[[modelName]] = fit
 
 age_trends <- emtrends(fit, ~ studyGroup * sex, var = "ageAtDraw")
 age_trends = test(age_trends)
@@ -522,6 +548,32 @@ ggplot(design_) +
   ylim(0, 151)
 
 ggsave(file = file.path(plotsDir, "AbTiter_response_with_age_and_fit_by_sex.png"), width = 5, height = 4, units = "in", dpi = 300)
+```
+
+```{r save abtiter modeling to excel}
+# wrire out the module stats to a single excel with worksheets for moduleStats and moduleAgingStats
+wb <- createWorkbook()
+
+sheetName = "Age trends of abTiter"
+addWorksheet(wb, sheetName = sheetName)
+writeData(wb, sheet = sheetName, x = dplyr::arrange(ageStats, p.value) )
+
+sheetName = "Diffs between study groups"
+addWorksheet(wb, sheetName = sheetName)
+writeData(wb, sheet = sheetName, x = dplyr::arrange(groupStats, p.value) )
+
+sheetName = "Diffs between sexes"
+addWorksheet(wb, sheetName = sheetName)
+writeData(wb, sheet = sheetName, x = dplyr::arrange(sexStats, p.value) )
+
+saveWorkbook(wb, file = file.path(resultsDir, "AbTiter_response_stats.xlsx"), overwrite = TRUE)
+
+# add to structures
+allAgeStats[["AbTiter"]] = ageStats
+allSexStats[["AbTiter"]] = sexStats
+allGroupStats[["AbTiter"]] = groupStats
+allFits[["AbTiter"]] = fits
+
 ```
 
 ## B cell response
