@@ -215,7 +215,7 @@ ggplot(design, aes(x = ageAtDraw, y = RBDperMil, fill = studyGroup)) +
   geom_point(shape = 21, color = "black", size = 2, alpha = 0.8) +
   # geom_jitter(aes(color = studyGroup), size = 2, position=position_jitterdodge(dodge.width = 0.75)) +
   theme_bw() +
-  labs(x = "Age at Draw", y = "log 10 #S positive B-cells per mil", fill = element_blank()) +
+  labs(x = "Age at Draw", y = "#S positive B-cells per mil", fill = element_blank()) +
   scale_fill_manual(values = colors$studyGroup) +
   # scale_color_manual(values = colors$studyGroup) + 
   # log 10 scale
@@ -253,7 +253,7 @@ ggplot(design_,) +
                aes(x = timePointNumeric - bar_width, xend = timePointNumeric + bar_width, 
                    y = signif_position, yend = signif_position), 
                color = "black", size = 0.8) +
-  labs(x = "Time point", y = "log 10 #S positive B-cells per mil", fill = element_blank()) +
+  labs(x = "Time point", y = "#S positive B-cells per mil", fill = element_blank()) +
   scale_fill_manual(values = colors$studyGroup) +
   # log 10 scale
   scale_y_log10() +
@@ -316,7 +316,7 @@ ggplot(design_, aes(x = ageAtDraw, y = Frequency, fill = studyGroup)) +
   scale_fill_manual(values = colors$studyGroup) +
   # scale_color_manual(values = colors$studyGroup) + 
   # log 10 scale
-  scale_y_log10() +
+  # scale_y_log10() +
   facet_grid(IgType~timePoint)
 
 ggsave(file = file.path(plotsDir, "IgG_IgD_per_mil_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
@@ -356,7 +356,7 @@ ggplot(design_,) +
   facet_grid(~IgType) +
   scale_fill_manual(values = colors$studyGroup) +
   # log 10 scale
-  scale_y_log10() +
+  # scale_y_log10() +
   # expand the y axis
   scale_y_continuous(expand = expansion(mult = c(0.1, .1))) 
   # scale_color_manual(values = colors$studyGroup)
@@ -577,6 +577,190 @@ allFits[["AbTiter"]] = fits
 ```
 
 ## B cell response
+
+```{r setup ab titer modeling structures}
+ageStats = data.frame()
+sexStats = data.frame()
+groupStats = data.frame()
+fits = list()
+predictions = data.frame()
+```
+
+```{r DS vs TC stats for completeness}
+modelName = "log10(RBDperMil) ~ studyGroup * timePoint"
+
+design_ = dplyr::filter(design, !is.na(RBDperMil), timePoint %in% c("T2", "T3") )
+
+fit = glm(as.formula(modelName), data = design_)
+
+pairwise_contrasts = contrast(emmeans(fit, ~ studyGroup * timePoint), method = "pairwise", by = c("timePoint"))
+pairwise_contrasts = as.data.frame(pairwise_contrasts)
+pairwise_contrasts$model = modelName
+pairwise_contrasts$variable = "RBDperMil"
+
+groupStats = rbind(groupStats, pairwise_contrasts)
+
+fits[[modelName]] = fit
+```
+
+```{r model the ab titer response studyGroup * ageAtDraw}
+modelName = "log10(RBDperMil) ~ studyGroup * ageAtDraw * timePoint"
+
+# fit the model using modelName expression
+fit = glm(as.formula(modelName), data = design_)
+
+fits[[modelName]] = fit
+
+# check for age effects
+age_trends <- emtrends(fit, ~ studyGroup * timePoint, var = "ageAtDraw", by = c("timePoint"))
+age_trends = test(age_trends)
+age_trends$model = modelName
+age_trends$variable = "RBDperMil"
+
+ageStats = rbind(ageStats, age_trends)
+
+# test if there is a difference between DS and TC studygroup
+group_differences = contrast(emtrends(fit, ~ studyGroup * timePoint, var = "ageAtDraw"), method = "pairwise", by = c("timePoint"))
+# group_differences = test(group_differences)
+group_differences = as.data.frame(group_differences)
+group_differences$model = modelName
+group_differences$variable = "RBDperMil"
+
+groupStats = rbind(groupStats, group_differences)
+
+predictions_ = emmeans(fit, 
+                       ~ studyGroup * ageAtDraw * timePoint, cov.reduce = mean,
+                       at = list(ageAtDraw = ageAtDraw_vec, 
+                                 studyGroup = c("TC", "DS"),
+                                 timePoint = c("T2", "T3")
+                                 )
+                       )
+predictions_ = as.data.frame(predictions_)
+predictions_$model = modelName
+predictions_$variable = "RBDperMil"
+
+predictions = rbind(predictions, predictions_)
+```
+
+```{r plot the age effect for ab titer response studyGroup * ageAtDraw}
+predictions_$group = paste(predictions_$studyGroup, predictions_$timePoint)
+age_trends$group = paste(age_trends$studyGroup, age_trends$timePoint)
+predictions_ = dplyr::filter(predictions_, group %in% dplyr::filter(age_trends, p.value < 0.05)$group)
+
+ggplot(design_) + 
+  geom_ribbon(data = predictions_, aes(x = ageAtDraw, ymin = 10^(lower.CL), ymax = 10^(upper.CL), fill = studyGroup), alpha = 0.2) +
+  geom_line(data = predictions_, aes(x = ageAtDraw, y = 10^(emmean), color = studyGroup), linewidth = 1, linetype = 4) + 
+  geom_point(aes(x = ageAtDraw, y = RBDperMil, fill = studyGroup), shape = 21, color = "black", size = 2, alpha = 0.8) +
+  theme_bw() +
+  scale_fill_manual(values = colors$studyGroup) +
+  scale_color_manual(values = colors$studyGroup, guide = "none") + 
+  labs(x = "Age at Draw", y = "#S positive B-cells per mil", fill = "Study Group") + 
+  scale_y_log10() +
+  facet_grid(~timePoint)
+
+ggsave(file = file.path(plotsDir, "RBDperMil_response_with_age_and_fit.png"), width = 5, height = 4, units = "in", dpi = 300)
+```
+
+
+```{r model the ab titer response studyGroup * ageAtDraw * sex}
+modelName = "log10(RBDperMil) ~ studyGroup * ageAtDraw * sex * timePoint"
+
+fit = glm(as.formula(modelName), data = design_)
+
+fits[[modelName]] = fit
+
+age_trends <- emtrends(fit, ~ studyGroup * sex * timePoint, var = "ageAtDraw", by = c("timePoint"))
+age_trends = test(age_trends)
+age_trends$model = modelName
+age_trends$variable = "RBDperMil"
+
+ageStats = rbind(ageStats, age_trends)
+
+# test if there is a difference between DS and TC studygroup
+group_differences = contrast(emtrends(fit, ~ studyGroup * sex * timePoint, var = "ageAtDraw"), method = "pairwise", by = c("timePoint"))
+# group_differences = test(group_differences)
+group_differences = as.data.frame(group_differences)
+group_differences$model = modelName
+group_differences$variable = "RBDperMil"
+
+groupStats = rbind(groupStats, group_differences)
+
+sex_differences = contrast(emtrends(fit, ~ studyGroup * sex * timePoint, var = "ageAtDraw"), method = "pairwise", by = c("timePoint"))
+# subset to the comparisons that are relevant
+sex_differences = as.data.frame(sex_differences)
+sex_differences = sex_differences %>%
+  filter(
+    (contrast == "TC female - TC male") |
+    (contrast == "DS female - DS male") |
+    (contrast == "TC female - DS female") |
+    (contrast == "TC male - DS male")
+  )
+sex_differences$model = modelName
+sex_differences$variable = "RBDperMil"
+
+sexStats = rbind(sexStats, sex_differences)
+
+predictions_ = emmeans(fit, 
+                       ~ studyGroup * ageAtDraw * sex * timePoint, cov.reduce = mean,
+                       at = list(ageAtDraw = ageAtDraw_vec, 
+                                 studyGroup = c("TC", "DS"),
+                                 sex = c("female", "male"),
+                                 timePoint = c("T2", "T3")
+                                 )
+                       )
+predictions_ = as.data.frame(predictions_)
+predictions_$model = modelName
+predictions_$variable = "RBDperMil"
+
+predictions = rbind(predictions, predictions_)
+
+```
+
+```{r plot the age effect for ab titer response studyGroup * ageAtDraw * sex}
+# subset to only the predictions that are significant (for adding trend lines)
+predictions_$group = paste(predictions_$studyGroup, predictions_$sex, predictions_$timePoint, sep = "_")
+age_trends$group = paste(age_trends$studyGroup, age_trends$sex, age_trends$timePoint, sep = "_")
+predictions_ = dplyr::filter(predictions_, group %in% dplyr::filter(age_trends, p.value < 0.05)$group)
+
+ggplot(design_) + 
+  geom_ribbon(data = predictions_, aes(x = ageAtDraw, ymin = 10^(lower.CL), ymax = 10^(upper.CL), fill = studyGroup), alpha = 0.2) +
+  geom_line(data = predictions_, aes(x = ageAtDraw, y = 10^(emmean), color = studyGroup), linewidth = 1, linetype = 4) + 
+  geom_point(aes(x = ageAtDraw, y = RBDperMil, fill = studyGroup), shape = 21, color = "black", size = 2, alpha = 0.8) +
+  theme_bw() +
+  scale_fill_manual(values = colors$studyGroup) +
+  scale_color_manual(values = colors$studyGroup, guide = "none") + 
+  labs(x = "Age at Draw", y = "#S positive B-cells per mil", fill = "Study Group") + 
+  facet_grid(timePoint~sex) +
+  scale_y_log10()
+
+ggsave(file = file.path(plotsDir, "AbTiter_response_with_age_and_fit_by_sex.png"), width = 5, height = 4, units = "in", dpi = 300)
+```
+
+```{r save abtiter modeling to excel}
+# wrire out the module stats to a single excel with worksheets for moduleStats and moduleAgingStats
+wb <- createWorkbook()
+
+sheetName = "Age trends of RBDperMil"
+addWorksheet(wb, sheetName = sheetName)
+writeData(wb, sheet = sheetName, x = dplyr::arrange(ageStats, p.value) )
+
+sheetName = "Diffs between study groups"
+addWorksheet(wb, sheetName = sheetName)
+writeData(wb, sheet = sheetName, x = dplyr::arrange(groupStats, p.value) )
+
+sheetName = "Diffs between sexes"
+addWorksheet(wb, sheetName = sheetName)
+writeData(wb, sheet = sheetName, x = dplyr::arrange(sexStats, p.value) )
+
+saveWorkbook(wb, file = file.path(resultsDir, "RBDperMil_response_stats.xlsx"), overwrite = TRUE)
+
+# add to structures
+allAgeStats[["RBDperMil"]] = ageStats
+allSexStats[["RBDperMil"]] = sexStats
+allGroupStats[["RBDperMil"]] = groupStats
+allFits[["RBDperMil"]] = fits
+
+```
 
 ## IgG+ and IgD+ B cell response
 
