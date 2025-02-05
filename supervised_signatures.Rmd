@@ -1082,7 +1082,7 @@ ggsave(file = file.path(outputDir, "modules_pca_volcano.png"), width = 12, heigh
 # Vaccine response
 
 ```{r get vaxine response data}
-abTiterData = read.csv(file.path(tablesDir, "donorIds_and_abTiter.csv"))
+abTiterData = read.csv(file.path(tablesDir, "donorIds_and_abTiter.csv")) # this file was generated with model_vax_response.Rmd
 
 design = merge(design, abTiterData, by = "khorLabId", all.x = TRUE)
 
@@ -1459,7 +1459,7 @@ addWorksheet(wb, sheetName = "signatures")
 writeData(wb, sheet = "signatures", x = signatureStatsVaxResponse)
 
 dir.create(file.path(resultsDir, "supervisedSignatures", "vaccine_response"), showWarnings = FALSE)
-saveWorkbook(wb, file = file.path(outputDir, "module_pca_results.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = file.path(outputDir, "modules_pca_results.xlsx"), overwrite = TRUE)
 ```
 
 ### Visualizations
