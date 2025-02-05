@@ -45,11 +45,8 @@ opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=F
 
 source("R/colors.R")
 
-plotsDir = file.path(plotsDir, "vaccine_response")
-resultsDir = file.path(resultsDir, "vaccine_response")
-
-dir.create(plotsDir, recursive = T, showWarnings = F)
-dir.create(resultsDir, recursive = T, showWarnings = F)
+resultsDir = file.path(resultsDir, "vax_response", "abTiter_modeling")
+dir.create(resultsDir, recursive = T)
 
 ```
 
@@ -136,7 +133,7 @@ ggplot(design, aes(x = ageAtDraw, y = abTiter, fill = studyGroup)) +
   # scale_color_manual(values = colors$studyGroup) + 
   facet_grid(~timePoint)
 
-ggsave(file = file.path(plotsDir, "AbTiter_response_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "AbTiter_response_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
 
 printSignificance= function(x) {
     if (x < 0.01) {
@@ -191,7 +188,7 @@ ggplot(design_,) +
   # scale_color_manual(values = colors$studyGroup)
   # facet_grid(~timePoint)
 
-ggsave(file = file.path(plotsDir, "AbTiter_response_by_timePoint_boxplot.png"), width = 8, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "AbTiter_response_by_timePoint_boxplot.png"), width = 8, height = 5, units = "in", dpi = 300)
 
 ```
 
@@ -210,7 +207,7 @@ ggplot(dplyr::filter(design, !is.na(abTiter_T2), !is.na(abTiter_T3)), aes(x = lo
   scale_fill_manual(values = colors$studyGroup)
   # scale_color_manual(values = colors$studyGroup)
 
-ggsave(file = file.path(plotsDir, "AbTiter_T2_with_T3.png"), width = 7, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "AbTiter_T2_with_T3.png"), width = 7, height = 5, units = "in", dpi = 300)
 
 ```
 
@@ -231,7 +228,7 @@ ggplot(design, aes(x = ageAtDraw, y = RBDperMil, fill = studyGroup)) +
   scale_y_log10() +
   facet_grid(~timePoint)
 
-ggsave(file = file.path(plotsDir, "RBD_per_mil_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "RBD_per_mil_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
 
 statsRBD = design %>%
   # log10 transform the RBDperMil
@@ -273,7 +270,7 @@ ggplot(design_,) +
   # scale_color_manual(values = colors$studyGroup)
   # facet_grid(~timePoint
 
-ggsave(file = file.path(plotsDir, "RBD_per_mil_by_timePoint_boxplot.png"), width = 8, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "RBD_per_mil_by_timePoint_boxplot.png"), width = 8, height = 5, units = "in", dpi = 300)
 
 ```
 
