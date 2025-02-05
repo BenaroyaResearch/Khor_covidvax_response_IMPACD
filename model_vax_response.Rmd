@@ -325,7 +325,7 @@ ggplot(design_, aes(x = ageAtDraw, y = Frequency, fill = studyGroup)) +
   # scale_y_log10() +
   facet_grid(IgType~timePoint)
 
-ggsave(file = file.path(plotsDir, "IgG_IgD_per_mil_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "IgG_IgD_per_mil_with_age.png"), width = 9, height = 5, units = "in", dpi = 300)
 
 statsIgX = design_ %>%
   # log10 transform the RBDperMil
@@ -368,7 +368,7 @@ ggplot(design_,) +
   # scale_color_manual(values = colors$studyGroup)
   # facet_grid(~timePoint)
 
-ggsave(file = file.path(plotsDir, "IgG_IgD_per_mil_by_timePoint_boxplot.png"), width = 6, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "IgG_IgD_per_mil_by_timePoint_boxplot.png"), width = 6, height = 5, units = "in", dpi = 300)
 
 
 
@@ -468,7 +468,7 @@ ggplot(design_) +
 
   # facet_grid(~timePoint)
 
-ggsave(file = file.path(plotsDir, "AbTiter_response_with_age_and_fit.png"), width = 5, height = 4, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "AbTiter_response_with_age_and_fit.png"), width = 5, height = 4, units = "in", dpi = 300)
 ```
 
 
@@ -553,7 +553,7 @@ ggplot(design_) +
   facet_grid(~sex) +
   ylim(0, 151)
 
-ggsave(file = file.path(plotsDir, "AbTiter_response_with_age_and_fit_by_sex.png"), width = 5, height = 4, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "AbTiter_response_with_age_and_fit_by_sex.png"), width = 5, height = 4, units = "in", dpi = 300)
 ```
 
 ```{r save abtiter modeling to excel}
@@ -664,7 +664,7 @@ ggplot(design_) +
   scale_y_log10() +
   facet_grid(~timePoint)
 
-ggsave(file = file.path(plotsDir, "RBDperMil_response_with_age_and_fit.png"), width = 9, height = 4, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "RBDperMil_response_with_age_and_fit.png"), width = 9, height = 4, units = "in", dpi = 300)
 ```
 
 
