@@ -1243,7 +1243,7 @@ for (source in unique(signatureStatsVaxResponse$name)) {
   }
   
   pctParent_ = dplyr::filter(pctParent_, !is.na(weights), weights > 0)
-  
+  pctParent_ = dplyr::filter(pctParent_, !is.na(pctParent), !is.na(abTiter_T3))
   
   # add predictions and trends
   predictions = c()
@@ -1321,24 +1321,15 @@ for (source in unique(signatureStatsVaxResponse$name)) {
 ## Dot plots
 
 ```{r make dotplots}
-signatureStats$color = ifelse(signatureStats$p.value.TC < 0.05, "significant", "ns")
-signatureStats$color[is.na(signatureStats$p.value.TC)] = "too few cells"
+signatureStatsVaxResponse$color = ifelse(signatureStatsVaxResponse$p.value.TC < 0.05, "significant", "ns")
+signatureStatsVaxResponse$color[is.na(signatureStatsVaxResponse$p.value.TC)] = "too few cells"
 
-signatureStats$color = factor(signatureStats$color, levels = c("significant", "ns", "too few cells"))
+signatureStatsVaxResponse$color = factor(signatureStatsVaxResponse$color, levels = c("significant", "ns", "too few cells"))
 
-signatureStats$size = -log10(signatureStats$p.value.TC)
-signatureStats$size[is.na(signatureStats$p.value.TC)] = min(-log10(signatureStats$p.value.TC), na.rm = TRUE)
+signatureStatsVaxResponse$size = -log10(signatureStatsVaxResponse$p.value.TC)
+signatureStatsVaxResponse$size[is.na(signatureStatsVaxResponse$p.value.TC)] = min(-log10(signatureStatsVaxResponse$p.value.TC), na.rm = TRUE)
 
-pattern <- "Q2: 155Gd_CD62L\\+ , 167Er_CD27\\+ and Q3: 155Gd_CD62L\\+ , 167Er_CD27-"
-signatureStats$subset <- str_squish(signatureStats$subset)
-str_detect(signatureStats$subset, pattern)
-signatureStats$subset <- str_replace(
-  signatureStats$subset,
-  pattern,
-  "CD62+"
-)
-
-ggplot(signatureStats,
+ggplot(signatureStatsVaxResponse,
                   aes(x = subset, y = name, fill = color, size = size)) + 
   geom_point(shape = 21, color = "black") +
   scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey", "too few cells" = "black")) +
@@ -1349,10 +1340,10 @@ ggplot(signatureStats,
   theme_bw() +
   theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
 
-ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot.pdf"), width = 9, height = 8)
+ggsave(file.path(plotsDir, "supervised_signatures", "vaccine_response", "all_signatures_dotplot.png"), width = 9, height = 8)
 
 # now with faceting
-ggplot(signatureStats,
+ggplot(signatureStatsVaxResponse,
                   aes(x = subset, y = name, fill = color, size = size)) + 
   geom_point(shape = 21, color = "black") +
   scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey", "too few cells" = "black")) +
@@ -1366,62 +1357,7 @@ ggplot(signatureStats,
   theme(strip.text = element_blank())
   # theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
 
-ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot_faceted.pdf"), width = 19, height = 8)
+ggsave(file.path(plotsDir, "supervised_signatures", "vaccine_response", "all_signatures_dotplot_faceted.png"), width = 19, height = 8)
 
 ```
 
-## Venn diagram
-
-```{r make venn diagram}
-library(VennDiagram)
-
-total_rows <- nrow(signatureStats)
-significant_rows <- sum(signatureStats$significant.TC, na.rm = TRUE)
-too_small_rows <- sum(is.na(signatureStats$significant.TC))
-
-pct = round(significant_rows / total_rows * 100, 0)
-
-venn_plot <- draw.pairwise.venn(
-  area1 = total_rows,                 # Total number of rows
-  area2 = significant_rows,           # Number of significant rows
-  cross.area = significant_rows,      # All significant rows are part of the total rows
-  category = c(paste0(pct, "% recovery of significance"), ""),
-  fill = c("lightgrey", "#E02A1B"),
-  alpha = 0.5,
-  label.col = c("black", "black", "black"),
-  cex = 2,                            # Text size
-  cat.cex = 1.5,                      # Category label size
-  cat.pos = c(0, 180),                # Label positions
-  cat.dist = c(0.03, 0.03)            # Distance of labels from circles
-)
-
-pdf(file = file.path(plotsDir, "supervised_signatures", "all_signatures_venn.pdf"), width = 5, height = 5)
-grid.draw(venn_plot)
-dev.off()
-
-# Create the three-circle Venn diagram
-grid.newpage()
-venn_plot <- draw.triple.venn(
-  area1 = total_rows,                 # Total number of rows
-  area2 = significant_rows,           # Number of significant rows
-  area3 = too_small_rows,             # Number of rows with too few cells
-  n12 = significant_rows,             # Overlap between total and significant
-  n23 = 0,                            # Overlap between significant and too small rows
-  n13 = too_small_rows,                            # Overlap between total and too small rows
-  n123 = 0,                           # Overlap of all three sets (if applicable)
-  category = c(paste0("Total signatures: ", total_rows), "significant", "too small"),
-  fill = c("lightgrey", "#E02A1B", "black"),
-  alpha = 0.5,
-  label.col = "black",
-  cex = 2,                            # Text size for counts
-  cat.cex = 1.5,                      # Text size for labels
-  cat.pos = c(-10, 0, 0),            # Adjust positions of labels
-  cat.dist = c(0.05, -0.1, -0.1)      # Adjust distance of labels
-)
-
-# Save the Venn diagram to a file
-pdf(file = file.path(plotsDir, "supervised_signatures", "all_signatures_venn_with_small.pdf"), width = 5, height = 5)
-grid.draw(venn_plot)
-dev.off()
-
-```
