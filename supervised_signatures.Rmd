@@ -426,7 +426,15 @@ signatureStats = merge(signatureStats,
                        by.x = "idxInTables", by.y = "idxInTables", all.x = TRUE,
                        suffixes = c(".TC", ".DS"))
 
-
+pattern <- "Q2: 155Gd_CD62L\\+ , 167Er_CD27\\+ and Q3: 155Gd_CD62L\\+ , 167Er_CD27-"
+signatureStats$subset <- str_squish(signatureStats$subset)
+str_detect(signatureStats$subset, pattern)
+signatureStats$subset <- str_replace(
+  signatureStats$subset,
+  pattern,
+  "CD62+"
+)
+str_detect(signatureStats$subset, pattern)
 
 write.csv(signatureStats, file = file.path(resultsDir, "supervisedSignatures", "CyTOF_signatures_stats.csv"), row.names = FALSE)
 
@@ -1089,7 +1097,7 @@ ggsave(file = file.path(plotsDir, "supervised_signatures", "modules_pca_volcano.
 
 ```
 
-# Vaxine response
+# Vaccine response
 
 ```{r get vaxine response data}
 abTiterData = read.csv(file.path(tablesDir, "donorIds_and_abTiter.csv"))
@@ -1219,7 +1227,7 @@ write.csv(signatureStatsVaxResponse, file = file.path(resultsDir, "supervisedSig
 ```
 
 
-## Scatter plots
+### Scatter plots
 ```{r loop over the signatures}
 
 for (source in unique(signatureStatsVaxResponse$name)) {
@@ -1318,7 +1326,7 @@ for (source in unique(signatureStatsVaxResponse$name)) {
 ```
 
 
-## Dot plots
+### Dot plots
 
 ```{r make dotplots}
 signatureStatsVaxResponse$color = ifelse(signatureStatsVaxResponse$p.value.TC < 0.05, "significant", "ns")
@@ -1361,3 +1369,198 @@ ggsave(file.path(plotsDir, "supervised_signatures", "vaccine_response", "all_sig
 
 ```
 
+## Module PCA approach
+
+```{r module pca}
+# Store results
+modulePcaModelsVax = list()
+modulePcaStatsVax = c()
+modulePcaPredictionsVax = c()
+modulePcaPlotDataVax = c()
+modulePcaVaxStats = c()
+
+for (signatureSet in signatureSetsToUse) {
+  signatureName = paste0(signatureSet, collapse = "_")
+  
+  signatureStats_ = signatureStats[signatureStats$name %in% signatureSet,]
+  # subset to only the significant ones
+  signatureStats_ = dplyr::filter(signatureStats_, p.value.TC < 0.05)
+  
+  pctParent_ = pctModelCyTOF[signatureStats_$idxInTables, ]
+  
+  # Transpose data for PCA
+  pca_result <- prcomp(t(pctParent_), center = TRUE, scale. = FALSE)
+  pc1_scores <- pca_result$x[, 1]  # Extract first principal component
+  
+  # Create dataframe with PC1 scores
+  signatureScores = data.frame(sampleName = colnames(pctParent_), score = pc1_scores)
+  
+  # Merge with design data
+  data_ = merge(design, signatureScores, by = "sampleName")
+  data_ = dplyr::filter(data_, !is.na(abTiter_T3))
+  
+  # Fit model using PC1 as predictor
+  fit = glm(abTiter_T3 ~ score, data = dplyr::filter(data_, studyGroup == "TC") )
+  modulePcaModelsVax[[signatureName]] = fit
+  
+  # Extract slopes and significance
+  stats_ <- emtrends(fit, var = "score")
+  stats_ = test(stats_)
+  stats_$module = signatureName
+  modulePcaStatsVax = rbind(modulePcaStatsVax, as.data.frame(stats_))
+  
+  # Compute predictions
+  data_$abTiter_T3_predicted = predict(fit, newdata = data_)
+  data_$delta = data_$abTiter_T3_predicted - data_$abTiter_T3
+  data_$module = signatureName
+  modulePcaPlotDataVax = rbind(modulePcaPlotDataVax, data_)
+  
+  predictions_ <- emmeans(fit, ~ score, data = data_,
+                          at = list(score = seq(min(data_$score), max(data_$score), length.out = 50)) )
+  
+  predictions_ = as.data.frame(predictions_)
+  predictions_ <- predictions_ %>%
+    rename(abTiter_T3 = emmean) %>%
+    mutate(lower.CL = abTiter_T3 - 1.96 * SE,
+           upper.CL = abTiter_T3 + 1.96 * SE)
+  predictions_$studyGroup = "TC"
+  predictions_$module = signatureName
+
+  modulePcaPredictionsVax = rbind(modulePcaPredictionsVax, predictions_)  
+
+  # Residual analysis
+  residuals_summary <- summary(data_$delta[data_$studyGroup == "DS"])
+  rmse <- sqrt(mean(data_$delta[data_$studyGroup == "DS"]^2))
+
+  # Perform paired t-test between predicted and actual age
+  test_result_DS_predicted_vs_actual_abTiter = t.test(data_$abTiter_T3_predicted[data_$studyGroup == "DS"],
+                                                  data_$abTiter_T3[data_$studyGroup == "DS"], paired = TRUE)
+  
+  # Compare delta (predicted - actual age) between DS and TC
+  test_result_DS_vs_TC = wilcox.test(data_$delta[data_$studyGroup == "DS"],
+                                     data_$delta[data_$studyGroup == "TC"], paired = FALSE, exact = FALSE)
+  
+  # Store stats
+  modulePcaVaxStats = rbind(modulePcaVaxStats, 
+                         data.frame(module = signatureName,
+                                    studyGroup = "DS",
+                                    refGroup = "TC",
+                                    pValue_DS_predicted_vs_actual_abTiter_T3 = test_result_DS_predicted_vs_actual_abTiter$p.value, 
+                                    pValue_DS_vs_TC = test_result_DS_vs_TC$p.value,
+                                    formula = "predicted - actual",
+                                    meanAbTiterDifference = mean(data_$delta[data_$studyGroup == "DS"]),
+                                    sdAbTiterDifference = sd(data_$delta[data_$studyGroup == "DS"]),
+                                    rmse = rmse
+                                    )
+                         )
+}
+
+# Write out module stats to an Excel file
+wb <- createWorkbook()
+
+addWorksheet(wb, sheetName = "DS vs TC diffs in modules")
+writeData(wb, sheet = "DS vs TC diffs in modules", x = dplyr::arrange(modulePcaVaxStats, pValue_DS_vs_TC) )
+
+addWorksheet(wb, sheetName = "module stats")
+writeData(wb, sheet = "module stats", x = modulePcaStatsVax)
+
+addWorksheet(wb, sheetName = "modules")
+writeData(wb, sheet = "modules", x = signatureStatsVaxResponse)
+
+dir.create(file.path(resultsDir, "supervisedSignatures", "vaccine_response"))
+saveWorkbook(wb, file = file.path(resultsDir, "supervisedSignatures", "vaccine_response", "module_pca_results.xlsx"), overwrite = TRUE)
+```
+
+### Visualizations
+
+```{r scatter plots for modules}
+
+# subset to only significant ones
+modulePredictions_ = dplyr::filter(modulePcaPredictionsVax, module %in% dplyr::filter(moduleStats, p.value < 0.05)$module )
+
+modulePredictions_$abTiter_T3[modulePredictions_$abTiter_T3 > 150] = 150
+modulePredictions_$abTiter_T3[modulePredictions_$abTiter_T3 < 0] = 0
+modulePredictions_$upper.CL[modulePredictions_$upper.CL > 150] = 150
+modulePredictions_$upper.CL[modulePredictions_$upper.CL < 0] = 0
+modulePredictions_$lower.CL[modulePredictions_$lower.CL < 0] = 0
+modulePredictions_$lower.CL[modulePredictions_$lower.CL > 150] = 150
+
+ggplot(modulePcaPlotDataVax) +
+    # add the prediction data
+    geom_ribbon(data = modulePredictions_, aes(x = score, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = modulePredictions_, aes(x = score, y = abTiter_T3, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point(aes(fill = studyGroup, x = score, y = abTiter_T3), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ module, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "pca1 score", y = "Ab Titer at T3", fill = "study group",
+         title = "Ab Titer as function of module score" ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+
+ggsave(file = file.path(plotsDir, "supervised_signatures", "vaccine_response", "modules_pca_scatter_plots.png"), width = 12, height = 5)
+
+
+myTest = function(x, y) {
+    wilcox.test(x, y, paired = FALSE, exact = FALSE)
+}
+
+printSignificance= function(x) {
+    if (x < 0.01) {
+      return("**")
+    } else if (x < 0.05) {
+      return("*")
+    } else if (x < 0.1) {
+      return("+")
+    } else {
+      return("ns")
+    }
+    # return(signif(x, digits = 3))
+  }
+  
+ggplot(modulePcaPlotDataVax, aes(x = studyGroup, y = delta, fill = studyGroup)) +
+    # boxes and jitter
+    geom_boxplot(color = "black", alpha = 0.5, outlier.shape = NA) +
+    geom_jitter(shape = 21, size = 2, color = "black", stroke = 0.5, position = position_jitterdodge(dodge.width = 0.75))  +
+    # significance
+    geom_signif(data = modulePcaPlotDataVax,
+                comparisons = list(c("DS", "TC")),
+                map_signif_level = printSignificance,
+                test = myTest) +
+    # additional settings
+    facet_wrap(~ module, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    labs(x = "age", y = "difference predicted to actual ab Titer", fill = "study group",
+         title = "Differences between predicted and actual ab Titer" ) +
+    theme(strip.text.x = element_text(size = 7)) +
+    # expand y axis so that the significance markers are not cut off
+    scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
+
+ggsave(file = file.path(plotsDir, "supervised_signatures", "vaccine_response", "modules_pca_boxplots.png"), width = 12, height = 5)
+
+modulePcaVaxStats$abTiterInDS = ifelse(modulePcaVaxStats$meanAbTiterDifference > 0 & modulePcaVaxStats$pValue_DS_vs_TC <= 0.1, "up",
+                                        ifelse(modulePcaVaxStats$meanAbTiterDifference < 0 & modulePcaVaxStats$pValue_DS_vs_TC <= 0.1, "down",
+                                               "ns"))
+xlim = max(max(abs(modulePcaVaxStats$meanAbTiterDifference)), 1)
+
+ggplot(modulePcaVaxStats, aes(x = meanAbTiterDifference, y = -log10(pValue_DS_vs_TC))) +
+    geom_point(aes(fill = abTiterInDS), size = 3, shape = 21, alpha = 0.8) +
+    # guide lines
+    geom_hline(yintercept = -log10(0.1), linetype = 2, color = "grey50") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+    geom_text_repel(data = top_n(modulePcaVaxStats, -5, pValue_DS_vs_TC), aes(label = module), 
+                      box.padding = 0.5, point.padding = 0.5, segment.color = 'grey50', size = 2) +
+    scale_fill_manual(values = colors$volcano) +
+    labs(x = "Mean ab titer difference of DS against TC", y = "-log10(p)", fill = "Ab Titer\n in DS",
+         title = "Mean ab titer difference DS vs TC in modules") +
+    theme_bw() +
+    xlim(-xlim, xlim)
+  
+ggsave(file = file.path(plotsDir, "supervised_signatures", "modules_pca_volcano.png"), width = 12, height = 5)
+
+
+```
