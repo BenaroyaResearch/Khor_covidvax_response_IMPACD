@@ -554,11 +554,11 @@ ggplot(signatureStats,
   coord_flip() +
   # scale_color_manual(values = colors$volcano) +
   scale_size_continuous(range = c(1, 5)) +
-  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)") +
+  labs(x = "signature", y = "", color = "significance", size = "-log10(p-value)", title = "Observed age effects within supervised signatures") +
   theme_bw() +
   theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
 
-ggsave(file.path(outputDir, "all_signatures_dotplot.pdf"), width = 9, height = 8)
+ggsave(file.path(outputDir, "all_signatures_dotplot.png"), width = 9, height = 8, dpi = 600)
 
 # now with faceting
 ggplot(signatureStats,
@@ -568,14 +568,14 @@ ggplot(signatureStats,
   coord_flip() +
   # scale_color_manual(values = colors$volcano) +
   scale_size_continuous(range = c(1, 5)) +
-  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)") +
+  labs(x = "signature", y = "", color = "significance", size = "-log10(p-value)", title = "Observed age effects within supervised signatures") +
   theme_bw() +
   facet_wrap(~ name, scales = "free", ncol = 5) +
   # remove titles from facets
   theme(strip.text = element_blank())
   # theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
 
-ggsave(file.path(outputDir, "all_signatures_dotplot_faceted.pdf"), width = 19, height = 8)
+ggsave(file.path(outputDir, "all_signatures_dotplot_faceted.png"), width = 19, height = 8, dpi = 600)
 
 ```
 
