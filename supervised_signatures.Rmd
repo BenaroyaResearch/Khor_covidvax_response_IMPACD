@@ -797,7 +797,7 @@ writeData(wb, sheet = "module stats", x = moduleStats)
 addWorksheet(wb, sheetName = "modules")
 writeData(wb, sheet = "modules", x = signatureStats)
 
-saveWorkbook(wb, file = file.path(resultsDir, "supervisedSignatures", "module_results.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = file.path(outputDir, "modules_score_stats.xlsx"), overwrite = TRUE)
 
 ```
 
@@ -825,7 +825,7 @@ ggplot(modulePlotData) +
     guides(color = "none") +
     theme(strip.text.x = element_text(size = 7))
 
-ggsave(file = file.path(plotsDir, "supervised_signatures", "modules_scatter_plots.png"), width = 12, height = 5)
+ggsave(file = file.path(outputDir, "modules_score_scatter_plots.png"), width = 12, height = 5)
 
 
 myTest = function(x, y) {
@@ -864,7 +864,7 @@ ggplot(modulePlotData, aes(x = studyGroup, y = delta, fill = studyGroup)) +
     # expand y axis so that the significance markers are not cut off
     scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
 
-ggsave(file = file.path(plotsDir, "supervised_signatures", "modules_boxplots.png"), width = 12, height = 5)
+ggsave(file = file.path(outputDir, "modules_score_boxplots.png"), width = 12, height = 5)
 
 
 moduleAgingStats$immuneAgeInDS = ifelse(moduleAgingStats$meanAgeDifference > 0 & moduleAgingStats$pValue_DS_vs_TC <= 0.1, "up",
@@ -885,7 +885,7 @@ ggplot(moduleAgingStats, aes(x = meanAgeDifference, y = -log10(pValue_DS_vs_TC))
     theme_bw() +
     xlim(-xlim, xlim)
   
-ggsave(file = file.path(plotsDir, "supervised_signatures", "modules_volcano.png"), width = 12, height = 5)
+ggsave(file = file.path(outputDir, "modules_score_volcano.png"), width = 12, height = 5)
 
 
 ```
