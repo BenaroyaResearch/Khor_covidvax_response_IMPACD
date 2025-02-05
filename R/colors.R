@@ -1,3 +1,19 @@
+# Setup analysis folders
+baseDir = getwd()
+dataDir = file.path(baseDir,'data')
+resultsDir = file.path(baseDir, "results")
+tablesDir = file.path(baseDir, 'tables')
+fcsDir = file.path(baseDir, "fcs_files")
+
+rawCountsDir = file.path(dataDir, "raw_counts")
+processedCountsDir = file.path(dataDir, "counts")
+
+dir.create(dataDir, recursive = T, showWarnings = F)
+dir.create(resultsDir, recursive = T, showWarnings = F)
+dir.create(tablesDir, recursive = T, showWarnings = F)
+dir.create(fcsDir, recursive = T, showWarnings = F)
+dir.create(rawCountsDir, recursive = T, showWarnings = F)
+dir.create(processedCountsDir, recursive = T, showWarnings = F)
 
 # Colors ---------------------------------------------------------------
 colors = c()

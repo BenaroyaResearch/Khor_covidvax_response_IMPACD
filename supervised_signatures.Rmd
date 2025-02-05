@@ -13,24 +13,12 @@ editor_options:
 ---   
 
 ```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
-baseDir = getwd()
-dataDir = file.path(baseDir,'data')
-plotsDir = file.path(baseDir,'plots')
-resultsDir = file.path(baseDir, 'results')
-tablesDir = file.path(baseDir, 'tables')
-fcsDir = file.path(baseDir, "fcs_files")
+source("R/colors.R") # load project wide settings, such as colors, folder structure etc
 
-# subdirectories
-rawCountsDir = file.path(dataDir, "raw_counts")
-processedCountsDir = file.path(dataDir, "counts")
-
-dir.create(dataDir, recursive = T, showWarnings = F)
-dir.create(plotsDir, recursive = T, showWarnings = F)
+# analysis subfolder
+resultsDir = file.path(resultsDir, "supervised_signatures")
 dir.create(resultsDir, recursive = T, showWarnings = F)
-dir.create(tablesDir, recursive = T, showWarnings = F)
-dir.create(fcsDir, recursive = T, showWarnings = F)
-dir.create(rawCountsDir, recursive = T, showWarnings = F)
-dir.create(processedCountsDir, recursive = T, showWarnings = F)
+
 ```
 
 ```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
@@ -75,7 +63,7 @@ load(file = file.path("data/CyTOF_gates.Rdata"))
 ## Get signatures
 
 ```{r get signatures}
-signatures = read.csv("tables/supervised_signatures.csv", header = T)
+signatures = read.csv(file.path(tablesDir, "supervised_signatures.csv"), header = T)
 ```
 
 ## Validate signatures
@@ -369,9 +357,6 @@ emm_options("msg.interaction" = TRUE)
 close(pb)
  
 
-
-  
-
 stats$significant = stats$p.value < 0.05
 stats$idxInTables = stats$subset
   
@@ -436,20 +421,18 @@ signatureStats$subset <- str_replace(
 )
 str_detect(signatureStats$subset, pattern)
 
-write.csv(signatureStats, file = file.path(resultsDir, "supervisedSignatures", "CyTOF_signatures_stats.csv"), row.names = FALSE)
-
+write.csv(signatureStats, file = file.path(resultsDir, "signatures_stats.csv"), row.names = FALSE)
 
 ```
 
 ## Plot by signature data set
 
-```{r colors}
-source("R/colors.R")
-
-```
 
 ## Scatter plots
 ```{r loop over the signatures}
+
+outputDir = file.path(resultsDir, "age_effects")
+dir.create(outputDir, showWarnings = FALSE)
 
 # This code is adapted from the plotAgeTrends function in the CyTOF analysis script
 ageAtDraw = range(design$ageAtDraw)
@@ -535,7 +518,7 @@ for (source in signatureStats$name) {
   
   ggscatterplot
   
-  filePath = file.path(plotsDir, "supervised_signatures", paste0(str_replace_all(source, "/", "-"), "_age_trends.pdf") )
+  filePath = file.path(outputDir, paste0(str_replace_all(source, "/", "-"), "_age_trends.png") )
   
   ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
   
@@ -575,7 +558,7 @@ ggplot(signatureStats,
   theme_bw() +
   theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
 
-ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot.pdf"), width = 9, height = 8)
+ggsave(file.path(outputDir, "all_signatures_dotplot.pdf"), width = 9, height = 8)
 
 # now with faceting
 ggplot(signatureStats,
@@ -592,7 +575,7 @@ ggplot(signatureStats,
   theme(strip.text = element_blank())
   # theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
 
-ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot_faceted.pdf"), width = 19, height = 8)
+ggsave(file.path(outputDir, "all_signatures_dotplot_faceted.pdf"), width = 19, height = 8)
 
 ```
 
