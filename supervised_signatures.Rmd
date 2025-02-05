@@ -1459,7 +1459,7 @@ addWorksheet(wb, sheetName = "signatures")
 writeData(wb, sheet = "signatures", x = signatureStatsVaxResponse)
 
 dir.create(file.path(resultsDir, "supervisedSignatures", "vaccine_response"), showWarnings = FALSE)
-saveWorkbook(wb, file = file.path(resultsDir, "supervisedSignatures", "vaccine_response", "module_pca_results.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, file = file.path(outputDir, "module_pca_results.xlsx"), overwrite = TRUE)
 ```
 
 ### Visualizations
@@ -1492,7 +1492,7 @@ ggplot(modulePcaPlotDataVax) +
     guides(color = "none") +
     theme(strip.text.x = element_text(size = 7))
 
-ggsave(file = file.path(plotsDir, "supervised_signatures", "vaccine_response", "modules_pca_scatter_plots.png"), width = 12, height = 5)
+ggsave(file = file.path(outputDir, "modules_pca_scatter_plots.png"), width = 12, height = 5)
 
 
 myTest = function(x, y) {
@@ -1531,7 +1531,7 @@ ggplot(modulePcaPlotDataVax, aes(x = studyGroup, y = delta, fill = studyGroup)) 
     # expand y axis so that the significance markers are not cut off
     scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
 
-ggsave(file = file.path(plotsDir, "supervised_signatures", "vaccine_response", "modules_pca_boxplots.png"), width = 12, height = 5)
+ggsave(file = file.path(outputDir, "modules_pca_boxplots.png"), width = 12, height = 5)
 
 modulePcaVaxResponseStats$abTiterInDS = ifelse(modulePcaVaxResponseStats$meanAbTiterDifference > 0 & modulePcaVaxResponseStats$pValue_DS_vs_TC <= 0.1, "up",
                                         ifelse(modulePcaVaxResponseStats$meanAbTiterDifference < 0 & modulePcaVaxResponseStats$pValue_DS_vs_TC <= 0.1, "down",
@@ -1551,7 +1551,7 @@ ggplot(modulePcaVaxResponseStats, aes(x = meanAbTiterDifference, y = -log10(pVal
     theme_bw() +
     xlim(-xlim, xlim)
   
-ggsave(file = file.path(plotsDir, "supervised_signatures", "modules_pca_volcano.png"), width = 6, height = 5)
+ggsave(file = file.path(outputDir, "modules_pca_volcano.png"), width = 6, height = 5)
 
 
 ```
