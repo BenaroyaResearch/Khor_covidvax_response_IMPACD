@@ -1088,3 +1088,340 @@ ggsave(file = file.path(plotsDir, "supervised_signatures", "modules_pca_volcano.
 
 
 ```
+
+# Vaxine response
+
+```{r get vaxine response data}
+abTiterData = read.csv(file.path(tablesDir, "donorIds_and_abTiter.csv"))
+
+design = merge(design, abTiterData, by = "khorLabId", all.x = TRUE)
+
+```
+
+## Test the individual subsets
+```{r test the individual subsets}
+
+modelsVaxResponse = list()  
+
+for (iSubset in 1:nrow(signaturesCyTOF)) {
+    idx = signaturesCyTOF$idxInTables[iSubset]
+    
+    data = data.frame(sampleName = colnames(pctModelCyTOF),
+                  pctParent = as.numeric(pctModelCyTOF[idx,]),
+                  count = as.numeric(popCountsCyTOF[idx,]),
+                  weights = as.numeric(weights[idx,])
+    )
+    
+    if (all(is.na(data$pctParent)) | all(data$pctParent == 0) | all(data$pctParent == 100)) {
+        next
+    }
+    
+    data = merge(data, design, by.x = "sampleName", by.y = "sampleName")
+    
+    modelsVaxResponse[[as.character(idx)]] = glm(abTiter_T3 ~ studyGroup * pctParent * sex, data = data, weights = data$weights)
+    
+}
+
+
+
+modelsVaxResponse[[1]]
+
+stats = c()
+AICs = c()
+
+i = 0
+pb = txtProgressBar(min = i, max = length(models), style = 3)
+emm_options("msg.interaction" = FALSE)
+for (subset_ in names(modelsVaxResponse)) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    trends = emtrends(modelsVaxResponse[[subset_]], 
+                           ~ studyGroup, 
+                           var = "pctParent")
+    
+    trends = test(trends)
+    
+    trends$idxInTables = subset_
+    
+    stats = rbind(stats, trends)
+    
+    AICs = c(AICs, AIC(modelsVaxResponse[[subset_]]))
+}
+emm_options("msg.interaction" = TRUE)
+close(pb)
+ 
+
+stats$significant = stats$p.value < 0.05
+  
+# generate the summary stats (number of cells etc)
+summaryStats = c()
+for (iRow in 1:nrow(stats)) {
+    stats_ = stats[iRow,]
+    
+    studyGroup_ = stats_$studyGroup
+    
+    study_samples = dplyr::filter(design, studyGroup == studyGroup_)$sampleName
+    
+    counts_study = popCountsCyTOF[stats_$idxInTables , study_samples]
+    pctParent_study = pctModelCyTOF[stats_$idxInTables, study_samples]
+    weights_study = weights[stats_$idxInTables, study_samples]
+    
+    # calculate the median and sd of the counts
+    # we have to make sure that we do this based on only the samples that had a 
+    # nonzero count in the parent population (which is what we use the weights for)
+
+    study_idx = weights_study > 0
+    
+    counts_study_subset = as.numeric(counts_study[, study_idx])
+    pctParent_study_subset = as.numeric(pctParent_study[, study_idx])
+    
+    stats_$medianCounts =   median(counts_study_subset)
+    stats_$meanCounts =     mean(counts_study_subset)
+    stats_$sdCounts =       sd(counts_study_subset)
+    
+    stats_$medianPctParent = median(pctParent_study_subset)
+    stats_$meanPctParent =   mean(pctParent_study_subset)
+    stats_$sdPctParent =     sd(pctParent_study_subset)
+      
+    
+    #merge into stats
+    summaryStats = rbind(summaryStats, stats_)
+}
+
+summaryStats = dplyr::select(summaryStats, studyGroup, idxInTables, medianCounts, meanCounts, sdCounts, medianPctParent, meanPctParent, sdPctParent)
+
+stats = merge(stats, summaryStats, by = c("studyGroup", "idxInTables"))
+
+
+# merge with the signatures
+signatureStatsVaxResponse = merge(signaturesCyTOF, 
+                       dplyr::filter(stats, studyGroup == "TC") %>% dplyr::select(-c(studyGroup, SE, df, t.ratio) ), 
+                       by.x = "idxInTables", by.y = "idxInTables", all.x = TRUE)
+
+signatureStatsVaxResponse = merge(signatureStatsVaxResponse, 
+                       dplyr::filter(stats, studyGroup == "DS") %>% dplyr::select(-c(studyGroup, SE, df, t.ratio) ), 
+                       by.x = "idxInTables", by.y = "idxInTables", all.x = TRUE,
+                       suffixes = c(".TC", ".DS"))
+
+pattern <- "Q2: 155Gd_CD62L\\+ , 167Er_CD27\\+ and Q3: 155Gd_CD62L\\+ , 167Er_CD27-"
+signatureStatsVaxResponse$subset <- str_squish(signatureStatsVaxResponse$subset)
+str_detect(signatureStatsVaxResponse$subset, pattern)
+signatureStatsVaxResponse$subset <- str_replace(
+  signatureStatsVaxResponse$subset,
+  pattern,
+  "CD62+"
+)
+str_detect(signatureStatsVaxResponse$subset, pattern)
+
+write.csv(signatureStatsVaxResponse, file = file.path(resultsDir, "supervisedSignatures", "CyTOF_signatures_stats_vax_response.csv"), row.names = FALSE)
+
+```
+
+
+## Scatter plots
+```{r loop over the signatures}
+
+for (source in unique(signatureStatsVaxResponse$name)) {
+  plotTitle = paste0("AbTiter response in ", source)
+  
+  signatureStatsVaxResponse_ = signatureStatsVaxResponse[signatureStatsVaxResponse$name == source,]
+  
+  pctParent_ = pctModelCyTOF[signatureStatsVaxResponse_$idxInTables, ]
+  pctParent_ = as.data.frame(pctParent_)
+  pctParent_$subset = rownames(pctParent_)
+  pctParent_ = tidyr::gather(pctParent_, key = "sampleName", value = "pctParent", -subset)
+  pctParent_ = merge(pctParent_, design, by.x = "sampleName", by.y = "sampleName")
+
+  pctParent_$weights = NA
+  
+  pctParent_ = merge(pctParent_, dplyr::select(signatureStatsVaxResponse_, idxInTables, signature = subset) , by.x = "subset", by.y = "idxInTables")
+  
+  # get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
+  for (subset_ in unique(pctParent_$subset)) {
+    pctParent_$weights[pctParent_$subset == subset_] = unlist(parentCountsCyTOF[subset_, match(pctParent_$sampleName[pctParent_$subset == subset_], colnames(parentCountsCyTOF))])
+  }
+  
+  pctParent_ = dplyr::filter(pctParent_, !is.na(weights), weights > 0)
+  
+  
+  # add predictions and trends
+  predictions = c()
+  emm_options("msg.interaction" = FALSE)
+  
+  studyGroup_ = "TC"
+  
+  nCols = ceiling(sqrt(length(unique(signatureStatsVaxResponse_$subset))))
+  height_ = 2*nCols + 0.5
+  width_ = 4*nCols
+      
+  for (subset_ in unique(signatureStatsVaxResponse_$idxInTables)) {
+    if (is.na(signatureStatsVaxResponse_$p.value.TC[signatureStatsVaxResponse_$idxInTables == subset_])) { next }
+    if (signatureStatsVaxResponse_$p.value.TC[signatureStatsVaxResponse_$idxInTables == subset_] > 0.05) { next }
+    
+    pctParent_vec = dplyr::filter(pctParent_, subset == subset_)$pctParent
+    pctParent_vec = seq(min(pctParent_vec), max(pctParent_vec), 1)
+    
+    predictions_ = emmeans(modelsVaxResponse[[as.character(subset_)]], 
+                           ~ studyGroup * pctParent, cov.reduce = mean,
+                           at = list(pctParent = pctParent_vec, 
+                                     studyGroup = studyGroup_)
+    )
+    
+    predictions_ = as.data.frame(predictions_)
+    predictions_$subset = subset_
+    predictions_ = dplyr::rename(predictions_, abTiter_T3 = emmean)
+    predictions = rbind(predictions, predictions_)
+  }
+  emm_options("msg.interaction" = TRUE)
+
+  ggscatterplot = ggplot(pctParent_) 
+
+  
+  if (!is.null(predictions)) {
+     predictions = merge(predictions, dplyr::select(signatureStatsVaxResponse_, idxInTables, signature = subset) , by.x = "subset", by.y = "idxInTables")
+     
+     predictions$abTiter_T3[predictions$abTiter_T3 > 150] = 150
+     predictions$abTiter_T3[predictions$abTiter_T3 < 0] = 0
+     predictions$upper.CL[predictions$upper.CL > 150] = 150
+     predictions$upper.CL[predictions$upper.CL < 0] = 0
+     predictions$lower.CL[predictions$lower.CL < 0] = 0
+      predictions$lower.CL[predictions$lower.CL > 150] = 150
+     
+      ggscatterplot = ggscatterplot + 
+        # add the prediction data
+        geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+        geom_line(data = predictions, aes(x = pctParent, y = abTiter_T3, color = studyGroup), linewidth = 1, linetype = 4)
+  }
+ 
+  ggscatterplot = ggscatterplot + 
+    geom_point(aes(fill = studyGroup, x = pctParent, y = abTiter_T3), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ signature, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "pctParent", y = "Ab Titer at T3", fill = "study group",
+         title = plotTitle ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+  
+  ggscatterplot
+  
+  filePath = file.path(plotsDir, "supervised_signatures", "vaccine_response", paste0(str_replace_all(source, "/", "-"), "_ab_titer_responses.png") )
+  
+  ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
+  
+}
+
+```
+
+
+## Dot plots
+
+```{r make dotplots}
+signatureStats$color = ifelse(signatureStats$p.value.TC < 0.05, "significant", "ns")
+signatureStats$color[is.na(signatureStats$p.value.TC)] = "too few cells"
+
+signatureStats$color = factor(signatureStats$color, levels = c("significant", "ns", "too few cells"))
+
+signatureStats$size = -log10(signatureStats$p.value.TC)
+signatureStats$size[is.na(signatureStats$p.value.TC)] = min(-log10(signatureStats$p.value.TC), na.rm = TRUE)
+
+pattern <- "Q2: 155Gd_CD62L\\+ , 167Er_CD27\\+ and Q3: 155Gd_CD62L\\+ , 167Er_CD27-"
+signatureStats$subset <- str_squish(signatureStats$subset)
+str_detect(signatureStats$subset, pattern)
+signatureStats$subset <- str_replace(
+  signatureStats$subset,
+  pattern,
+  "CD62+"
+)
+
+ggplot(signatureStats,
+                  aes(x = subset, y = name, fill = color, size = size)) + 
+  geom_point(shape = 21, color = "black") +
+  scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey", "too few cells" = "black")) +
+  coord_flip() +
+  # scale_color_manual(values = colors$volcano) +
+  scale_size_continuous(range = c(1, 5)) +
+  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+
+ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot.pdf"), width = 9, height = 8)
+
+# now with faceting
+ggplot(signatureStats,
+                  aes(x = subset, y = name, fill = color, size = size)) + 
+  geom_point(shape = 21, color = "black") +
+  scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey", "too few cells" = "black")) +
+  coord_flip() +
+  # scale_color_manual(values = colors$volcano) +
+  scale_size_continuous(range = c(1, 5)) +
+  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)") +
+  theme_bw() +
+  facet_wrap(~ name, scales = "free", ncol = 5) +
+  # remove titles from facets
+  theme(strip.text = element_blank())
+  # theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+
+ggsave(file.path(plotsDir, "supervised_signatures", "all_signatures_dotplot_faceted.pdf"), width = 19, height = 8)
+
+```
+
+## Venn diagram
+
+```{r make venn diagram}
+library(VennDiagram)
+
+total_rows <- nrow(signatureStats)
+significant_rows <- sum(signatureStats$significant.TC, na.rm = TRUE)
+too_small_rows <- sum(is.na(signatureStats$significant.TC))
+
+pct = round(significant_rows / total_rows * 100, 0)
+
+venn_plot <- draw.pairwise.venn(
+  area1 = total_rows,                 # Total number of rows
+  area2 = significant_rows,           # Number of significant rows
+  cross.area = significant_rows,      # All significant rows are part of the total rows
+  category = c(paste0(pct, "% recovery of significance"), ""),
+  fill = c("lightgrey", "#E02A1B"),
+  alpha = 0.5,
+  label.col = c("black", "black", "black"),
+  cex = 2,                            # Text size
+  cat.cex = 1.5,                      # Category label size
+  cat.pos = c(0, 180),                # Label positions
+  cat.dist = c(0.03, 0.03)            # Distance of labels from circles
+)
+
+pdf(file = file.path(plotsDir, "supervised_signatures", "all_signatures_venn.pdf"), width = 5, height = 5)
+grid.draw(venn_plot)
+dev.off()
+
+# Create the three-circle Venn diagram
+grid.newpage()
+venn_plot <- draw.triple.venn(
+  area1 = total_rows,                 # Total number of rows
+  area2 = significant_rows,           # Number of significant rows
+  area3 = too_small_rows,             # Number of rows with too few cells
+  n12 = significant_rows,             # Overlap between total and significant
+  n23 = 0,                            # Overlap between significant and too small rows
+  n13 = too_small_rows,                            # Overlap between total and too small rows
+  n123 = 0,                           # Overlap of all three sets (if applicable)
+  category = c(paste0("Total signatures: ", total_rows), "significant", "too small"),
+  fill = c("lightgrey", "#E02A1B", "black"),
+  alpha = 0.5,
+  label.col = "black",
+  cex = 2,                            # Text size for counts
+  cat.cex = 1.5,                      # Text size for labels
+  cat.pos = c(-10, 0, 0),            # Adjust positions of labels
+  cat.dist = c(0.05, -0.1, -0.1)      # Adjust distance of labels
+)
+
+# Save the Venn diagram to a file
+pdf(file = file.path(plotsDir, "supervised_signatures", "all_signatures_venn_with_small.pdf"), width = 5, height = 5)
+grid.draw(venn_plot)
+dev.off()
+
+```
