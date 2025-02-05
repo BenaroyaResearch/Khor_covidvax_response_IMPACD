@@ -1334,7 +1334,7 @@ run_age_analysis = function(cellSubset) {
   #   
 }
 
-modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, plotDir, cellSubset = "Subset", targetFolder = NULL, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05) {
+modelImmuneAge = function(ageTrends, design, pctParent, parentCounts, colors, plotDir, cellSubset = "Subset", refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05) {
   # Find the subsets that have shown a trend between age and pctParent
   ageTrends = dplyr::filter(ageTrends, studyGroup == refGroup, fdr <= fdrCutoff)
   

@@ -604,7 +604,7 @@ venn_plot <- draw.pairwise.venn(
   cat.dist = c(0.03, 0.03)            # Distance of labels from circles
 )
 
-pdf(file = file.path(plotsDir, "supervised_signatures", "all_signatures_venn.pdf"), width = 5, height = 5)
+png(file = file.path(outputDir, "all_signatures_venn.png"), width = 5, height = 5, units = "in", res = 300)
 grid.draw(venn_plot)
 dev.off()
 
@@ -629,7 +629,7 @@ venn_plot <- draw.triple.venn(
 )
 
 # Save the Venn diagram to a file
-pdf(file = file.path(plotsDir, "supervised_signatures", "all_signatures_venn_with_small.pdf"), width = 5, height = 5)
+png(file = file.path(outputDir, "all_signatures_venn_with_small.png"), width = 5, height = 5, units = "in", res = 300)
 grid.draw(venn_plot)
 dev.off()
 
@@ -643,8 +643,6 @@ dev.off()
 # rename a few things so that it works better with the existing function
 stats$subset = as.character(stats$subset)
 stats$fdr = stats$p.value
-
-plotDir = file.path(plotsDir, "supervised_signatures")
 
 signatureSetsToUse = list("Alpert", "Unfiltered, 6-cluster", "Unfiltered, 10-cluster", "DS-filtered, 7-cluster", "DS-filtered, 10-cluster", "FluVax", c("FluVax", "Flu2", "Flu3"))
 
@@ -666,7 +664,7 @@ for (signatureSet in signatureSetsToUse) {
   
   cellSubset = paste0(signatureSet, collapse = "_")
 
-  immuneAging_ = modelImmuneAge(stats_, design, pctModelCyTOF_, parentCountsCyTOF_, colors, plotDir, cellSubset = cellSubset, targetFolder = plotDir, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05)
+  immuneAging_ = modelImmuneAge(stats_, design, pctModelCyTOF_, parentCountsCyTOF_, colors, outputDir, cellSubset = cellSubset, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05)
   
   immuneAging[[cellSubset]] = immuneAging_
 }
@@ -699,7 +697,8 @@ ggplot(plotData_, aes(x = meanAgeDifference, y = -log10(pValue_DS_vs_TC))) +
     theme_bw() +
     xlim(-xlim, xlim)
 
-ggsave(file = file.path(plotsDir, "supervised_signatures", "immune_age_volcano_for_subsets.pdf"), width = 7, height = 5)
+ggsave(file = file.path(outputDir, "immune_age_volcano_for_subsets.png"), width = 7, height = 5, dpi = 300)
+
 
 
 ```
