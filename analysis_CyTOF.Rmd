@@ -1,0 +1,142 @@
+---
+title: "Covid vax response - T cells IMPACD and analysis"
+author: "Stephan Pribitzer"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+editor_options: 
+  chunk_output_type: console
+---   
+
+```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
+baseDir = getwd()
+dataDir = file.path(baseDir,'data')
+plotsDir = file.path(baseDir,'plots')
+resultsDir = file.path(baseDir, 'results')
+tablesDir = file.path(baseDir, 'tables')
+fcsDir = file.path(baseDir, "fcs_files")
+
+dir.create(dataDir, recursive = T, showWarnings = F)
+dir.create(plotsDir, recursive = T, showWarnings = F)
+dir.create(resultsDir, recursive = T, showWarnings = F)
+dir.create(tablesDir, recursive = T, showWarnings = F)
+dir.create(fcsDir, recursive = T, showWarnings = F)
+```
+
+```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
+library(tidyverse)
+library(data.table)
+library(knitr)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+library(ggrepel)
+
+library(readxl) # open excels
+library(circlize) # color gradients
+
+# library(flowWorkspace)
+# library(CytoML)
+# library(IMPACD)
+
+library(UpSetR)
+library(tidyverse)
+library(betareg)
+library(limma)
+library(emmeans)
+library(circlize)
+library(ComplexHeatmap)
+library(openxlsx)
+library(VennDiagram)
+```
+
+```{r knitr defaults}
+# opts_chunk$set(fig.width=6, fig.height=4.0, cache = TRUE, echo=FALSE, warning=FALSE, message=FALSE, results='hide')
+opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=FALSE, fig.align = 'center')
+
+```
+
+# Setup colors
+
+```{r load data}
+
+colors = c()
+
+# colors$heatmap = colorRamp2(c(-4, 0, 4), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
+
+col_fun = colorRamp2(c(-3, 0, 3), c("#2166AC", "white", "#B2182B")) # colors for the heatmap
+colors$heatmap = col_fun
+
+colors$studyGroup = c("#40A184", "#E0795C")
+colors$studyGroup = c("black", "#E6847D")
+names(colors$studyGroup) = c("Control", "Down Syndrome")
+
+# colors$studyGroupShort = c("#40A184", "#E0795C")
+colors$studyGroupShort = c("black", "#E6847D")
+names(colors$studyGroupShort) = c("TC", "DS")
+
+# colors$condition = c("#60B1F5", "#F5A01D", "#89F572", "#A0488B")
+# names(colors$condition) = unique(design$condition)
+# 
+# colors$timePoint = c("#CCEDE7", "#8AA19D", "#6D7F7B")
+# names(colors$timePoint) = sort(unique(design$timePoint))
+
+colors$sex = c("#F0A8A8", "#60B1F5")
+names(colors$sex) = c("female", "male")
+
+colors$compartment = c("#D5EFD3", "#EFD2B9")
+names(colors$compartment) = c("global", "antigen_specific")
+
+colors$volcano = c("#2166AC", "#B2182B", "#E7E7E7")
+names(colors$volcano) = c("down", "up", "ns")
+
+# make a color map ageAtDraw
+# colors$ageAtDraw = colorRamp2(c(min(design$ageAtDraw), max(design$ageAtDraw)), c("#E7E7E7", "#818181")) # colors for the heatmap
+colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for the heatmap
+```
+
+# Run DS vs TC comparisons
+
+```{r load functions and figure out files}
+
+source("R/cytof_analysis.R")
+
+# list all R data files in data/counts
+files = list.files("data/counts", pattern = ".Rdata", full.names = T)
+# issues: 66, 67, 
+for (iFile in 1:length(files) ) {
+  file = files[iFile]
+  # extract the name of the file, without the path and extension
+  name = gsub("data/counts/", "", file)
+  name = gsub(".Rdata", "", name)
+  
+  run_DS_vs_TC(name)
+  
+}
+
+```
+
+# Aging
+```{r run aging analyses}
+source("cytof_functions.R")
+
+# list all R data files in data/counts
+files = list.files("data/counts", pattern = ".Rdata", full.names = T)
+
+
+for (iFile in 1:length(files) ) {
+# for (iFile in 30 ) {
+  file = files[iFile]
+  # extract the name of the file, without the path and extension
+  name = gsub("data/counts/", "", file)
+  name = gsub(".Rdata", "", name)
+  
+  run_age_analysis(name)
+}
+
+```
+
