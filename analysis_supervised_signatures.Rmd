@@ -13,7 +13,7 @@ editor_options:
 ---   
 
 ```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
-source("R/colors.R") # load project wide settings, such as colors, folder structure etc
+source("R/project_settings.R") # load project wide settings, such as colors, folder structure etc
 
 # analysis subfolder
 resultsDir = file.path(resultsDir, "supervised_signatures")
@@ -1329,7 +1329,7 @@ ggplot(signatureStatsVaxResponse,
   coord_flip() +
   # scale_color_manual(values = colors$volcano) +
   scale_size_continuous(range = c(1, 5)) +
-  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)") +
+  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)", title = "Vax response effects within module subsets") +
   theme_bw() +
   theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
 
@@ -1343,7 +1343,7 @@ ggplot(signatureStatsVaxResponse,
   coord_flip() +
   # scale_color_manual(values = colors$volcano) +
   scale_size_continuous(range = c(1, 5)) +
-  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)") +
+  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)", title = "Vax response effects within module subsets") +
   theme_bw() +
   facet_wrap(~ name, scales = "free", ncol = 5) +
   # remove titles from facets
