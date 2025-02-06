@@ -13,24 +13,7 @@ editor_options:
 ---   
 
 ```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
-baseDir = getwd()
-dataDir = file.path(baseDir,'data')
-plotsDir = file.path(baseDir,'plots')
-resultsDir = file.path(baseDir, 'results')
-tablesDir = file.path(baseDir, 'tables')
-fcsDir = file.path(baseDir, "fcs_files")
-
-# subdirectories
-rawCountsDir = file.path(dataDir, "raw_counts")
-processedCountsDir = file.path(dataDir, "counts")
-
-dir.create(dataDir, recursive = T, showWarnings = F)
-dir.create(plotsDir, recursive = T, showWarnings = F)
-dir.create(resultsDir, recursive = T, showWarnings = F)
-dir.create(tablesDir, recursive = T, showWarnings = F)
-dir.create(fcsDir, recursive = T, showWarnings = F)
-dir.create(rawCountsDir, recursive = T, showWarnings = F)
-dir.create(processedCountsDir, recursive = T, showWarnings = F)
+source("R/project_settings.R")
 ```
 
 ```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
