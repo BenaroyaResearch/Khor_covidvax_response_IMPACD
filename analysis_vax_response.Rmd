@@ -43,7 +43,7 @@ library(VennDiagram)
 # opts_chunk$set(fig.width=6, fig.height=4.0, cache = TRUE, echo=FALSE, warning=FALSE, message=FALSE, results='hide')
 opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=FALSE, fig.align = 'center')
 
-source("R/colors.R")
+source("R/project_settings.R")
 
 resultsDir = file.path(resultsDir, "vax_response", "abTiter_modeling")
 dir.create(resultsDir, recursive = T)
