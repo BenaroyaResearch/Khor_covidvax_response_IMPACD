@@ -45,7 +45,475 @@ opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=F
 
 source("R/project_settings.R")
 
-resultsDir = file.path(resultsDir, "vax_response", "abTiter_modeling")
+resultsDir = file.path(resultsDir, "vax_response", "discovery")
 dir.create(resultsDir, recursive = T)
+
+```
+
+
+```{r get abTiter and time point info}
+abTiterData = read.csv(file.path(tablesDir, "donorIds_and_abTiter.csv")) # this file was generated with model_vax_response.Rmd
+timePoints = read.csv(file.path(tablesDir, "timePoints.csv"))
+```
+
+# Modeling
+```{r }
+
+# list all R data files in data/counts
+files = list.files("data/counts", pattern = ".Rdata", full.names = T)
+# issues: 66, 67, 
+for (iFile in 1:length(files) ) {
+  file = files[iFile]
+  # extract the name of the file, without the path and extension
+  name = gsub("data/counts/", "", file)
+  name = gsub(".Rdata", "", name)
+  
+  break
+  
+}
+
+
+# code that is currently not needed:
+# fix nodes for the BCells 
+# for some reason, something must have gone wrong here with the nodes (modifiers and terminal node and depth...), so I am going to fix this here
+nodes$depth = str_count(nodes$pathInCompartment, "\\/") + 1
+pathing = str_split(str_remove(nodes$pathInCompartment, '^/'), "/", simplify = TRUE)
+for (i_modifier in 1:2 ){
+    column_name = paste0("modifier", "_", i_modifier)
+    
+    nodes[[column_name]] = ""
+    
+    idx = which(nodes$depth>i_modifier)
+    
+    nodes[idx, column_name] = pathing[cbind(idx, i_modifier + 1)]
+}
+
+```
+
+
+```{r the helper functions}
+runAbTiterModel = function(pctParent, popCounts, weights, design, family = "gaussian", includeSex = T, cutOff = 10) {
+  #'@title runModel
+  #'@description This function runs a linear model on the CyTOF data. It uses the pctParent, popCounts, weights and design data to fit a linear model using age, sex, and studyGroup as covariates. The function returns a list of models. Fits are only returned for subsets where the median count of at least on study group is greater than the cutOff.
+  #'@param pctParent Matrix of percent parent data, with rows corresponding to subsets and columns corresponding to samples.
+  #'@param popCounts Matrix of population counts, with rows corresponding to subsets and columns corresponding to samples.
+  #'@param weights Matrix of weights (parent counts), with rows corresponding to subsets and columns corresponding to samples.
+  #'@param design Table with meta data
+  #'@param family Modeling family
+  #'@param cutOff Optional (default = 10), minimum median count for a subset to be included in the analysis
+  #'@return A list of fits.
+  
+  models = list()
+    
+  message("Running linear model using ", family, " response for AbTiter at T3 for ", nrow(pctParent), " subsets")
+  
+  pb <- txtProgressBar(min = 0, max = nrow(pctParent), style = 3)
+  i = 0
+  
+  zeroCounts = c()
+  
+  for (subset_ in row.names(pctParent)) {
+    # update the progress bar
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    data = data.frame(sampleName = colnames(pctParent),
+                      pctParent = as.numeric(pctParent[subset_,]),
+                      count = as.numeric(popCounts[subset_,]),
+                      weights = as.numeric(weights[subset_,])
+    )
+    
+    data = merge(data, design, by.x = "sampleName", by.y = "sampleName")
+    # summarize data, get median for count by studygroup
+    medianCount = data %>%
+      group_by(studyGroup) %>%
+      summarize(medianCount = median(count))
+    
+    if (!any(medianCount$medianCount >= cutOff)) {
+      zeroCounts = c(zeroCounts, subset_)
+      next
+    }
+    
+    if (sum(data$pctParent, na.rm = T) == 0) {
+      zeroCounts = c(zeroCounts, subset_)
+      next
+    }
+    
+    
+    
+    if (family == "gaussian") {
+      data$weights[data$weights == 0] = 1e-10
+      
+      # if (includeSex) {
+      #   fit = glm(pctParent ~ studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
+      # } else {
+        fit = glm(abTiter_T3 ~ studyGroup * pctParent, data = data, weights = data$weights)
+      # }
+      
+    } else if (family == "binomial") {
+      
+      # # have to think about the weights - with a binomial model, they have to be integers (correspond to the "number of trials")
+      # data$weights = round(data$weights)
+      # data$weights = as.integer(data$weights)
+      # 
+      # data$pctParent = data$pctParent/100
+      # fit = glm(pctParent ~ studyGroup*sex*ageAtDraw, data = data, weights = data$weights, family = binomial(link = "logit"))
+    } else if (family == "beta") {
+      # need to implement beta
+      # this might help with including that + random effect even maybe?
+      # https://www.reddit.com/r/rstats/comments/16azcem/family_choice_for_glm_with_01_dependent_variable/
+    }
+    
+    models[[subset_]] = fit
+    
+  }
+  # close the progress bar
+  close(pb)
+  
+  return(models)
+}
+
+testVaxResponse = function(models, subsets, design, pctParent, popCounts, weights) {
+  
+  # Message
+  message("Testing for effects of vax response in ", length(models), " subsets")
+  
+  stats = c()
+  pb <- txtProgressBar(min = 0, max = length(models), style = 3)
+  i = 0
+  emm_options("msg.interaction" = FALSE)
+  AICs = c()
+  for (subset_ in names(models)) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    # try to run model, if it fails, add an empty line for stats
+    tryCatch({
+        trends <- emtrends(models[[subset_]], 
+                           ~ studyGroup, 
+                           var = "pctParent")
+    
+      trends = test(trends)
+      
+      trends$subset = subset_
+      
+    }, error = function(e) {
+      print(subset_)
+      trends = data.frame(subset = subset_)
+    })
+    
+    stats = rbind(stats, trends)
+    
+    AICs = c(AICs, AIC(models[[subset_]]))
+  
+    
+  }
+  # close the progress bar
+  close(pb)
+  
+  emm_options("msg.interaction" = TRUE)
+  
+  names(AICs) = names(models)
+  stats = merge(stats, subsets, by = "subset")
+  
+  
+  stats$comparison = paste0(stats$studyGroup, " ab Titer effect")
+  comparisons = unique(stats$comparison)
+  
+  
+  message("Calculating summary statistics")
+  summaryStats = c()
+  
+  pb <- txtProgressBar(min = 0, max = length(comparisons), style = 3)
+  i = 0
+  
+  summaryStats = c()
+  for (comparison_ in comparisons) {
+    stats_ = stats %>% 
+      dplyr::filter(comparison == comparison_) %>%
+      dplyr::select(comparison, subset, studyGroup)
+    
+    studyGroup_ = unique(stats_$studyGroup)
+    
+    study_samples = dplyr::filter(design, studyGroup == studyGroup_)$sampleName
+    
+    counts_study = popCounts[stats_$subset , study_samples]
+    pctParent_study = pctParent[stats_$subset, study_samples]
+    weights_study = weights[stats_$subset, study_samples]
+    
+    # calculate the median and sd of the counts
+    # we have to make sure that we do this based on only the samples that had a 
+    # nonzero count in the parent population (which is what we use the weights for)
+    for (iSubset in 1:nrow(stats_) ) {
+      study_idx = weights_study[iSubset, ] > 0
+      
+      counts_study_subset = as.numeric(counts_study[iSubset, study_idx])
+      pctParent_study_subset = as.numeric(pctParent_study[iSubset, study_idx])
+      
+      stats_$medianCounts[iSubset] =   median(counts_study_subset)
+      stats_$meanCounts[iSubset] =     mean(counts_study_subset)
+      stats_$sdCounts[iSubset] =       sd(counts_study_subset)
+      
+      stats_$medianPctParent[iSubset] = median(pctParent_study_subset)
+      stats_$meanPctParent[iSubset] =   mean(pctParent_study_subset)
+      stats_$sdPctParent[iSubset] =     sd(pctParent_study_subset)
+      
+    }
+    
+    #merge into stats
+    summaryStats = rbind(summaryStats, stats_)
+    i = i + 1
+    setTxtProgressBar(pb, i)
+  }
+  
+  close(pb)
+  
+  summaryStats = dplyr::select(summaryStats, -studyGroup)
+  
+  stats = merge(stats, summaryStats, by = c("comparison", "subset"))
+  
+  stats = multipleTestCorrection(stats)
+  
+  return(stats)
+}
+
+makeAbBoxplots = function(stats, pctParent, weights, design, colors, filePath = NULL, title = "Box plot", significant_only = T, add_stats = F) {
+  bar_width <- 0.5
+  
+  # subset to only significant if requested 
+  if (significant_only) {
+    stats = dplyr::filter(stats, fdr < 0.05)
+  }
+  
+  # subset the data
+  data = pctParent[match(unique(stats$subset), rownames(pctParent)), ]
+  
+  # convert data to long format, use column names as sample names, and row names as subset names
+  data = as.data.frame(data)
+  data$subset = rownames(data)
+  data = tidyr::gather(data, key = "sampleName", value = "pctParent", -subset)
+  
+  # merge the data with the design matrix
+  data = merge(data, design, by = "sampleName")
+  
+  
+  # get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
+  data$weights = NA
+  for (subset_ in unique(data$subset)) {
+    data$weights[data$subset == subset_] = unlist(weights[subset_, match(data$sampleName[data$subset == subset_], colnames(weights))])
+  }
+  
+  # hist(data$weights)
+  # keep only data with weights > 0
+  data = dplyr::filter(data, weights > 0)
+  
+  predictions = c()
+  for (iRow in 1:nrow(stats)) {
+    if (stats$fdr[iRow] > 0.05) {
+      next
+    }
+    subset_ = stats$subset[iRow]
+    studyGroup_ = stats$studyGroup[iRow]
+      # generate data for trend and error bars
+    pctParent_range = dplyr::filter(data, subset == subset_, studyGroup == studyGroup_)$pctParent
+    pctParent_range = seq(min(pctParent_range), max(pctParent_range), length.out = 50)
+    
+    predictions_ <- emmeans(models[[subset_]], ~ pctParent * studyGroup,
+                            at = list(pctParent = pctParent_range,
+                                      studyGroup = studyGroup_)
+    )
+    
+    predictions_ = as.data.frame(predictions_)
+    predictions_ <- predictions_ %>%
+      rename(abTiter_T3 = emmean) %>%
+      mutate(lower.CL = abTiter_T3 - 1.96 * SE,
+             upper.CL = abTiter_T3 + 1.96 * SE)
+    predictions_$subset = subset_
+    predictions = rbind(predictions, predictions_)
+  }
+  
+  nCols = ceiling(sqrt(length(unique(data$subset))))
+  
+  height_ = 2*nCols + 0.5
+  
+  width_ = 3*nCols
+  
+  # targetFolder = file.path(plotDir, "immuneAge")
+  plotTitle = paste0(cellSubset, " ab titer response trends and scatter")
+  
+  ggscatterplot = ggplot(data) +
+    # add the prediction data
+    geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = predictions, aes(x = pctParent, y = abTiter_T3, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point(aes(fill = studyGroup, x = pctParent, y = abTiter_T3), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ subset, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroup) + 
+    scale_color_manual(values = colors$studyGroup) +
+    labs(x = "percent parent", y = "AbTiter at T3", fill = "study group",
+         title = plotTitle ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+  
+  ggscatterplot
+  # if (is.null(filePath)) {
+  #   print(ggboxplot)
+  # } else {
+  #   ggsave(filePath, plot = ggboxplot, width = 14, height = 11, units = "in", dpi = 300)
+  # }
+  
+  return(ggboxplot)
+}
+
+```
+
+
+```{r develop the analysis}
+
+message("Starting analysis of ", str_replace_all(cellSubset, "_", "/"))
+
+# Defaults -------------------------------------------------------------------
+fdrCutoff = 0.05
+pCutoff = 0.05 # for modifier analysis
+medianCellCutoff = 10
+analysis = "abTiter response"
+  
+  # Set up directories ---------------------------------------------------------
+statsDir =    file.path(resultsDir, "stats") # all the statistics before any level 1 or modifier analysis
+level1Dir =   file.path(resultsDir, "level1")
+modifierDir = file.path(resultsDir, "modifierAnalysis")
+  
+dir.create(statsDir, showWarnings = FALSE, recursive = TRUE)
+dir.create(level1Dir, showWarnings = FALSE, recursive = TRUE)
+dir.create(modifierDir, showWarnings = FALSE, recursive = TRUE)
+  
+# Load and prep data ---------------------------------------------------------
+filePath = paste0("data/counts/", cellSubset, ".Rdata")
+
+load(filePath)
+  
+pctParent = matrices[["pctParent"]]
+popCounts = matrices[["popCounts"]]
+parentCounts = matrices[["parentCounts"]]
+  
+nodes = matrices[["nodes"]]
+design = matrices[["design"]]
+  
+design$studyGroup = "DS"
+design$studyGroup[design$patientType == "Control"] = "TC"
+design$studyGroup = factor(design$studyGroup, levels = c("TC", "DS"))
+design$sex = factor(design$sex, levels = sort(unique(design$sex)))
+  
+design = dplyr::filter(design, !control)
+
+# add the abTiter and timePoint info
+design = merge(design, abTiterData, by = "khorLabId", all.x = T)
+# design = merge(design, timePoints, by = "testId", all.x = T)
+design = dplyr::filter(design, !is.na(abTiter_T3) ) # remove samples with missing ab Titer info
+  
+
+pctParent = pctParent[, design$sampleName]
+popCounts = popCounts[, design$sampleName]
+parentCounts = parentCounts[, design$sampleName]
+
+weights = parentCounts
+
+table(design$timePoint, design$studyGroup)
+
+# remove all the T2 and T3
+design = dplyr::filter(design, timePoint == "T1")
+
+table(design$ageAtDraw)
+
+# matrices already had IC removed, but now I am just going to make sure they are in the same order
+# and also remove unused timePoints
+pctParent = pctParent[, design$sampleName]
+popCounts = popCounts[, design$sampleName]
+parentCounts = parentCounts[, design$sampleName]
+
+weights = parentCounts
+
+
+nodes = dplyr::filter(nodes, !is.na(subset)) # remove all nodes that are part of the rootpath
+
+# somehow "HLA-DR+/HLA-DR+ snuck into the data, we can just filter it out
+nodes = dplyr::filter(nodes, str_count(pathInCompartment, "HLA\\-DR\\+") < 2)
+pctParent = pctParent[nodes$subset, ]
+popCounts = popCounts[nodes$subset, ]
+weights = weights[nodes$subset, ]
+  
+# Run linear model -----------------------------------------------------------
+models = runAbTiterModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
+  
+if (length(models) == 0) {
+  message("No significant relatioships for AbTiter.")
+  return(NULL)
+}
+  
+subsets = nodes
+  
+# Create contrasts -----------------------------------------------------------
+stats = testVaxResponse(models, subsets, design, pctParent, popCounts, weights)
+  
+level1Results = getLevel1(stats)
+
+
+makeBoxplots(level1Results, pctParent, weights, design, colors, filePath = filePath, title = title, add_stats = F)
+  
+  # Save results to spreadsheets -----------------------------------------------
+  saveToSpreadsheet(stats, file.path(statsDir, paste0(cellSubset, "_stats.xlsx")))
+  saveToSpreadsheet(level1Results, file.path(level1Dir, paste0(cellSubset, "_level1.xlsx")))
+  
+  # Run modifier analysis ------------------------------------------------------
+  if (nrow(dplyr::filter(stats, fdr < fdrCutoff)) == 0) {
+    message("No significant results for ", cellSubset)
+    return(NULL)
+  }
+  
+  modifierAnalysis = modifierAnalysisDSvsTC(stats, design, pctParent, weights, fdrCutoff = fdrCutoff, pCutoff = pCutoff)
+  
+  modifierHits = modifierAnalysis$modifierHits
+  modifierResults = modifierAnalysis$modifierResults
+  modifierComparisons = modifierAnalysis$modifierComparisons
+  
+  # Save modifier results to spreadsheet ---------------------------------------
+  saveModifierResultsToSpreadsheet(modifierHits, modifierResults, modifierComparisons, file.path(modifierDir, paste0(cellSubset, "_modifierAnalysis.xlsx")))
+  
+  results = list(models = models, stats = stats, modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons)
+  dir.create(file.path("analysis_results", analysis), showWarnings = FALSE, recursive = TRUE)
+  save(results, file = file.path("analysis_results", analysis, paste0(cellSubset, ".Rdata")))
+  
+  # Level 1 heatmap ------------------------------------------------------------
+  hmtitle = paste0("Sig. level 1 of ", str_replace_all(cellSubset, "_", "/"))
+  filePath = file.path(level1Plots, paste0("hm_", cellSubset, ".png"))
+  
+  # Make heatmap
+  hm = makeHeatmap(level1Results, pctParent, design, colors, hmtitle, filePath = filePath)
+  
+  # Level 1 boxplots -----------------------------------------------------------
+  # Regular 
+  title = paste0("Level 1 of ", str_replace_all(cellSubset, "_", "/"))
+  filePath = file.path(level1Plots, paste0("box_", cellSubset, ".png"))
+  
+  makeBoxplots(level1Results, pctParent, weights, design, colors, filePath = filePath, title = title, add_stats = F)
+  
+  # With stats
+  title = paste0("Level 1 of ", str_replace_all(cellSubset, "_", "/"), " with significance indicator")
+  filePath = file.path(level1Plots, paste0("box_", cellSubset, "_with_significance.png"))
+  
+  makeBoxplots(level1Results, pctParent, weights, design, colors, filePath = filePath, title = title, add_stats = T)
+  
+  # Modifier analysis heatmap --------------------------------------------------
+  filePath = file.path(modifierPlots, paste0("hm_", cellSubset, ".png"))
+  
+  hmtitle = paste0("Modifier analysis results of ", str_replace_all(cellSubset, "_", "/"))
+  
+  hm = makeHeatmap(modifierResults, pctParent, design, colors, hmtitle, filePath = filePath)
+  
+  # Return ---------------------------------------------------------------------
+  return(NULL)
+  
+}
 
 ```
