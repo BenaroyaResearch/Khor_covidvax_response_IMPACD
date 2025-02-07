@@ -140,6 +140,8 @@ runAbTiterModel = function(pctParent, popCounts, weights, design, family = "gaus
     }
     
     
+    data$pctParent = data$pctParent + 0.0001
+    
     
     if (family == "gaussian") {
       data$weights[data$weights == 0] = 1e-10
@@ -147,7 +149,7 @@ runAbTiterModel = function(pctParent, popCounts, weights, design, family = "gaus
       # if (includeSex) {
       #   fit = glm(pctParent ~ studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
       # } else {
-        fit = glm(abTiter_T3 ~ studyGroup * pctParent, data = data, weights = data$weights)
+        fit = glm(log(abTiter_T3) ~ studyGroup * log2(pctParent), data = data, weights = data$weights)
       # }
       
     } else if (family == "binomial") {
@@ -274,10 +276,14 @@ testVaxResponse = function(models, subsets, design, pctParent, popCounts, weight
   
   stats = multipleTestCorrection(stats)
   
+  # add AICs to stats
+  stats$AIC = AICs[match(stats$subset, names(AICs))]
+  
+  
   return(stats)
 }
 
-makeAbBoxplots = function(stats, pctParent, weights, design, colors, filePath = NULL, title = "Box plot", significant_only = T, add_stats = F) {
+makeAbBoxplots = function(stats, pctParent, weights, design, models, colors, filePath = NULL, title = "Box plot", significant_only = T, add_stats = F) {
   bar_width <- 0.5
   
   # subset to only significant if requested 
@@ -327,7 +333,10 @@ makeAbBoxplots = function(stats, pctParent, weights, design, colors, filePath = 
     predictions_ <- predictions_ %>%
       rename(abTiter_T3 = emmean) %>%
       mutate(lower.CL = abTiter_T3 - 1.96 * SE,
-             upper.CL = abTiter_T3 + 1.96 * SE)
+             upper.CL = abTiter_T3 + 1.96 * SE) %>%
+             mutate(abTiter_T3 = 2^abTiter_T3,
+                    lower.CL = 2^lower.CL,
+                    upper.CL = 2^upper.CL)
     predictions_$subset = subset_
     predictions = rbind(predictions, predictions_)
   }
@@ -354,6 +363,7 @@ makeAbBoxplots = function(stats, pctParent, weights, design, colors, filePath = 
     labs(x = "percent parent", y = "AbTiter at T3", fill = "study group",
          title = plotTitle ) +
     guides(color = "none") +
+    ylim(0, 151)
     theme(strip.text.x = element_text(size = 7))
   
   ggscatterplot
@@ -363,7 +373,7 @@ makeAbBoxplots = function(stats, pctParent, weights, design, colors, filePath = 
   #   ggsave(filePath, plot = ggboxplot, width = 14, height = 11, units = "in", dpi = 300)
   # }
   
-  return(ggboxplot)
+  return(ggscatterplot)
 }
 
 ```
@@ -442,24 +452,35 @@ nodes = dplyr::filter(nodes, str_count(pathInCompartment, "HLA\\-DR\\+") < 2)
 pctParent = pctParent[nodes$subset, ]
 popCounts = popCounts[nodes$subset, ]
 weights = weights[nodes$subset, ]
+
+subsets = nodes
   
 # Run linear model -----------------------------------------------------------
-models = runAbTiterModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
+modelsLinear = runAbTiterModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
   
 if (length(models) == 0) {
   message("No significant relatioships for AbTiter.")
   return(NULL)
 }
   
-subsets = nodes
-  
 # Create contrasts -----------------------------------------------------------
-stats = testVaxResponse(models, subsets, design, pctParent, popCounts, weights)
-  
+statsLog2 = testVaxResponse(models, subsets, design, pctParent, popCounts, weights)
+
+
+
+
+
+
+
+
+
+
+
+
 level1Results = getLevel1(stats)
 
 
-makeBoxplots(level1Results, pctParent, weights, design, colors, filePath = filePath, title = title, add_stats = F)
+makeAbBoxplots(level1Results, pctParent, weights, design, models, colors)
   
   # Save results to spreadsheets -----------------------------------------------
   saveToSpreadsheet(stats, file.path(statsDir, paste0(cellSubset, "_stats.xlsx")))
