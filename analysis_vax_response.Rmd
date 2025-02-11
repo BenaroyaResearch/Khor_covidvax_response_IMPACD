@@ -456,7 +456,7 @@ weights = weights[nodes$subset, ]
 subsets = nodes
   
 # Run linear model -----------------------------------------------------------
-modelsLog2Log2 = runAbTiterModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
+modelsLinearLog2 = runAbTiterModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
   
 if (length(models) == 0) {
   message("No significant relatioships for AbTiter.")
@@ -464,7 +464,7 @@ if (length(models) == 0) {
 }
   
 # Create contrasts -----------------------------------------------------------
-statsLog2Log2 = testVaxResponse(models, subsets, design, pctParent, popCounts, weights)
+statsLinearLog2 = testVaxResponse(models, subsets, design, pctParent, popCounts, weights)
 
 
 
