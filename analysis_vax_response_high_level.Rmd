@@ -249,7 +249,7 @@ statsRBD = statsRBD %>%
          # signif_position = max(design_$RBDperMil, na.rm = TRUE) * 1.1)  # Adjusts position above the highest value
          signif_position = 2000)  # Adjusts position above the highest value
 
-
+set.seed(123)
 ggplot(design_,) + 
   geom_boxplot(aes(fill = studyGroup, x = timePoint, y = RBDperMil), color = "black", outlier.shape = NA, alpha = 0.5) + 
   geom_jitter(aes(fill = studyGroup, x = timePoint, y = RBDperMil), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
@@ -348,7 +348,7 @@ statsIgX = statsIgX %>%
          signif_position = max(design_$Frequency, na.rm = TRUE) * 1.1)  # Adjusts position above the highest value
 
 
-
+set.seed(123)
 ggplot(design_,) + 
   geom_boxplot(aes(fill = studyGroup, x = timePoint, y = Frequency), color = "black", outlier.shape = NA, alpha = 0.5) + 
   geom_jitter(aes(fill = studyGroup, x = timePoint, y = Frequency), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
