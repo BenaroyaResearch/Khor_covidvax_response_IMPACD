@@ -170,6 +170,8 @@ statsAbTiter = statsAbTiter %>%
 
 
 
+# set random seed so the jitter stays the same between runs (and no changes in the git repo)
+set.seed(123)
 ggplot(design_,) + 
   geom_boxplot(aes(fill = studyGroup, x = timePoint, y = abTiter), color = "black", outlier.shape = NA, alpha = 0.5) + 
   geom_jitter(aes(fill = studyGroup, x = timePoint, y = abTiter), shape = 21, color = "black", size = 2, position=position_jitterdodge(dodge.width = 0.75), alpha = 0.8) + 
@@ -739,7 +741,7 @@ ggplot(design_) +
   facet_grid(timePoint~sex) +
   scale_y_log10()
 
-ggsave(file = file.path(plotsDir, "RBDperMil_response_with_age_and_fit_by_sex.png"), width = 9, height = 6, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "RBDperMil_response_with_age_and_fit_by_sex.png"), width = 9, height = 6, units = "in", dpi = 300)
 ```
 
 ```{r save abtiter modeling to excel}
@@ -864,7 +866,7 @@ ggplot(design_) +
   labs(x = "Age at Draw", y = "% IgG+/IgD+ of S positive B cells", fill = "Study Group") + 
   facet_grid(IgType~timePoint)
 
-ggsave(file = file.path(plotsDir, "IgG_IgD_response_with_age_and_fit.png"), width = 9, height = 6, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "IgG_IgD_response_with_age_and_fit.png"), width = 9, height = 6, units = "in", dpi = 300)
 ```
 
 
@@ -939,7 +941,7 @@ ggplot(design_) +
   labs(x = "Age at Draw", y = "% IgG+/IgD+ of S positive B cells", fill = "Study Group") + 
   facet_grid(IgType ~ sex + timePoint)
 
-ggsave(file = file.path(plotsDir, "IgG_IgD_response_with_age_and_fit_by_sex.png"), width = 12, height = 6, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "IgG_IgD_response_with_age_and_fit_by_sex.png"), width = 12, height = 6, units = "in", dpi = 300)
 ```
 
 ```{r save abtiter modeling to excel}
@@ -1030,7 +1032,7 @@ ggplot(design_, aes(x = RBDperMil, y = log(abTiter_T3), fill = studyGroup)) +
   scale_fill_manual(values = colors$studyGroup)
   # scale_color_manual(values = colors$studyGroup)
 
-ggsave(file = file.path(plotsDir, "RBDperMil_vs_AbTiter_T3.png"), width = 6, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "RBDperMil_vs_AbTiter_T3.png"), width = 6, height = 5, units = "in", dpi = 300)
 
 
 fit = glm(as.formula(modelName), data = design_)
@@ -1111,7 +1113,7 @@ ggplot(design_, aes(x = Frequency, y = abTiter_T3, fill = studyGroup)) +
   scale_fill_manual(values = colors$studyGroup)
   # scale_color_manual(values = colors$studyGroup)
 
-ggsave(file = file.path(plotsDir, "IgG+IgD_vs_AbTiter_T3.png"), width = 9, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "IgG+IgD_vs_AbTiter_T3.png"), width = 9, height = 5, units = "in", dpi = 300)
 
 fit = glm(as.formula(modelName), data = design_)
 
@@ -1168,7 +1170,7 @@ ggplot(design_) +
   ylim(0, 151)
 
 
-ggsave(file = file.path(plotsDir, "IgG+IgD_vs_AbTiter_T3_with_fit.png"), width = 9, height = 5, units = "in", dpi = 300)
+ggsave(file = file.path(resultsDir, "IgG+IgD_vs_AbTiter_T3_with_fit.png"), width = 9, height = 5, units = "in", dpi = 300)
 ```
 
 # Custom export for Bernard
