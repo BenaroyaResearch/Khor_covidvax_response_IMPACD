@@ -1176,8 +1176,7 @@ ggsave(file = file.path(plotsDir, "IgG+IgD_vs_AbTiter_T3_with_fit.png"), width =
 ```{r bernard request }
 
 # for a talk, bernard requested the antigen specific counts for T3
-data_ = dplyr::select(design, ALId, timePoint, studyGroup, RBDperMil, IgGperMil, abTiter_T3) %>%
-  dplyr::filter(timePoint == "T3")
+data_ = dplyr::select(design, ALId, ageAtDraw, khorLabId, timePoint, studyGroup, RBDperMil, IgGperMil, abTiter, abTiter_T3)
 
 
 # global RO+/Tfh
