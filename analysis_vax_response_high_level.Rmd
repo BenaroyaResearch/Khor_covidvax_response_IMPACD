@@ -1170,3 +1170,69 @@ ggplot(design_) +
 
 ggsave(file = file.path(plotsDir, "IgG+IgD_vs_AbTiter_T3_with_fit.png"), width = 9, height = 5, units = "in", dpi = 300)
 ```
+
+# Custom export for Bernard
+
+```{r bernard request }
+
+# for a talk, bernard requested the antigen specific counts for T3
+data_ = dplyr::select(design, ALId, timePoint, studyGroup, RBDperMil, IgGperMil, abTiter_T3) %>%
+  dplyr::filter(timePoint == "T3")
+
+
+# global RO+/Tfh
+load("./data/counts/flow/TFH.Rdata")
+
+popCounts = matrices$popCounts
+nodes = matrices$nodes
+
+counts_ROTFH = popCounts["TFH/global", ]
+counts_ROTFH = counts_ROTFH[, grepl("SP", colnames(counts_ROTFH))]
+colnames(counts_ROTFH) <- sub(".*_(AL[0-9]+)$", "\\1", colnames(counts_ROTFH))
+
+counts_ROTFH = as.data.frame(t(counts_ROTFH))
+colnames(counts_ROTFH) = "global-ROTFH"
+counts_ROTFH$ALId = rownames(counts_ROTFH)
+
+#Ag-specific RO+ CD4 T
+load("./data/counts/flow/CD4RO+.Rdata")
+
+popCounts = matrices$popCounts
+nodes = matrices$nodes
+
+counts_RO_ag = popCounts["CD4RO+/antigen_specific", ]
+counts_RO_ag = counts_RO_ag[, grepl("SP", colnames(counts_RO_ag))]
+colnames(counts_RO_ag) <- sub(".*_(AL[0-9]+)$", "\\1", colnames(counts_RO_ag))
+
+counts_RO_ag = as.data.frame(t(counts_RO_ag))
+colnames(counts_RO_ag) = "ag-RO+CD4"
+counts_RO_ag$ALId = rownames(counts_RO_ag)
+
+# Total CD4
+parentCounts = matrices$parentCounts
+counts_CD4 = parentCounts["CD4RO+/antigen_specific", ]
+# subset to onlyu columns that contain SP 
+counts_CD4 = counts_CD4[, grepl("SP", colnames(counts_CD4))]
+colnames(counts_CD4) <- sub(".*_(AL[0-9]+)$", "\\1", colnames(counts_CD4))
+
+counts_CD4 = as.data.frame(t(counts_CD4))
+colnames(counts_CD4) = "totalCD4"
+counts_CD4$ALId = rownames(counts_CD4)
+
+# merge the data
+countData = dplyr::left_join(counts_ROTFH, counts_RO_ag, by = "ALId")
+countData = dplyr::left_join(countData, counts_CD4, by = "ALId")
+
+countData$`ag-RO+CD4perMilTotalCD4` = countData$`ag-RO+CD4` / countData$totalCD4 * 1e6
+countData$`global-ROTFHperMilTotalCD4` = countData$`global-ROTFH` / countData$totalCD4 * 1e6
+
+
+data_ = dplyr::left_join(data_, countData, by = "ALId")
+
+# remove columns we dont need
+data_ = dplyr::select(data_, -totalCD4, -`ag-RO+CD4`, -`global-ROTFH`)
+
+write.csv(data_, file = file.path("bernard_data.csv"), row.names = FALSE)
+
+
+```
