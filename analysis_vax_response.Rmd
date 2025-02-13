@@ -62,31 +62,36 @@ timePoints = read.csv(file.path(tablesDir, "timePoints.csv"))
 # list all R data files in data/counts
 files = list.files("data/counts", pattern = ".Rdata", full.names = T)
 # issues: 66, 67, 
-for (iFile in 1:length(files) ) {
-  file = files[iFile]
-  # extract the name of the file, without the path and extension
-  name = gsub("data/counts/", "", file)
-  name = gsub(".Rdata", "", name)
-  
-  break
-  
-}
+# for (iFile in 1:length(files) ) {
+#   file = files[iFile]
+#   # extract the name of the file, without the path and extension
+#   name = gsub("data/counts/", "", file)
+#   name = gsub(".Rdata", "", name)
+#   
+#   break
+#   
+# }
 
+file = files[6]
+# extract the name of the file, without the path and extension
+name = gsub("data/counts/", "", file)
+name = gsub(".Rdata", "", name)
 
+cellSubset = name
 # code that is currently not needed:
 # fix nodes for the BCells 
 # for some reason, something must have gone wrong here with the nodes (modifiers and terminal node and depth...), so I am going to fix this here
-nodes$depth = str_count(nodes$pathInCompartment, "\\/") + 1
-pathing = str_split(str_remove(nodes$pathInCompartment, '^/'), "/", simplify = TRUE)
-for (i_modifier in 1:2 ){
-    column_name = paste0("modifier", "_", i_modifier)
-    
-    nodes[[column_name]] = ""
-    
-    idx = which(nodes$depth>i_modifier)
-    
-    nodes[idx, column_name] = pathing[cbind(idx, i_modifier + 1)]
-}
+# nodes$depth = str_count(nodes$pathInCompartment, "\\/") + 1
+# pathing = str_split(str_remove(nodes$pathInCompartment, '^/'), "/", simplify = TRUE)
+# for (i_modifier in 1:2 ){
+#     column_name = paste0("modifier", "_", i_modifier)
+#     
+#     nodes[[column_name]] = ""
+#     
+#     idx = which(nodes$depth>i_modifier)
+#     
+#     nodes[idx, column_name] = pathing[cbind(idx, i_modifier + 1)]
+# }
 
 ```
 
@@ -134,14 +139,10 @@ runAbTiterModel = function(pctParent, popCounts, weights, design, family = "gaus
       next
     }
     
-    if (sum(data$pctParent, na.rm = T) == 0) {
+    if (length( unique(data$pctParent[!is.na(data$pctParent)]) ) <= 1) {
       zeroCounts = c(zeroCounts, subset_)
       next
     }
-    
-    
-    data$pctParent = data$pctParent + 0.0001
-    
     
     if (family == "gaussian") {
       data$weights[data$weights == 0] = 1e-10
@@ -149,7 +150,7 @@ runAbTiterModel = function(pctParent, popCounts, weights, design, family = "gaus
       # if (includeSex) {
       #   fit = glm(pctParent ~ studyGroup*sex*ageAtDraw, data = data, weights = data$weights)
       # } else {
-        fit = glm(abTiter_T3 ~ studyGroup * log2(pctParent), data = data, weights = data$weights)
+        fit = glm(abTiter_T3 ~ studyGroup * pctParent, data = data, weights = data$weights)
       # }
       
     } else if (family == "binomial") {
@@ -334,9 +335,9 @@ makeAbBoxplots = function(stats, pctParent, weights, design, models, colors, fil
       rename(abTiter_T3 = emmean) %>%
       mutate(lower.CL = abTiter_T3 - 1.96 * SE,
              upper.CL = abTiter_T3 + 1.96 * SE) %>%
-             mutate(abTiter_T3 = 2^abTiter_T3,
-                    lower.CL = 2^lower.CL,
-                    upper.CL = 2^upper.CL)
+             mutate(abTiter_T3 = abTiter_T3,
+                    lower.CL = lower.CL,
+                    upper.CL = upper.CL)
     predictions_$subset = subset_
     predictions = rbind(predictions, predictions_)
   }
@@ -374,6 +375,212 @@ makeAbBoxplots = function(stats, pctParent, weights, design, models, colors, fil
   # }
   
   return(ggscatterplot)
+}
+
+modifierAnalysisAbTiter = function(stats, design, pctParent, weights, fdrCutoff = 0.05, pCutoff = 0.05, medianCountCutoff = 10) {
+  
+  # Setup
+  fullReport = c()
+  removed_from_report = c()
+  fullModifierComparisons = c()
+  
+  verbose = T
+  
+  comparisons = dplyr::select(stats, comparison, studyGroup) %>% distinct()
+  
+  # Modifier analysis for each comparison --------------------------------
+  for (comparison_ in comparisons$comparison) {
+    
+    studyGroup_ = comparisons$studyGroup[comparisons$comparison == comparison_]
+    
+    stats_ = dplyr::filter(stats, 
+                           comparison == comparison_, 
+                           (medianCounts >= medianCountCutoff),
+                           !is.na(fdr))
+    
+    stats_ = dplyr::filter(stats, fdr < fdrCutoff)
+    
+    if (nrow(stats_) == 0) {
+      message(paste0("No significant differences in ", comparison_, ". Skipping."))
+      next
+    }
+    
+    message(paste0("Starting modifier analysis of age trends in ", studyGroup_, "."))
+    
+    design_ = dplyr::filter(design, 
+                            studyGroup == studyGroup_)
+    
+    max_depth = max(stats_$depth)
+    
+    subpopulations = list()
+    for (depth_ in 1:max_depth) {
+      subpopulations[[depth_]] = dplyr::filter(stats_, depth == depth_)
+    }
+    
+    initialized = F
+    modifierComparisons = c()
+    
+    ## Step through different depths -------------------------------------------
+    for (depth_ in 1:(max_depth-1) ) {
+      nPops = nrow(subpopulations[[depth_]])
+      
+      if (nPops == 0) {next}
+      
+      if (!initialized) {
+        # print(depth_)
+        report = subpopulations[[depth_]]
+        
+        report$modifierAnalysisAgainst = NA
+        report$modifierAnalysisDeltaEstimate = NA
+        report$modifierAnalysisPvalue = NA
+        report$modifierAnalysisSE = NA
+        report$modifierAnalysisDf = NA
+        report$modifierAnalysisT.ratio = NA
+        
+        initialized = T
+      }
+      
+      if (verbose) message(paste0("Modifier analysis of ", nrow(subpopulations[[depth_ + 1]]), " subpopulations with fdr corrected p-value < ", fdrCutoff, " at gating depth ", (depth_+1), ".") )
+      iPop = 0
+      
+      if (verbose) pb = txtProgressBar(min = iPop, max = nPops, style = 3)
+      
+      # Step through all pops at this level ------------------------------------
+      for (iPop in 1:nPops) {
+        if (verbose) setTxtProgressBar(pb, iPop)
+        
+        population_ = subpopulations[[depth_]][iPop, ]
+        
+        
+        data_x = data.frame(sampleName = colnames(pctParent),
+                            pctParent = as.numeric(pctParent[population_$subset,]),
+                            weights = as.numeric(weights[population_$subset,])
+        )
+        data_x = dplyr::filter(data_x, sampleName %in% design_$sampleName)
+        # data_x$weights[data_x$weights == 0] = 1e-10
+        data_x = dplyr::filter(data_x, weights > 0)
+        data_x$subset = "parent"
+        
+        # find children
+        children = dplyr::filter(stats_, terminal_node == population_$terminal_node, depth == depth_ + 1)
+        if (depth_ == 2) {
+          children = dplyr::filter(children, (modifier_1 == population_$modifier_1 | modifier_2 == population_$modifier_1) ) 
+        }
+        if (nrow(children) == 0) {
+          next
+        }
+        children$modifierAnalysisAgainst = NA
+        children$modifierAnalysisDeltaEstimate = NA
+        children$modifierAnalysisPvalue = NA
+        children$modifierAnalysisSE = NA
+        children$modifierAnalysisDf = NA
+        children$modifierAnalysisT.ratio = NA
+        
+        
+        if (sum(data_x$pctParent) == 0) {
+          next
+        }
+        
+        # Compare parent to children pops ------------------------------------
+        for (iChild_ in 1:nrow(children)) {
+          subset_ = children[iChild_, "subset"]
+          
+          data_y = data.frame(sampleName = colnames(pctParent),
+                              pctParent = as.numeric(pctParent[subset_,]),
+                              weights = as.numeric(weights[subset_,])
+          )
+          data_y = dplyr::filter(data_y, sampleName %in% design_$sampleName)
+          data_y$weights[data_y$weights == 0] = 1e-10
+          data_y$subset = "child"
+          
+          data_ = rbind(data_x, data_y)
+          
+          data_ = merge(data_, design_, by.x = "sampleName", by.y = "sampleName")
+          
+          fit = glm(abTiter_T3 ~ pctParent * subset, data = data_,  weights = weights)
+          
+          trends = emtrends(fit, ~ subset, var = "pctParent")
+          
+          contrast_results = contrast(trends, method = "pairwise")
+          contrast_results = as.data.frame(contrast_results)
+          
+          p_value_child_vs_parent = contrast_results$p.value[1]
+          
+          children$modifierAnalysisAgainst[iChild_] = population_$subset
+          children$modifierAnalysisDeltaEstimate[iChild_] = contrast_results$estimate[1]
+          children$modifierAnalysisPvalue[iChild_] = p_value_child_vs_parent
+          children$modifierAnalysisSE[iChild_] = contrast_results$SE[1]
+          children$modifierAnalysisDf[iChild_] = contrast_results$df[1]
+          children$modifierAnalysisT.ratio[iChild_] = contrast_results$t.ratio[1]
+          
+          if (p_value_child_vs_parent <= fdrCutoff) {
+            report = rbind(report, children[iChild_, ])
+          }
+          
+        }
+        
+        modifierComparisons_ = children %>% 
+          dplyr::select(child = subset, comparison = comparison, parent = modifierAnalysisAgainst, 
+                        pValueModifierAnalysis = modifierAnalysisPvalue, modifierAnalysisDeltaEstimate, 
+                        modifierAnalysisSE, modifierAnalysisDf, modifierAnalysisT.ratio,
+                        pctParent.trend.child = pctParent.trend, fdrChild = fdr)%>% 
+          dplyr::mutate(
+            pctParent.trend.parent = population_$pctParent.trend,
+            fdrParent = population_$fdr
+          )
+        
+        
+        modifierComparisons = rbind(modifierComparisons, modifierComparisons_)
+        
+      }
+      
+      # Save to report  --------------------------------------------------------
+      # next, we need to add all those populations that were significant, but not tested during the modifier analysis, since the leaf node was not present in this depth
+      report_ = dplyr::filter(subpopulations[[depth_+1]], !(subset %in% modifierComparisons$child) )
+      if (nrow(report_) > 0) {
+        report_$modifierAnalysisAgainst = NA
+        report_$modifierAnalysisDeltaEstimate = NA
+        report_$modifierAnalysisPvalue = NA
+        report_$modifierAnalysisSE = NA
+        report_$modifierAnalysisDf = NA
+        report_$modifierAnalysisT.ratio = NA
+        
+        report = rbind(report, report_)
+      }
+      
+      if (verbose) close(pb) 
+      
+    }
+    
+    
+    report = distinct(report)
+    
+    fullReport = rbind(fullReport, report)
+    
+    fullModifierComparisons = rbind(fullModifierComparisons, modifierComparisons)
+    
+    if (!is.null(removed_from_report)) {
+      removed_from_report = distinct(removed_from_report)
+    }
+  }
+  
+  # Cleanup reports and return -------------------------------------------------
+  condensedReport = fullReport %>% 
+    dplyr::select(comparison = comparison, subset, studyGroup,
+                  terminal_node, modifier_1, modifier_2, 
+                  pctParent.trend, p.value, fdr, path, 
+                  medianCounts,	meanCounts,	sdCounts,
+                  medianPctParent,	meanPctParent,	sdPctParent
+    ) %>% 
+    dplyr::distinct() %>%
+    dplyr::arrange(fdr)
+  
+  modifierHits = condensedReport
+  modifierResults = fullReport
+  modifierComparisons = fullModifierComparisons
+  
+  # return(list(modifierResults = modifierResults, modifierComparisons = modifierComparisons, removedFromReport = removed_from_report))
+  return(list(modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons))
 }
 
 ```
@@ -456,7 +663,7 @@ weights = weights[nodes$subset, ]
 subsets = nodes
   
 # Run linear model -----------------------------------------------------------
-modelsLinearLog2 = runAbTiterModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
+models = runAbTiterModel(pctParent, popCounts, weights, design, family = "gaussian", cutOff = medianCellCutoff)
   
 if (length(models) == 0) {
   message("No significant relatioships for AbTiter.")
@@ -464,17 +671,7 @@ if (length(models) == 0) {
 }
   
 # Create contrasts -----------------------------------------------------------
-statsLinearLog2 = testVaxResponse(models, subsets, design, pctParent, popCounts, weights)
-
-
-
-
-
-
-
-
-
-
+stats = testVaxResponse(models, subsets, design, pctParent, popCounts, weights)
 
 
 level1Results = getLevel1(stats)
@@ -482,19 +679,42 @@ level1Results = getLevel1(stats)
 
 makeAbBoxplots(level1Results, pctParent, weights, design, models, colors)
   
-  # Save results to spreadsheets -----------------------------------------------
-  saveToSpreadsheet(stats, file.path(statsDir, paste0(cellSubset, "_stats.xlsx")))
-  saveToSpreadsheet(level1Results, file.path(level1Dir, paste0(cellSubset, "_level1.xlsx")))
+# Save results to spreadsheets -----------------------------------------------
+saveToSpreadsheet(stats, file.path(statsDir, paste0(cellSubset, "_stats.xlsx")))
+saveToSpreadsheet(level1Results, file.path(level1Dir, paste0(cellSubset, "_level1.xlsx")))
   
-  # Run modifier analysis ------------------------------------------------------
-  if (nrow(dplyr::filter(stats, fdr < fdrCutoff)) == 0) {
-    message("No significant results for ", cellSubset)
-    return(NULL)
+# Run modifier analysis ------------------------------------------------------
+if (nrow(dplyr::filter(stats, fdr < fdrCutoff)) == 0) {
+  message("No significant results for ", cellSubset)
+  return(NULL)
   }
   
-  modifierAnalysis = modifierAnalysisDSvsTC(stats, design, pctParent, weights, fdrCutoff = fdrCutoff, pCutoff = pCutoff)
+modifierAnalysis = modifierAnalysisAbTiter(stats, design, pctParent, weights, fdrCutoff = fdrCutoff, pCutoff = pCutoff)
   
-  modifierHits = modifierAnalysis$modifierHits
+ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ modifierHits = modifierAnalysis$modifierHits
   modifierResults = modifierAnalysis$modifierResults
   modifierComparisons = modifierAnalysis$modifierComparisons
   
