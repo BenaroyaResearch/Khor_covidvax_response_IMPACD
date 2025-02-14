@@ -1,0 +1,78 @@
+---
+title: "Covid vax response in Flow and CyTOF data"
+author: "Stephan Pribitzer"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+editor_options: 
+  chunk_output_type: console
+---   
+
+```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
+library(tidyverse)
+library(data.table)
+library(knitr)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+library(ggrepel)
+
+library(readxl) # open excels
+library(circlize) # color gradients
+
+# library(flowWorkspace)
+# library(CytoML)
+# library(IMPACD)
+
+library(UpSetR)
+library(tidyverse)
+library(betareg)
+library(limma)
+library(emmeans)
+library(circlize)
+library(ComplexHeatmap)
+library(openxlsx)
+library(VennDiagram)
+```
+
+```{r load and set defaults}
+# opts_chunk$set(fig.width=6, fig.height=4.0, cache = TRUE, echo=FALSE, warning=FALSE, message=FALSE, results='hide')
+opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=FALSE, fig.align = 'center')
+
+source("R/project_settings.R")
+
+resultsDir = file.path(resultsDir, "custom_requests")
+dir.create(resultsDir, recursive = T)
+
+```
+
+# Venn diagram of significant hits between age and AB Titer
+```{r import data}
+
+file = load( file.path(dataDir, paste0("flowBcell_abTiter_first_pass", ".Rdata")) )
+statsAbTiter = stats
+modifierHitsAbTiter = modifierHits
+
+
+# load from excel sheet
+file = file.path("~/Repositories/Khor_covidvax_response_IMPACD/results_old/Bcells", "Bcells_age_effects.xlsx")
+statsAge = read_excel(file, sheet = "antigen_specific_T3_TC")
+statsAge$comparison = "TC age effect at T3 in antigen specific"
+
+statsAge_ =  read_excel(file, sheet = "all_Bcells_T3_TC")
+statsAge$comparison = "TC age effect at T3 in global"
+
+```
+
+```{r venn diagram}
+
+
+
+
+
+
+```
