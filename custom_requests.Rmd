@@ -55,24 +55,66 @@ dir.create(resultsDir, recursive = T)
 
 file = load( file.path(dataDir, paste0("flowBcell_abTiter_first_pass", ".Rdata")) )
 statsAbTiter = stats
+stats$compartment[stats$compartment == "antigen_specific"] = "antigen-specific"
 modifierHitsAbTiter = modifierHits
+modifierHitsAbTiter$compartment[modifierHitsAbTiter$compartment == "antigen_specific"] = "antigen-specific"
 
 
 # load from excel sheet
 file = file.path("~/Repositories/Khor_covidvax_response_IMPACD/results_old/Bcells", "Bcells_age_effects.xlsx")
 statsAge = read_excel(file, sheet = "antigen_specific_T3_TC")
 statsAge$comparison = "TC age effect at T3 in antigen specific"
+statsAge$compartment = "antigen-specific"
 
 statsAge_ =  read_excel(file, sheet = "all_Bcells_T3_TC")
-statsAge$comparison = "TC age effect at T3 in global"
+statsAge_$comparison = "TC age effect at T3 in global"
+statsAge_$compartment = "global"
+
+statsAge = rbind(statsAge, statsAge_)
 
 ```
 
 ```{r venn diagram}
+install.packages("ggVennDiagram")  # If not installed
+library(ggVennDiagram)
+statsAge = dplyr::filter(statsAge, fdr < 0.05)
+modifierHitsAbTiter = dplyr::filter(modifierHitsAbTiter, fdr < 0.05)
+
+set1 <- dplyr::filter(statsAge, compartment == "global")$subset
+set2 <- dplyr::filter(modifierHitsAbTiter, compartment == "global")$subset
+
+# Create a list of sets
+venn_data <- list("Age effect" = set1, "Vax response" = set2)
 
 
+ggVennDiagram(venn_data, label_alpha = 0) +  
+  scale_fill_gradient(low = "white", high = "white") +
+  theme_void() +  
+  theme(legend.position = "none") +  
+  coord_flip()+
+  labs(title = "Venn diagram of significant hits between age and AB Titer",
+       subtitle = "Global B cells") 
+
+ggsave(file.path(resultsDir, "venn_age_abTiter_global.svg"), width = 7.5, height = 6)
+ggsave(file.path(resultsDir, "venn_age_abTiter_global.png"), width = 7.5, height = 6)
 
 
+set1 <- dplyr::filter(statsAge, compartment == "antigen-specific")$subset
+set2 <- dplyr::filter(modifierHitsAbTiter, compartment == "antigen-specific")$subset
 
+# Create a list of sets
+venn_data <- list("Age effect" = set1, "Vax response" = set2)
+
+
+ggVennDiagram(venn_data, label_alpha = 0) +  
+  scale_fill_gradient(low = "white", high = "white") +
+  theme_void() +  
+  theme(legend.position = "none") +  
+  coord_flip()+
+  labs(title = "Venn diagram of significant hits between age and AB Titer",
+       subtitle = "Antigen-specifc B cells") 
+
+ggsave(file.path(resultsDir, "venn_age_abTiter_ag.svg"), width = 7.5, height = 6)
+ggsave(file.path(resultsDir, "venn_age_abTiter_ag.png"), width = 7.5, height = 6)
 
 ```
