@@ -47,7 +47,8 @@ source("R/project_settings.R")
 source("R/abTiter_analysis.R")
 
 resultsDir = file.path(resultsDir, "vax_response", "discovery")
-dir.create(resultsDir, recursive = T)
+dir.create(resultsDir, recursive = T, showWarnings = F)
+
 
 ```
 
@@ -358,7 +359,7 @@ modifierHits$compartment = "global"
 
 
 # antigen compartment analysis ------------------------------------------------
-nodes_ = dplyr::filter(nodes, compartment == "antigen_specific") # remove all nodes that are part of the rootpath
+nodes_ = dplyr::filter(nodes, compartment == "antigen-specific") # remove all nodes that are part of the rootpath
 
 pctParent_ = pctParent[nodes_$subset, design_$ALId]
 popCounts_ = popCounts[nodes_$subset, design_$ALId]
