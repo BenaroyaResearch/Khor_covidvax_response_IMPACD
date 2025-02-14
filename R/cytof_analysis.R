@@ -1,3 +1,5 @@
+source("R/common.R")
+
 runModel = function(pctParent, popCounts, weights, design, family = "gaussian", includeSex = T, cutOff = 10) {
   #'@title runModel
   #'@description This function runs a linear model on the CyTOF data. It uses the pctParent, popCounts, weights and design data to fit a linear model using age, sex, and studyGroup as covariates. The function returns a list of models. Fits are only returned for subsets where the median count of at least on study group is greater than the cutOff.
@@ -191,27 +193,9 @@ contrastDSvsTC = function(models, subsets, design, pctParent, popCounts, weights
   return(stats)
 }
 
-multipleTestCorrection = function(stats) {
-  # for each unique group run multiple test correction on the p-values
-  for (comparison_ in unique(stats$comparison)) {
-    stats$fdr[stats$comparison == comparison_] = p.adjust(stats$p.value[stats$comparison == comparison_], method = "BH")
-  }
-  stats = dplyr::relocate(stats, fdr, .after = p.value)
-}
 
-getLevel1 = function(stats) {
-  level1 = c()
-  
-  for (comparison_ in unique(stats$comparison)) {
-    level1_ = dplyr::filter(stats, comparison == comparison_, depth == 1)
-    level1_$fdr = p.adjust(level1_$p.value, method = "BH")
-    level1 = rbind(level1, level1_)
-  }
-  
-  level1 = dplyr::select(level1, -modifier_1, -modifier_2)
-  
-  return(level1)
-}
+
+
 
 modifierAnalysisDSvsTC = function(stats, design, pctParent, weights, fdrCutoff = 0.05, pCutoff = 0.05) {
   
@@ -391,63 +375,7 @@ modifierAnalysisDSvsTC = function(stats, design, pctParent, weights, fdrCutoff =
   return(list(modifierHits = modifierHits, modifierResults = modifierResults, modifierComparisons = modifierComparisons))
 }
 
-saveToSpreadsheet = function(stats, filename) {
-  wb <- createWorkbook()
-  
-  if ("comparison" %in% colnames(stats)) {
-    mode = "contrasts"
-  } else {
-    mode = "immune aging"
-  }
-  
-  if (mode == "contrasts") {
-    for (comparison_ in unique(stats$comparison)) {
-      stats_ = dplyr::filter(stats, comparison == comparison_) %>%
-        dplyr::arrange(fdr)
-      
-      # Write results to Excel file
-      addWorksheet(wb, sheetName = comparison_)
-      writeData(wb, sheet = comparison_, x = stats_)
-    }
-  } else {
-    stats = stats %>% dplyr::arrange(fdr)
-    addWorksheet(wb, sheetName = "Immune system aging")
-    writeData(wb, sheet = "Immune system aging", x = stats)
-  }
 
-  saveWorkbook(wb, file = filename, overwrite = TRUE)
-}
-
-saveModifierResultsToSpreadsheet = function(modifierHits, modifierResults, modifierComparisons, filename) {
-  wb <- createWorkbook()
-    
-  for (comparison_ in unique(modifierHits$comparison)) {
-    sheetName_ = paste0(comparison_, " hits")
-    sheetName_ = substr(sheetName_, 1, 31)
-    addWorksheet(wb, sheetName = sheetName_)
-    writeData(wb, sheet = sheetName_, 
-              x = dplyr::filter(modifierHits, comparison == comparison_) %>%
-                dplyr::arrange(fdr)
-              )
-  }
-  
-  for (comparison_ in unique(modifierHits$comparison)) {
-    sheetName_ = paste0(comparison_, " + comparisons")
-    # truncate at 31 characters
-    sheetName_ = substr(sheetName_, 1, 31)
-    addWorksheet(wb, sheetName = sheetName_)
-    writeData(wb, sheet = sheetName_, 
-              x = dplyr::filter(modifierResults, comparison == comparison_)
-    )
-  }
-  
-  sheetName_ = "All modifer comparisons"
-  sheetName_ = substr(sheetName_, 1, 31)
-  addWorksheet(wb, sheetName = sheetName_)
-  writeData(wb, sheet = sheetName_, x = modifierComparisons)
-  
-  saveWorkbook(wb, file = filename, overwrite = TRUE)
-}
 
 run_DS_vs_TC = function(cellSubset) {
   message("Starting analysis of ", str_replace_all(cellSubset, "_", "/"))
