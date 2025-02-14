@@ -140,7 +140,7 @@ nodes$subset = paste0(nodes$root, "/", nodes$pathInCompartment)
 
 nodes$path = paste0(nodes$rootPath, "/", nodes$pathInCompartment)
 
-nodes$compartment = "antigen_specific"
+nodes$compartment = "antigen-specific"
 
 ```
 
@@ -208,6 +208,7 @@ nodes = rbind(nodesGlobal, nodesAg)
 
 ```
 
+## Export 
 ```{r save the data}
 matrices = list(parentCounts = parentCounts, 
                 popCounts = popCounts, 
