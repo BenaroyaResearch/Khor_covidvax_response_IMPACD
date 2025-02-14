@@ -691,32 +691,10 @@ if (nrow(dplyr::filter(stats, fdr < fdrCutoff)) == 0) {
   
 modifierAnalysis = modifierAnalysisAbTiter(stats, design, pctParent, weights, fdrCutoff = fdrCutoff, pCutoff = pCutoff)
   
- 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- modifierHits = modifierAnalysis$modifierHits
-  modifierResults = modifierAnalysis$modifierResults
-  modifierComparisons = modifierAnalysis$modifierComparisons
+modifierHits = modifierAnalysis$modifierHits
+modifierResults = modifierAnalysis$modifierResults
+modifierComparisons = modifierAnalysis$modifierComparisons
   
   # Save modifier results to spreadsheet ---------------------------------------
   saveModifierResultsToSpreadsheet(modifierHits, modifierResults, modifierComparisons, file.path(modifierDir, paste0(cellSubset, "_modifierAnalysis.xlsx")))
