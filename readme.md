@@ -28,7 +28,8 @@
       - [Plots that are generated](#plots-that-are-generated-2)
       - [Model](#model-2)
       - [Modifier analysis](#modifier-analysis-3)
-- [What has been done and next steps](#what-has-been-done-and-next-steps)
+  - [What has been done and next steps](#what-has-been-done-and-next-steps)
+    - [Angle of attack](#angle-of-attack)
 
 
 
@@ -246,19 +247,23 @@ fit = glm(abTiter_T3 ~ studyGroup * pctParent, data = data, weights = data$weigh
 #### Modifier analysis
 Needs to be implemented - there is some code that was started in the analysis, but it is not yet complete. This is probably going to be very similar to how we do modifier analysis in the aging analysis.
   
-# What has been done and next steps
+## What has been done and next steps
 So far, the only work that is truly complete (more or less) is the gating. The analysis is still in progress and probably needs a complete rework. The below table should indicate what kind of analysis has been done in the past and what is completely missing.
 
-| Analysis | Flow Data | CyTOF Data | Files |
-|----------|-----------|------------|------|
-| Gating   | Done      | Done       |
-| DS vs TC | Done      | Done       |
-| Aging    | Done      | Done       |
-| Ab Titer | Not done  | Partially done |
+| Analysis | Flow Data | CyTOF Data | Files | Needs rework |
+|----------|-----------|------------|------|------|
+| Gating   | Done      | Done       |`gating_*.Rmd`| No
+| DS vs TC | Done      | Done       |`analysis_CyTOF.Rmd`| Yes |
+| Aging    | Done      | Done       |`analysis_CyTOF.Rmd`| Yes |
+| Ab Titer | Not done  | Partially done |`analysis_vax_response.Rmd`| Yes |
 
 Additionally, we have the following analyses that do no require the IMPACD gating data:
-| Analysis | Status |
-|----------|--------|
-| Ab Titer response | Done |
-| Supervised Signatures | Done |
-`Ab Titer response` and `Supervised Signatures`
+| Analysis | Status | File |
+|----------|--------|------|
+| Ab Titer response | Done | `analysis_vax_response_high_level.Rmd` | 
+| Supervised Signatures | Done | `analysis_supervised_signatures.Rmd` |
+| Custom requests | TBD | `custom_requests.Rmd` |
+
+These analysis are more or less done for now, but might need to get updated based on requests from Bernard.
+
+### Angle of attack
