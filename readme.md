@@ -30,6 +30,8 @@
       - [Modifier analysis](#modifier-analysis-3)
   - [What has been done and next steps](#what-has-been-done-and-next-steps)
     - [Angle of attack](#angle-of-attack)
+    - [New work](#new-work)
+    - [Other ideas](#other-ideas)
 
 
 
@@ -257,6 +259,7 @@ So far, the only work that is truly complete (more or less) is the gating. The a
 | Aging    | Done      | Done       |`analysis_CyTOF.Rmd`| Yes |
 | Ab Titer | Not done  | Partially done |`analysis_vax_response.Rmd`| Yes |
 
+
 Additionally, we have the following analyses that do no require the IMPACD gating data:
 | Analysis | Status | File |
 |----------|--------|------|
@@ -267,3 +270,24 @@ Additionally, we have the following analyses that do no require the IMPACD gatin
 These analysis are more or less done for now, but might need to get updated based on requests from Bernard.
 
 ### Angle of attack
+A good next step might be to start with rewriting and streamlining the analysis. Some initial steps have already been taken to homogenize analysis, for example by putting all the color into `R/project_settings.R` and highly shared functions (like fdr correction) into `R/common.R`. Any analysis file should benefit from that and could be structured like:
+- load shared functions
+- load functions specific to this analyis
+- run on CyTOF data
+- run on flow data
+
+This would allow for a more streamlined analysis and easier comparison between the different data sets. 
+
+The first step would be to start with the DS vs TC analysis and to completely build this out. Then move on to the aging and immune age analysis and the Ab Titer response analysis.
+
+By keeping things as organized as possible, it should be relatively straight forward in the future to swap out smaller parts, like reworking the modifier analysis or changing the model.
+
+### New work
+There are some additional analysis that could be done:
+- We should be receiving ab avidity data soon. This could be used to model the response to the vaccine in a different way.
+- Comparing subsets that were found as significant in the aging and immune response modeling. But this could be tricky if we are not careful with the modifier analysis, as we might be comparing apples to oranges.
+- Integrated analysis - combine subsets from the different rootpaths based on their significance. Pull them out of the individual `Rdata` counts. Then go looking for networks, build correlation matrices, etc. This could be a good way to get a more global view of the immune response to the vaccine.
+
+
+### Other ideas
+We came across a paper that does something very similar to our IMPACD approach: [terraFlow](https://www.cell.com/cell-reports/fulltext/S2211-1247(24)00955-0?_returnURL=https%3A%2F%2Flinkinghub.elsevier.com%2Fretrieve%2Fpii%2FS2211124724009550%3Fshowall%3Dtrue). I was wondering if we could use a network/tree like shown in Figure 1 B there, either to help us with the modifier analysis, or at least for visualization. It could be a cool "map" to build the entire network and then color the nodes by pvalues. Some initial network code can found in the `misc_code` folder.
