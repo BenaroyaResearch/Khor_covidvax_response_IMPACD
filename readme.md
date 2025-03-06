@@ -1,3 +1,37 @@
+# Table of Contents
+- [Table of Contents](#table-of-contents)
+- [Covid vax response in DS](#covid-vax-response-in-ds)
+  - [Organization](#organization)
+    - [Folders that are not synced to GitHub](#folders-that-are-not-synced-to-github)
+- [Workflow](#workflow)
+  - [Gating](#gating)
+  - [Analysis](#analysis)
+    - [Data sets](#data-sets)
+      - [Flow data](#flow-data)
+      - [CyTOF data](#cytof-data)
+    - [Modifier analysis](#modifier-analysis)
+    - [DS vs TC](#ds-vs-tc)
+      - [Analysis steps](#analysis-steps)
+      - [Tables that are generated](#tables-that-are-generated)
+      - [Plots that are generated](#plots-that-are-generated)
+      - [Model](#model)
+      - [Modifier analysis](#modifier-analysis-1)
+    - [Aging and Immune age](#aging-and-immune-age)
+      - [Analysis steps](#analysis-steps-1)
+      - [Tables that are generated](#tables-that-are-generated-1)
+      - [Plots that are generated](#plots-that-are-generated-1)
+      - [Model](#model-1)
+      - [Modifier analysis](#modifier-analysis-2)
+    - [Ab Titer response](#ab-titer-response)
+      - [Analysis steps](#analysis-steps-2)
+      - [Tables that are generated](#tables-that-are-generated-2)
+      - [Plots that are generated](#plots-that-are-generated-2)
+      - [Model](#model-2)
+      - [Modifier analysis](#modifier-analysis-3)
+- [What has been done and next steps](#what-has-been-done-and-next-steps)
+
+
+
 # Covid vax response in DS
 This is the code repository for the Khor groups "Covid vax response" project.
 
@@ -103,7 +137,7 @@ The DS vs TC analysis is the most straight forward analysis. We are looking for 
 - Modifier results: The modifier analysis should generate several tables, one that shows what survived after correction, one that shows all the comparisons that have been made and what the outcomes were.
 
 #### Plots that are generated
-- Boxplot of all subsets at level 1 depth
+- Boxplot of all subsets at level 1 depth, indicate the significant ones with stars
 - Heatmap of the significant subsets at level 1 depth
 - Boxplots for the subsets that survived the modifier analysis (not yet implemented)
 - Heatmap for the significant subsets that survived the modifier analysis
@@ -130,3 +164,101 @@ For the comparison between DS and TC, the modifier analysis is relatively simple
 **Problems:** I have noticed that the current implementation is not careful enough at handling situations where `A`, `B/A`,`C/B/A` are all significant and show the same effect. In this case we would only want to report `A` and not the other two, but instead of what we are currently getting is `A` and `C/B/A`. The problem is that we are losing track of of the level 2 population.
 
 One approach to this could be to compare level 1 to level 2 AND level 3. Then go to level 2 and compare against level 3
+
+### Aging and Immune age
+The next analysis is the aging and immune age analysis. This analysis has already been run for all datasets, but it too needs a rework. While the flow data analysis can be found in the old "gating_" files, the CyTOF data analysis can be found in the `analysis_CyTOF.Rmd` file. This file contains the DS vs TC comparisons as well as the aging and immune age analysis. This should all be reworked and put into the shared analysis files.
+
+#### Analysis steps
+1. Load the data
+2. Build the model as a function of age
+3. Test for differences
+4. Run the modifier analysis
+5. Generate plots and tables
+6. Take the subsets that show aging in healthy
+7. Build a model for immune age on those
+8. Compare for differences in DS
+
+#### Tables that are generated
+- All stats, p-values, etc. for the aging effect before the modifier analysis
+- Level 1 stats, basically the data from above subset to level 1 depth and fdr corrected for this sample size
+- Modifier results: The modifier analysis should generate several tables, one that shows what survived after correction, one that shows all the comparisons that have been made and what the outcomes were.
+- Immune age modeling, the coefficients and p-values for the immune age model
+- Immune age comparison, the comparison of the immune age model between DS and TC
+
+#### Plots that are generated
+- Scatterplot of the aging effect, if there is a significant effect, draw the line of best fit and error bars
+- Heatmap for the significant subsets that survived the modifier analysis
+- Plots for the immune age comparison
+- Volcano plot that show the subsets that were found the show different aging in DS and TC
+  
+#### Model
+For now we are using a linear response model for the DS vs TC comparison. This is a simple model that is easy to interpret and can be used to generate the p-values for the differences between DS and TC. The model is defined as follows:
+```R
+fit = glm(pctParent ~ studyGroup*ageAtDraw, data = data, weights = data$weights)
+```
+For the reimplemenation of the flow data, we should probably use this same model, but loop over compartment and time points. Other models to consider would be a beta regression model or other ways to restrain the model to the 0-1 range.
+
+#### Modifier analysis
+For the comparison between DS and TC, the approach this time is slightly different to the one in DS vs TC. Instead of comparing the distributions between DS and TC, we now run a modifier analysis with in the age effects of DS and TC respectively
+- start at level 1
+- pick a terminal node, e.g. `A`
+- find all the level 2 subsets that contain `A` as their terminal node, e.g. `A`, `B/A`, `C/A`
+- loop over all children and build a model like `fit = glm(pctParent ~ ageAtDraw * subset, data = data_,  weights = weights)`
+- contrast by comparting the subsets: `age_trends = emtrends(fit, ~ subset, var = "ageAtDraw")`
+- if the trend is different between parent and child, report
+  
+**Problems:** We are definitely not filtering out enough subsets as we can see in the heatmaps. We are probably filtering out the level 2 ones, but then we are not filtering out the level 3 ones. This is a problem that needs to be addressed.
+
+### Ab Titer response
+In this analysis we want to model the Ab Titer response as a function of subsets. Unfortunately, we currently only have good ab Titer data for T3. T2 was truncated at 150, which makes it hard to model if all points have the same value. In the CyTOF data, where we have only T1, we can model subsets to find out which are going to predict a good response `abTiter_T3 vs pctParent_T1`. In the flow data, we have even more options: `abTiter_T3 vs pctParent_T1`, `abTiter_T3 vs pctParent_T2`, `abTiter_T3 vs pctParent_T3`, and then we also want to do this for our global and antigen specific compartments separately.This analysis is currently only partially implemented, see file `analysis_vax_response.Rmd`. 
+
+> There is also a second file `analysis_vax_response.Rmd` that contains a lot of "general" analysis that is not specific to the IMPACD gating. It generates all kinds of plots that show the Ab Titer response and try to model that as a function of the frequency of antigen specifc cells, IgG+ cells, etc. 
+
+`analysis_vax_response.Rmd` is currently in work and most of the functions are still in the file itself and have not been moved into `R/abTiter_analysis.R` yet. This is something that should be done in the future. The current status is that the vax response can be modeled for the CyTOF data, but the modifier analysis is not yet implemented. The flow data is not yet implemented at all.
+#### Analysis steps
+1. Load the data
+2. Build the model as a function of pctParent
+3. Test for differences
+4. Run the modifier analysis
+5. Generate plots and tables
+6. Similar to immune age, we can now model the lack of response in DS as a function of the subsets that are predictive of a good response in TC. This is not yet fully implemented.
+
+
+#### Tables that are generated
+- All stats, p-values, etc. for the aging effect before the modifier analysis
+- Level 1 stats, basically the data from above subset to level 1 depth and fdr corrected for this sample size
+- Modifier results: The modifier analysis should generate several tables, one that shows what survived after correction, one that shows all the comparisons that have been made and what the outcomes were.
+- ... AbTiter model and lack in DS (not yet implemented)
+
+
+#### Plots that are generated
+- Scatterplot of the ab titer effect, if there is a significant effect, draw the line of best fit and error bars
+- Heatmap for the significant subsets that survived the modifier analysis
+- Plots for the comparison in response between DS and TC
+  
+#### Model
+For now we are using a linear response model for the DS vs TC comparison. This is a simple model that is easy to interpret and can be used to generate the p-values for the differences between DS and TC. The model is defined as follows:
+```R
+fit = glm(abTiter_T3 ~ studyGroup * pctParent, data = data, weights = data$weights)
+```
+
+
+#### Modifier analysis
+Needs to be implemented - there is some code that was started in the analysis, but it is not yet complete. This is probably going to be very similar to how we do modifier analysis in the aging analysis.
+  
+# What has been done and next steps
+So far, the only work that is truly complete (more or less) is the gating. The analysis is still in progress and probably needs a complete rework. The below table should indicate what kind of analysis has been done in the past and what is completely missing.
+
+| Analysis | Flow Data | CyTOF Data | Files |
+|----------|-----------|------------|------|
+| Gating   | Done      | Done       |
+| DS vs TC | Done      | Done       |
+| Aging    | Done      | Done       |
+| Ab Titer | Not done  | Partially done |
+
+Additionally, we have the following analyses that do no require the IMPACD gating data:
+| Analysis | Status |
+|----------|--------|
+| Ab Titer response | Done |
+| Supervised Signatures | Done |
+`Ab Titer response` and `Supervised Signatures`
