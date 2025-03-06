@@ -58,3 +58,75 @@ In general there are two major steps to the gating work;
    - Identify the rootpaths that we are looking for, gate and save the files.
 
 ## Analysis
+### Data sets
+We have access to multiple data sets that we can use for the analysis, the biggest difference between flow and CyTOF data are the available time points and that flow has an additional antigen specifc compartment (which can somewhat be treated like its own "rootpath").
+
+Here is an overview of the time points we have
+| Time Point | Description                           |
+|------------|---------------------------------------|
+| T1         | Baseline                              |
+| T2         | 2 weeks after vaccination             |
+| T3         | Approximately 2 months after vaccination |
+
+
+#### Flow data
+The flow data was generated for B cells and T cells, and is stored in the `data/counts/flow` folder. For the B cell data we only have one subset, while we have several for the T cells (TFH, non TFH, Th1....).
+
+The biggest differences between the flow and the CyTOF data are 
+- Flow data has an antigen specific and global compartment. This means that we need to address this in the analysis functions, either by writing separate functions for the flow and CyTOF data or else by adding an argument to the functions that specifies the compartment.
+- The flow data has samples for a lot more time points (T1, T2, T3)
+
+#### CyTOF data
+The CyTOF data was generated almost exclusitely only for T1 samples. However, there are some additional samples that were generated for the T2 and T3 time points. Make sure to subset appropriately when running the analysis. The files are stored in the `data/counts` folder. There are a lot more markers in the CyTOF data, so the data is a lot more complex than the flow data.
+
+### Modifier analysis
+The modifier analysis is a necessary step to reduce our "false discovery" rate. The idea is to identify the main sources of variation in the data and then adjust for them in the analysis. For example, if there is a subset `A` that shows a strong difference between DS and TC, we would also expect to see that or a similar difference in any of the subsets that have modifiers added to `A`, like `B/A`, `C/A`, `B/D/A`. The goal of the modifier analysis is to identify where the drivers for differences are actually originating from and to remove any "false" differences that are driven by the modifiers from the results. For example in the above case, if the effects between DS and TC are the same in all `A`, `B/A`, `C/A`, `B/D/A`, we would only report the difference in `A` and not in the other subsets.
+
+However, there a few things to keep in mind when running the modifier analysis:
+- If the difference in `A` and `B/A` is the same, but the difference in `C/A` is different, we would still report the difference in `A` and `C/A`. This is because the difference in `C/A` is not driven by the same effect as in `A` and `B/A`.
+- The modifier analysis is somewhat finicky and still not "fully fledged out"
+- Depending on what is being modeled (DS vs TC, aging), the way the modifier analysis works is completely different. More details can be found in the discussion of the individual analysis types below.
+
+### DS vs TC
+The DS vs TC analysis is the most straight forward analysis. We are looking for differences between the DS and TC groups. The analysis is run on the gated data and the results should be stored in the `results/DS_vs_TC` folder. This analysis has been run for the flow data and CyTOF data. For the CyTOF data look at the file `analyis_CyTOF.Rmd`. This file contains the DS vs TC comparisons as well as the aging and immune age analysis. For the flow data, this was run a long time ago and should probably be rerun using shared functionality (models, etc.) like the CyTOF data.
+
+#### Analysis steps
+1. Load the data
+2. Build the model
+3. Test for differences
+4. Run the modifier analysis
+5. Generate plots and tables
+
+#### Tables that are generated
+- All stats, p-values, etc. for the DS vs TC comparison before the modifier analysis
+- Level 1 stats, basically the data from above subset to level 1 depth and fdr corrected for this sample size
+- Modifier results: The modifier analysis should generate several tables, one that shows what survived after correction, one that shows all the comparisons that have been made and what the outcomes were.
+
+#### Plots that are generated
+- Boxplot of all subsets at level 1 depth
+- Heatmap of the significant subsets at level 1 depth
+- Boxplots for the subsets that survived the modifier analysis (not yet implemented)
+- Heatmap for the significant subsets that survived the modifier analysis
+- Volcano plot of the modifier analysis results (not yet implemented)
+- Radial plots that show what terminal nodes are the most important for the differences between DS and TC (not yet implemented)
+  
+#### Model
+For now we are using a linear response model for the DS vs TC comparison. This is a simple model that is easy to interpret and can be used to generate the p-values for the differences between DS and TC. The model is defined as follows:
+```R
+fit = glm(pctParent ~ studyGroup*ageAtDraw, data = data, weights = data$weights)
+```
+For the reimplemenation of the flow data, we should probably use this same model, but loop over compartment and time points. Other models to consider would be a beta regression model or other ways to restrain the model to the 0-1 range.
+
+#### Modifier analysis
+For the comparison between DS and TC, the modifier analysis is relatively simple. We do the following:
+- start at the significant hits from level 1
+- pick a terminal node, e.g. `A`
+- find all the level 2 subsets that contain `A` as their terminal node, e.g. `A`, `B/A`, `C/A`
+- center the DS data around the mean of the TC data for each terminal node, this step is necessary so that we can compare "distributions" and not "absolute values". absolute values of pctParent are not comparable between different terminal nodes.
+- test if the recentered data of `A` is different from the recentered data of `B/A`, `C/A`, right now we are doing a wilcox test `wilcox.test(background_corrected_x, background_corrected_y, exact = FALSE)$p.value`, but it might be worth looking into other tests or doing a model and then comparing the coefficients.
+- report the level 2 results only if the test above is showing a significant difference
+- repeat for level 2
+  
+**Problems:** I have noticed that the current implementation is not careful enough at handling situations where `A`, `B/A`,`C/B/A` are all significant and show the same effect. In this case we would only want to report `A` and not the other two, but instead of what we are currently getting is `A` and `C/B/A`. The problem is that we are losing track of of the level 2 population.
+
+One approach to this could be to compare level 1 to level 2 AND level 3. Then go to level 2 and compare against level 3
