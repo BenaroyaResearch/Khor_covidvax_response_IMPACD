@@ -168,6 +168,150 @@ For the comparison between DS and TC, the modifier analysis is relatively simple
 
 One approach to this could be to compare level 1 to level 2 AND level 3. Then go to level 2 and compare against level 3
 
+#### CyTOF Modifier Analysis Updates (May 2025):
+
+A. Structural and workflow improvements:
+Directory structure explicitly updated to save outputs clearly under subset-specific names (results_RG_2025_05, plots_RG_2025_05), improving file organization.
+
+Robust error-handling (tryCatch) added to the main analysis loop in analysis_CyTOF_RG_2025_05.Rmd, ensuring that errors with individual subsets don't halt execution.
+
+B. Modifier analysis improvements (Round 1):
+Original problem: Overly permissive child-selection criteria produced ~3,000 significant hits.
+
+Implemented solution: Modified selection explicitly ensures children share the exact modifier history with their parent subsets, reducing hits to ~650.
+Code lines (cytof_analysis_RG_2025_05.R):
+
+```R
+children <- stats_ %>%
+  dplyr::filter(
+    terminal_node == population_$terminal_node,
+    depth == population_$depth + 1
+  )
+if (population_$depth >= 2) {
+  for (m in seq_len(population_$depth - 1)) {
+    mod_col <- paste0("modifier_", m)
+    children <- children %>%
+      dplyr::filter(.data[[mod_col]] == population_[[mod_col]])
+  }
+}
+```
+C. Modifier analysis second-round filtering:
+Original problem: Level-3 subsets with biologically invalid modifier arrangements still called significant.
+
+Implemented solution:
+
+Round-2 explicitly re-tests depth-3 subsets from Round 1, matching on child's modifier_2 against parent's modifier_1, irrespective of order.
+
+Explicitly distinguishes subsets as "kicked" or "kept," reducing hits further (~650 to ~300).
+
+Code snippet (cytof_analysis_RG_2025_05.R, lines 364–434): (see previous message)
+```R
+if (max_depth >= 3) {
+  depth2_parents <- dplyr::filter(stats_, depth == 2)
+  depth3_round1  <- dplyr::filter(report, depth == 3)
+
+  kicked_round2 <- data.frame()
+  kept_round2   <- data.frame()
+
+  for (iChild in seq_len(nrow(depth3_round1))) {
+    child <- depth3_round1[iChild, ]
+
+    candidate_parents <- depth2_parents %>%
+      dplyr::filter(
+        terminal_node == child$terminal_node,
+        modifier_1 == child$modifier_2
+      )
+
+    if (nrow(candidate_parents) == 0) {
+      kept_round2 <- rbind(kept_round2, child)
+      next
+    }
+
+    best_p <- 1
+    best_parent <- NA_character_
+
+    for (ip in seq_len(nrow(candidate_parents))) {
+      parent <- candidate_parents[ip, ]
+      x <- pctParent_study_corrected[parent$subset , weights_study[parent$subset , ] > 0]
+      y <- pctParent_study_corrected[child$subset , weights_study[child$subset , ] > 0]
+
+      pval <- wilcox.test(x, y, exact = FALSE)$p.value
+      if (pval < best_p) {
+        best_p <- pval
+        best_parent <- parent$subset
+      }
+    }
+
+    child$modifierAnalysisPvalue_round2 <- best_p
+    child$modifierAnalysisAgainst_round2 <- best_parent
+
+    if (best_p <= fdrCutoff) {
+      kept_round2 <- rbind(kept_round2, child)
+    } else {
+      kicked_round2 <- rbind(kicked_round2, child)
+    }
+  }
+
+  # Export explicitly kicked and kept results immediately
+  library(openxlsx)
+  exportDir <- file.path("results_RG_2025_05", "CyTOF", analysis, "kicked_kept")
+  dir.create(exportDir, recursive = TRUE, showWarnings = FALSE)
+
+  write.xlsx(kept_round2, file = file.path(exportDir, paste0(cellSubset, "_kept_round2.xlsx")), overwrite = TRUE)
+  write.xlsx(kicked_round2, file = file.path(exportDir, paste0(cellSubset, "_kicked_round2.xlsx")), overwrite = TRUE)
+
+  report <- dplyr::bind_rows(
+    dplyr::filter(report, depth < 3),
+    kept_round2
+  )
+
+  removed_from_report <- rbind(removed_from_report, kicked_round2)
+}
+```
+
+D. Robust Wilcoxon test error-handling:
+Added explicit error catching around Wilcoxon tests to prevent crashes due to unexpected or invalid subsets (e.g., duplicated HLA-DR+/HLA-DR+ subsets). Safely assigns NA values, ensuring analysis completion.
+```R
+pval <- tryCatch({
+  wilcox.test(x, y, exact = FALSE)$p.value
+}, warning = function(w) {
+  message("Wilcoxon warning: ", w$message)
+  NA_real_
+}, error = function(e) {
+  message("Wilcoxon error: ", e$message)
+  NA_real_
+})
+```
+E. Statistical model simplification (interaction removal):
+Original problem: Prior statistical model unnecessarily included interaction terms (sex, ageAtDraw), despite matched cohorts.
+
+Implemented solution:
+Simplified model explicitly removes interactions, now testing differences based solely on studyGroup.
+
+Original model:
+```R
+fit <- glm(pctParent ~ studyGroup * sex * ageAtDraw, data = data, weights = data$weights)
+```
+Updated simplified model:
+```R
+fit <- glm(pctParent ~ studyGroup, data = data, weights = data$weights)
+```
+Explicitly aligns analysis with cohort matching design, producing clearer, more interpretable results.
+
+F. Immediate exporting of Round-2 results:
+Added code to save kept_round2 and kicked_round2 subsets immediately after Round-2 analysis to clearly labeled Excel files.
+```R
+kept_round2 <- modifierAnalysis$kept_round2
+kicked_round2 <- modifierAnalysis$kicked_round2
+
+library(openxlsx)
+exportDir <- file.path("results_RG_2025_05", "CyTOF", analysis, "kicked_kept")
+dir.create(exportDir, recursive = TRUE, showWarnings = FALSE)
+
+write.xlsx(kept_round2, file = file.path(exportDir, paste0(cellSubset, "_kept_round2.xlsx")), overwrite = TRUE)
+write.xlsx(kicked_round2, file = file.path(exportDir, paste0(cellSubset, "_kicked_round2.xlsx")), overwrite = TRUE)
+```
+
 ### Aging and Immune age
 The next analysis is the aging and immune age analysis. This analysis has already been run for all datasets, but it too needs a rework. While the flow data analysis can be found in the old "gating_" files, the CyTOF data analysis can be found in the `analysis_CyTOF.Rmd` file. This file contains the DS vs TC comparisons as well as the aging and immune age analysis. This should all be reworked and put into the shared analysis files.
 
