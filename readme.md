@@ -204,7 +204,7 @@ Round-2 re-tests depth-3 subsets from Round 1, matching on child's modifier_2 ag
 
 Distinguishes subsets as "kicked" or "kept," reducing hits further (~650 to ~300).
 
-Code snippet (cytof_analysis_RG_2025_05.R, lines 364–434): (see previous message)
+Code snippet (cytof_analysis_RG_2025_05.R): (see previous message)
 ```R
 if (max_depth >= 3) {
   depth2_parents <- dplyr::filter(stats_, depth == 2)
