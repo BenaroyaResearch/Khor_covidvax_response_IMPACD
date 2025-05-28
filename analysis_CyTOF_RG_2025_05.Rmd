@@ -107,19 +107,35 @@ colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for th
 
 source("R/cytof_analysis_RG_2025_05.R")
 
-# explicitly test only CD4Teff.Rdata:
-file_base <- "CD4Teff"
+# # explicitly test only CD4Teff.Rdata:
+# file_base <- "CD4Teff"
 
-# list all R data files in data
+# # list all R data files in data
 # files <- list.files("data/counts", pattern = ".Rdata", full.names = TRUE)
-# issues: 66, 67,
+# # issues: 66, 67,
 # for (iFile in seq_along(files)) {
 # 
 #   file <- files[iFile]
 #   file_base <- tools::file_path_sans_ext(basename(file))
-  
-  run_DS_vs_TC(file_base)
-# }
+#   
+#   run_DS_vs_TC(file_base)
+#  }
+
+
+#### to resume remaining analyses after debugging ########
+
+for (file_base in to_do) {
+
+  message("Starting analysis of ", file_base)
+
+  tryCatch({
+      run_DS_vs_TC(file_base)
+    },
+    error = function(e) {
+      message("Analysis of ", file_base, " failed with error: ", e$message)
+    }
+  )
+}
 
 ```
 
