@@ -171,14 +171,14 @@ One approach to this could be to compare level 1 to level 2 AND level 3. Then go
 #### CyTOF Modifier Analysis Updates (May 2025):
 
 A. Structural and workflow improvements:
-Directory structure explicitly updated to save outputs clearly under subset-specific names (results_RG_2025_05, plots_RG_2025_05), improving file organization.
+Directory structure updated with suffix _RG_2025_05 to differentiate current (May 2025) and ongoing analyses from previous implementations, making subset-specific results easier to locate and avoiding confusion with past results.
 
 Robust error-handling (tryCatch) added to the main analysis loop in analysis_CyTOF_RG_2025_05.Rmd, ensuring that errors with individual subsets don't halt execution.
 
 B. Modifier analysis improvements (Round 1):
 Original problem: Overly permissive child-selection criteria produced ~3,000 significant hits.
 
-Implemented solution: Modified selection explicitly ensures children share the exact modifier history with their parent subsets, reducing hits to ~650.
+Implemented solution: Modified selection ensures children share the exact modifier history with their parent subsets, reducing hits to ~650.
 Code lines (cytof_analysis_RG_2025_05.R):
 
 ```R
@@ -200,9 +200,9 @@ Original problem: Level-3 subsets with biologically invalid modifier arrangement
 
 Implemented solution:
 
-Round-2 explicitly re-tests depth-3 subsets from Round 1, matching on child's modifier_2 against parent's modifier_1, irrespective of order.
+Round-2 re-tests depth-3 subsets from Round 1, matching on child's modifier_2 against parent's modifier_1, irrespective of order.
 
-Explicitly distinguishes subsets as "kicked" or "kept," reducing hits further (~650 to ~300).
+Distinguishes subsets as "kicked" or "kept," reducing hits further (~650 to ~300).
 
 Code snippet (cytof_analysis_RG_2025_05.R, lines 364–434): (see previous message)
 ```R
@@ -252,7 +252,7 @@ if (max_depth >= 3) {
     }
   }
 
-  # Export explicitly kicked and kept results immediately
+  # Export kicked and kept results immediately
   library(openxlsx)
   exportDir <- file.path("results_RG_2025_05", "CyTOF", analysis, "kicked_kept")
   dir.create(exportDir, recursive = TRUE, showWarnings = FALSE)
@@ -270,7 +270,7 @@ if (max_depth >= 3) {
 ```
 
 D. Robust Wilcoxon test error-handling:
-Added explicit error catching around Wilcoxon tests to prevent crashes due to unexpected or invalid subsets (e.g., duplicated HLA-DR+/HLA-DR+ subsets). Safely assigns NA values, ensuring analysis completion.
+Added error catching around Wilcoxon tests to prevent crashes due to unexpected or invalid subsets (e.g., duplicated HLA-DR+/HLA-DR+ subsets). Safely assigns NA values, ensuring analysis completion.
 ```R
 pval <- tryCatch({
   wilcox.test(x, y, exact = FALSE)$p.value
@@ -286,7 +286,7 @@ E. Statistical model simplification (interaction removal):
 Original problem: Prior statistical model unnecessarily included interaction terms (sex, ageAtDraw), despite matched cohorts.
 
 Implemented solution:
-Simplified model explicitly removes interactions, now testing differences based solely on studyGroup.
+Simplified model removes interactions, now testing differences based solely on studyGroup.
 
 Original model:
 ```R
@@ -296,7 +296,7 @@ Updated simplified model:
 ```R
 fit <- glm(pctParent ~ studyGroup, data = data, weights = data$weights)
 ```
-Explicitly aligns analysis with cohort matching design, producing clearer, more interpretable results.
+Aligns analysis with cohort matching design, producing clearer, more interpretable results.
 
 F. Immediate exporting of Round-2 results:
 Added code to save kept_round2 and kicked_round2 subsets immediately after Round-2 analysis to clearly labeled Excel files.
