@@ -170,10 +170,10 @@ One approach to this could be to compare level 1 to level 2 AND level 3. Then go
 
 #### CyTOF Modifier Analysis Updates (May 2025):
 
-A. Structural and workflow improvements:
+A. Structural and workflow changes:
 Directory structure updated with suffix _RG_2025_05 to differentiate current (May 2025) and ongoing analyses from previous implementations, making subset-specific results easier to locate and avoiding confusion with past results.
 
-Robust error-handling (tryCatch) added to the main analysis loop in analysis_CyTOF_RG_2025_05.Rmd, ensuring that errors with individual subsets don't halt execution.
+Error-handling (tryCatch) added to the main analysis loop in analysis_CyTOF_RG_2025_05.Rmd, ensuring that errors with individual subsets don't halt execution.
 
 B. Modifier analysis improvements (Round 1):
 Original problem: The original code for selecting child subsets during modifier analysis matched subsets based solely on two criteria:
@@ -214,9 +214,9 @@ Implemented solution:
 
 Round-2 re-tests depth-3 subsets from Round 1, matching on child's modifier_2 against parent's modifier_1, irrespective of order.
 
-Distinguishes subsets as "kicked" or "kept," reducing hits further (~650 to ~300).
+Distinguishes subsets as "kicked" or "kept."
 
-Code snippet (cytof_analysis_RG_2025_05.R): (see previous message)
+Code snippet (cytof_analysis_RG_2025_05.R):
 ```R
 if (max_depth >= 3) {
   depth2_parents <- dplyr::filter(stats_, depth == 2)
@@ -281,7 +281,7 @@ if (max_depth >= 3) {
 }
 ```
 
-D. Robust Wilcoxon test error-handling:
+D. Wilcoxon test error-handling:
 Added error catching around Wilcoxon tests to prevent crashes due to unexpected or invalid subsets (e.g., duplicated HLA-DR+/HLA-DR+ subsets). Safely assigns NA values, ensuring analysis completion.
 ```R
 pval <- tryCatch({
@@ -311,7 +311,7 @@ fit <- glm(pctParent ~ studyGroup, data = data, weights = data$weights)
 Aligns analysis with cohort matching design, producing clearer, more interpretable results.
 
 F. Immediate exporting of Round-2 results:
-Added code to save kept_round2 and kicked_round2 subsets immediately after Round-2 analysis to clearly labeled Excel files.
+Added code to save and export kept_round2 and kicked_round2 subsets immediately after Round-2 analysis to spot check that 'kicked' and 'kept' analyses were implemented as intended.
 ```R
 kept_round2 <- modifierAnalysis$kept_round2
 kicked_round2 <- modifierAnalysis$kicked_round2
