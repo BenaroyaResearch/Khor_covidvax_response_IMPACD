@@ -176,9 +176,20 @@ Directory structure updated with suffix _RG_2025_05 to differentiate current (Ma
 Robust error-handling (tryCatch) added to the main analysis loop in analysis_CyTOF_RG_2025_05.Rmd, ensuring that errors with individual subsets don't halt execution.
 
 B. Modifier analysis improvements (Round 1):
-Original problem: Overly permissive child-selection criteria produced ~3,000 significant hits.
+Original problem: The original code for selecting child subsets during modifier analysis matched subsets based solely on two criteria:
 
-Implemented solution: Modified selection ensures children share the exact modifier history with their parent subsets, reducing hits to ~650.
+```R
+children <- dplyr::filter(
+  stats_,
+  terminal_node == population_$terminal_node,
+  depth == population_$depth + 1
+)
+```
+This approach identified child subsets that shared the same terminal node and were exactly one gate deeper, but did not ensure that modifiers matched sequentially. As a result, parent subsets such as CD4Teff/CXCR5+/CCR4+ could incorrectly be compared against child subsets like CD4Teff/CCR6+/TIGIT+/CCR4+, even though modifier positions didn't align exactly.
+
+This mismatch is biologically irrelevant because the sequential order of modifiers directly reflects the gating strategy used in CyTOF analyses, where each subsequent gate (modifier_1, modifier_2, etc.) indicates a biologically distinct subpopulation. Comparing populations without strictly enforcing this modifier sequence violates the hierarchical logic of gating and produces misleadingly significant results, diluting the true biological meaning of the identified differences.
+
+Implemented solution: Re‑created the original selection: candidate children are one gate deeper and share the same terminal node. Only add extra tests when the parent already has at least one modifier (depth ≥ 2). Level‑1 parents behave exactly as before. Narrows the child set to those whose modifier_1 … modifier₍d–1₎ perfectly match the parent’s. This enforces sequential‑modifier logic: a level‑3 child must share its parent’s full modifier history.
 Code lines (cytof_analysis_RG_2025_05.R):
 
 ```R
@@ -196,7 +207,8 @@ if (population_$depth >= 2) {
 }
 ```
 C. Modifier analysis second-round filtering:
-Original problem: Level-3 subsets with biologically invalid modifier arrangements still called significant.
+
+Problem being solved: the 1st round of modifier analysis kicked all level 2 subsets that were not not significantly different from level 1, but non-biologically relevant level 3 subsets could still be called as significant hits based upon the idea that Root/M1/M2/T = Root/M2/M1/T and the 1st round code fix of modifier analysis, as implemented, did not analyze a Root/M1/M2/T child against both Root/M1/T and Root/M2/T parents.
 
 Implemented solution:
 
