@@ -1,0 +1,311 @@
+---
+title: "SPECTRAL FLOW DATA - IMPACD modifier analysis testing"
+author: "Rebecca Gomez"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+editor_options: 
+  chunk_output_type: console
+---   
+
+```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
+getwd() #find out where working directory is set
+setwd("~/Khor_covidvax_response_IMPACD") #set working directory
+
+baseDir = getwd()
+dataDir = file.path(baseDir, 'data_RG_2025_05')
+plotsDir = file.path(baseDir, 'plots_RG_2025_05')
+resultsDir = file.path(baseDir, 'results_RG_2025_05')
+tablesDir = file.path(baseDir, 'tables_RG_2025_05')
+fcsDir = file.path(baseDir, "fcs_files_RG_2025_05")
+
+dirs_to_create <- list(dataDir, plotsDir, resultsDir, tablesDir, fcsDir)
+lapply(dirs_to_create, dir.create, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
+library(tidyverse)
+library(data.table)
+library(knitr)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+library(ggrepel)
+
+library(readxl) # open excels
+library(circlize) # color gradients
+
+# library(flowWorkspace)
+# library(CytoML)
+# library(IMPACD)
+
+library(UpSetR)
+library(tidyverse)
+library(betareg)
+library(limma)
+library(emmeans)
+library(circlize)
+library(ComplexHeatmap)
+library(openxlsx)
+library(VennDiagram)
+```
+
+```{r knitr defaults}
+# opts_chunk$set(fig.width=6, fig.height=4.0, cache = TRUE, echo=FALSE, warning=FALSE, message=FALSE, results='hide')
+opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=FALSE, fig.align = 'center')
+
+```
+
+# Setup colors
+
+```{r load data}
+
+colors = c()
+
+# colors$heatmap = colorRamp2(c(-4, 0, 4), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
+
+col_fun = colorRamp2(c(-3, 0, 3), c("#2166AC", "white", "#B2182B")) # colors for the heatmap
+colors$heatmap = col_fun
+
+colors$studyGroup = c("#40A184", "#E0795C")
+colors$studyGroup = c("black", "#E6847D")
+names(colors$studyGroup) = c("Control", "Down Syndrome")
+
+# colors$studyGroupShort = c("#40A184", "#E0795C")
+colors$studyGroupShort = c("black", "#E6847D")
+names(colors$studyGroupShort) = c("TC", "DS")
+
+# colors$condition = c("#60B1F5", "#F5A01D", "#89F572", "#A0488B")
+# names(colors$condition) = unique(design$condition)
+# 
+# colors$timePoint = c("#CCEDE7", "#8AA19D", "#6D7F7B")
+# names(colors$timePoint) = sort(unique(design$timePoint))
+
+colors$sex = c("#F0A8A8", "#60B1F5")
+names(colors$sex) = c("female", "male")
+
+colors$compartment = c("#D5EFD3", "#EFD2B9")
+names(colors$compartment) = c("global", "antigen_specific")
+
+colors$volcano = c("#2166AC", "#B2182B", "#E7E7E7")
+names(colors$volcano) = c("down", "up", "ns")
+
+# make a color map ageAtDraw
+# colors$ageAtDraw = colorRamp2(c(min(design$ageAtDraw), max(design$ageAtDraw)), c("#E7E7E7", "#818181")) # colors for the heatmap
+colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for the heatmap
+```
+
+# Run DS vs TC comparisons
+
+```{r load functions and figure out files}
+
+source("R/cytof_analysis_RG_2025_05.R")
+
+baseDir <- "/Users/rgomez/Khor_covidvax_response_IMPACD"
+# Load necessary annotation files
+metadata_annotation <- read.csv("/Users/rgomez/Khor_covidvax_response_IMPACD/flow_annotation/DS_with_annotation_flow.csv", 
+                                stringsAsFactors = FALSE)
+
+timepoint_key <- read.csv("/Users/rgomez/Khor_covidvax_response_IMPACD/flow_annotation/longitudinalDrawDescription_Timepoint_key.csv", 
+                          stringsAsFactors = FALSE)
+
+# List all R data files
+files <- list.files("data/counts/flow", pattern = ".Rdata", full.names = TRUE)
+
+# IDs requiring metadata updates
+missing_metadata_ids <- c("xpb022389493", "xpb345494606", "xpb157100207", "xpb032557600", "xpb901695955")
+
+timepoints <- c("T1", "T2", "T3")
+compartments <- c("global", "antigen_specific")
+conditions <- c("CEFX", "DMSO", "spike", "MN")
+
+for (iFile in seq_along(files)) {
+  
+  file <- files[iFile]
+  file_base <- tools::file_path_sans_ext(basename(file))
+
+  # Load each Rdata object
+  load(file)
+  
+  # Step 1: Add missing metadata (including patientType)
+  missing_metadata <- metadata_annotation %>% 
+    filter(testId %in% missing_metadata_ids) %>%
+    select(testId, ageAtDraw, sex, longitudinalDrawDescription, patientType)
+  
+  design_updated <- design %>%
+    left_join(missing_metadata, by = "testId", suffix = c("", ".new")) %>%
+    mutate(
+      ageAtDraw = coalesce(ageAtDraw, ageAtDraw.new),
+      sex = coalesce(sex, sex.new),
+      longitudinalDrawDescription = coalesce(longitudinalDrawDescription, longitudinalDrawDescription.new),
+      patientType = coalesce(patientType, patientType.new)
+    ) %>%
+    select(-ends_with(".new"))
+  
+  # Quick validation of metadata update
+  cat("\nMetadata update validation for file:", file_base, "\n")
+  print(design_updated %>% 
+          filter(testId %in% missing_metadata_ids) %>% 
+          select(testId, ageAtDraw, sex, longitudinalDrawDescription, patientType))
+  
+  # Step 2: Convert longitudinalDrawDescription to standardized Timepoints
+  design_updated <- design_updated %>%
+    left_join(timepoint_key, by = "longitudinalDrawDescription") %>%
+    mutate(longitudinalDrawDescription = Timepoint) %>%
+    select(-Timepoint)
+  
+  # Validate second annotation fix
+  cat("\nTimepoint update validation for file:", file_base, "\n")
+  print(unique(design_updated$longitudinalDrawDescription))
+  
+  # Save updated design back to environment
+  design <- design_updated
+
+  # Stratified analysis loops
+  for (tp in timepoints) {
+    for (comp in compartments) {
+      for (cond in conditions) {
+
+        message(paste("Running:", file_base, "| Timepoint:", tp, "| Compartment:", comp, "| Condition:", cond))
+
+        # Stratify design
+        design_sub <- design %>%
+          filter(longitudinalDrawDescription == tp,
+                 conditionLong == cond)
+
+        # Stratify nodes by compartment
+        nodes_sub <- nodes %>%
+          filter(compartment == comp)
+
+        # Skip empty subsets
+        if (nrow(design_sub) == 0 || nrow(nodes_sub) == 0) {
+          message("Skipping due to empty design or nodes subset.")
+          next
+        }
+
+        # Extract relevant samples from pctParent and weights matrices
+        valid_samples <- intersect(design_sub$sampleName, colnames(pctParent))
+        pctParent_sub <- pctParent[nodes_sub$subset, valid_samples, drop = FALSE]
+        weights_sub <- weights[nodes_sub$subset, valid_samples, drop = FALSE]
+
+        # Create result paths explicitly
+        results_path <- file.path(baseDir, "results_RG_2025_05/Flow/DS vs TC", comp, cond, tp)
+        modifier_path <- file.path(baseDir, "results_RG_2025_05/Flow/DS vs TC", "modifierAnalysis", comp, cond, tp)
+
+        # Run DS_vs_TC analysis (export results to structured folders)
+        stats_sub <- run_DS_vs_TC(file_base, design_sub, pctParent_sub, weights_sub, 
+                                  export_results = TRUE, results_path = results_path)
+
+        # Run modifier analysis separately per stratified group
+        modifierAnalysisDSvsTC(stats_sub, design_sub, pctParent_sub, weights_sub, 
+                               fdrCutoff = 0.05, pCutoff = 0.05, export_path = modifier_path)
+
+      }
+    }
+  }
+}
+
+
+
+
+#### code to test a single Rdata file ########
+
+####                                  #######
+
+source("R/flow_2_analysis_RG_2025_05.R")
+
+baseDir <- "/Users/rgomez/Khor_covidvax_response_IMPACD"
+
+metadata_annotation <- read.csv(
+  file.path(baseDir, "flow_annotation", "DS_with_annotation_flow.csv"),
+  stringsAsFactors = FALSE
+)
+
+timepoint_key <- read.csv(
+  file.path(baseDir, "flow_annotation", "longitudinalDrawDescription_Timepoint_key.csv"),
+  stringsAsFactors = FALSE
+)
+
+# Load specific data
+file <- "data/counts/flow/CD4RO+.Rdata"
+load(file)  # matrices object is loaded here
+file_base <- tools::file_path_sans_ext(basename(file))
+
+samples_needing_update <- c(
+  "exp_D_MN_B06_AL044", "exp_C_CE_B06_AL044", "exp_A_DM_B06_AL044", "exp_B_SP_B06_AL044",
+  "exp_A_DM_B08_AL065", "exp_B_SP_B08_AL065", "exp_D_MN_B08_AL065", "exp_C_CE_B08_AL065",
+  "exp_C_CE_B08_AL069", "exp_A_DM_B08_AL069", "exp_B_SP_B08_AL069", "exp_D_MN_B08_AL069",
+  "exp_C_CE_B17_AL149", "exp_B_SP_B17_AL149", "exp_D_MN_B17_AL149", "exp_A_DM_B17_AL149",
+  "exp_A_DM_B17_AL158", "exp_B_SP_B17_AL158", "exp_C_CE_B17_AL158", "exp_D_MN_B17_AL158"
+)
+
+# Metadata update
+update_metadata <- metadata_annotation %>%
+  filter(sampleName %in% samples_needing_update) %>%
+  select(sampleName, ageAtDraw, sex, longitudinalDrawDescription, patientType)
+
+# Update matrices$design metadata
+matrices$design <- matrices$design %>%
+  left_join(update_metadata, by = "sampleName", suffix = c("", ".new")) %>%
+  mutate(
+    ageAtDraw = coalesce(ageAtDraw, ageAtDraw.new),
+    sex = coalesce(sex, sex.new),
+    longitudinalDrawDescription = coalesce(longitudinalDrawDescription, longitudinalDrawDescription.new),
+    patientType = coalesce(patientType, patientType.new)
+  ) %>%
+  select(-ends_with(".new"))
+
+# Add a NEW COLUMN "timePoint" based on longitudinalDrawDescription
+matrices$design <- matrices$design %>%
+  left_join(timepoint_key, by = "longitudinalDrawDescription") %>%
+  rename(timePoint = timePoint)
+
+# Explicitly verify the update
+cat("Validation of newly added timePoint column:\n")
+print(table(matrices$design$longitudinalDrawDescription, matrices$design$timePoint, useNA = "ifany"))
+
+# Confirm no duplicate sampleNames after update
+duplicates <- matrices$design %>% 
+  group_by(sampleName) %>% 
+  summarize(count = n()) %>% 
+  filter(count > 1)
+
+if (nrow(duplicates) == 0) {
+  cat("\nNo duplicates detected.\n")
+} else {
+  cat("\nDuplicates detected!\n")
+  print(duplicates)
+}
+
+# Quick validation of metadata completeness
+validation_report <- matrices$design %>%
+  filter(sampleName %in% samples_needing_update) %>%
+  select(sampleName, ageAtDraw, sex, longitudinalDrawDescription, timePoint, patientType) %>%
+  mutate(metadata_complete = apply(.[, -1], 1, function(x) all(!is.na(x))))
+
+print(validation_report)
+
+# Save validation report clearly
+report_dir <- file.path(baseDir, "flow_annotation")
+if (!dir.exists(report_dir)) dir.create(report_dir, recursive = TRUE)
+
+write.csv(validation_report,
+          file = file.path(report_dir, "metadata_update_validation_report.csv"),
+          row.names = FALSE)
+
+cat("Validation report successfully saved to:\n", 
+    file.path(report_dir, "metadata_update_validation_report.csv"))
+
+
+# Now run the DS vs TC analysis specifically on CD4RO+
+run_DS_vs_TC("CD4RO+", use_existing_matrices = TRUE)
+
+
+
+```
+

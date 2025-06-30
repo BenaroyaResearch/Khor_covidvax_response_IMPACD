@@ -1,0 +1,240 @@
+---
+title: "AAbTiter Response & Modifier Analysis (DS vs TC)"
+output: html_document
+date: "2025-06-13"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+## R Markdown
+
+```{r libraries}
+library(dplyr)
+library(tidyr)
+library(emmeans)
+source("R/project_settings.R")
+source("R/abTiter_analysis.R")   # now contains 
+
+```
+
+```{r set dir and load data}
+
+getwd() #find out where working directory is set
+setwd("~/Khor_covidvax_response_IMPACD") #set working directory
+
+baseDir = getwd()
+dataDir = file.path(baseDir, 'data_RG_2025_05')
+plotsDir = file.path(baseDir, 'plots_RG_2025_05')
+resultsDir = file.path(baseDir, 'results_RG_2025_05')
+tablesDir = file.path(baseDir, 'tables_RG_2025_05')
+fcsDir = file.path(baseDir, "fcs_files_RG_2025_05")
+
+dirs_to_create <- list(dataDir, plotsDir, resultsDir, tablesDir, fcsDir)
+lapply(dirs_to_create, dir.create, recursive = TRUE, showWarnings = FALSE)
+
+abTiterData <- read.csv(file.path(tablesDir, "donorIds_and_abTiter.csv"))
+timePoints   <- read.csv(file.path(tablesDir, "timePoints.csv"))
+```
+## Including Plots
+
+```{r prep data}
+dir_    <- "data/counts/flow"
+files   <- list.files(dir_, pattern = "\\.Rdata$", full.names = TRUE)
+cellSubset <- tools::file_path_sans_ext(basename(files[1]))
+
+load(file.path(dir_, paste0(cellSubset, ".Rdata")))
+pctParent    <- matrices[["pctParent"]]
+popCounts    <- matrices[["popCounts"]]
+parentCounts <- matrices[["parentCounts"]]
+nodes        <- matrices[["nodes"]]
+design       <- matrices[["design"]] %>%
+  filter(!control) %>%
+  mutate(
+    studyGroup = factor(ifelse(patientType=="Control","TC","DS"), levels = c("TC","DS")),
+    sex        = factor(sex, levels=sort(unique(sex)))
+  ) %>%
+  merge(abTiterData,    by = "khorLabId", all.x = TRUE) %>%
+  merge(timePoints,     by = "testId",    all.x = TRUE) %>%
+  filter(!is.na(abTiter_T3), timePoint=="T3")
+
+pctParent    <- pctParent[, design$ALId]
+popCounts    <- popCounts[, design$ALId]
+parentCounts <- parentCounts[, design$ALId]
+
+
+```
+
+
+```{r }
+models <- runAbTiterModel(
+  pctParent, popCounts, parentCounts, design,
+  family = "gaussian", cutOff = 10
+)
+stats <- testVaxResponse(
+  models, nodes, design,
+  pctParent, popCounts, parentCounts
+)
+
+
+```
+
+```{r modifier}
+modifierOut <- modifierAnalysisDSvsTC(
+  stats      = stats,
+  design     = design,
+  pctParent  = pctParent,
+  weights    = parentCounts,
+  fdrCutoff  = 0.05,
+  pCutoff    = 0.05
+)
+
+modifierHits        <- modifierOut$modifierHits
+modifierResults     <- modifierOut$modifierResults
+modifierComparisons <- modifierOut$modifierComparisons
+
+
+```
+
+```{r develop the analysis}
+message("Starting analysis of ", str_replace_all(cellSubset, "_", "/"))
+
+# Defaults -------------------------------------------------------------------
+fdrCutoff = 0.05
+pCutoff = 0.05 # for modifier analysis
+medianCellCutoff = 10
+analysis = "abTiter response"
+  
+# Set up directories ---------------------------------------------------------
+statsDir =    file.path(resultsDir, "stats") # all the statistics before any level 1 or modifier analysis
+level1Dir =   file.path(resultsDir, "level1")
+modifierDir = file.path(resultsDir, "modifierAnalysis")
+  
+dir.create(statsDir, showWarnings = FALSE, recursive = TRUE)
+dir.create(level1Dir, showWarnings = FALSE, recursive = TRUE)
+dir.create(modifierDir, showWarnings = FALSE, recursive = TRUE)
+  
+# Load and prep data ---------------------------------------------------------
+filePath = file.path(dir_, paste0(cellSubset, ".Rdata") )
+
+load(filePath)
+  
+pctParent = matrices[["pctParent"]]
+popCounts = matrices[["popCounts"]]
+parentCounts = matrices[["parentCounts"]]
+  
+nodes = matrices[["nodes"]]
+design = matrices[["design"]]
+
+design = dplyr::filter(design, !control)  
+design$studyGroup = "DS"
+design$studyGroup[design$patientType == "Control"] = "TC"
+design$studyGroup = factor(design$studyGroup, levels = c("TC", "DS"))
+design$sex = factor(design$sex, levels = sort(unique(design$sex)))
+  
+# add the abTiter and timePoint info
+design = merge(design, abTiterData, by = "khorLabId", all.x = T)
+design = merge(design, timePoints, by = "testId", all.x = T)
+design = dplyr::filter(design, !is.na(abTiter_T3) ) # remove samples with missing ab Titer info
+  
+pctParent = pctParent[, design$ALId]
+popCounts = popCounts[, design$ALId]
+parentCounts = parentCounts[, design$ALId]
+
+table(design$timePoint, design$studyGroup)
+
+# for now, subset to just the T3 timepoint
+design_ = dplyr::filter(design, timePoint == "T3")
+
+
+# global compartment analysis ------------------------------------------------
+nodes_ = dplyr::filter(nodes, compartment == "global") # remove all nodes that are part of the rootpath
+
+pctParent_ = pctParent[nodes_$subset, design_$ALId]
+popCounts_ = popCounts[nodes_$subset, design_$ALId]
+parentCounts_ = parentCounts[nodes_$subset, design_$ALId]
+
+nodes_$subset = nodes_$pathInCompartment
+
+rownames(pctParent_) = nodes_$subset
+rownames(popCounts_) = nodes_$subset
+rownames(parentCounts_) = nodes_$subset
+
+models = runAbTiterModel(pctParent_, popCounts_, parentCounts_, design_, family = "gaussian", cutOff = medianCellCutoff)
+
+stats = testVaxResponse(models, nodes_, design_, pctParent_, popCounts_, parentCounts_)
+
+stats$timePoint = "T3"
+stats$compartment = "global"
+
+stats$comparison = paste0(stats$comparison, " at ", stats$timePoint, " in ", stats$compartment)
+
+modifierAnalysis = modifierAnalysisAbTiter(stats, design_, pctParent_, parentCounts_, fdrCutoff = fdrCutoff, pCutoff = pCutoff)
+
+modifierHits = modifierAnalysis$modifierHits
+modifierResults = modifierAnalysis$modifierResults
+modifierComparisons = modifierAnalysis$modifierComparisons
+
+modifierHits$timePoint = "T3"
+modifierHits$compartment = "global"
+
+
+# antigen compartment analysis ------------------------------------------------
+nodes_ = dplyr::filter(nodes, compartment == "antigen-specific") # remove all nodes that are part of the rootpath
+
+pctParent_ = pctParent[nodes_$subset, design_$ALId]
+popCounts_ = popCounts[nodes_$subset, design_$ALId]
+parentCounts_ = parentCounts[nodes_$subset, design_$ALId]
+
+nodes_$subset = nodes_$pathInCompartment
+
+rownames(pctParent_) = nodes_$subset
+rownames(popCounts_) = nodes_$subset
+rownames(parentCounts_) = nodes_$subset
+
+modelsAg = runAbTiterModel(pctParent_, popCounts_, parentCounts_, design_, family = "gaussian", cutOff = medianCellCutoff)
+
+statsAg = testVaxResponse(modelsAg, nodes_, design_, pctParent_, popCounts_, parentCounts_)
+
+statsAg$timePoint = "T3"
+statsAg$compartment = "antigen-specific"
+
+statsAg$comparison = paste0(statsAg$comparison, " at ", statsAg$timePoint, " in ", statsAg$compartment)
+
+modifierAnalysisAg = modifierAnalysisAbTiter(statsAg, design_, pctParent_, parentCounts_, fdrCutoff = fdrCutoff, pCutoff = pCutoff)
+
+modifierHitsAg = modifierAnalysisAg$modifierHits
+modifierResultsAg = modifierAnalysisAg$modifierResults
+modifierComparisonsAg = modifierAnalysisAg$modifierComparisons
+
+modifierHitsAg$timePoint = "T3"
+modifierHitsAg$compartment = "global"
+
+stats = rbind(stats, statsAg)
+modifierHits = rbind(modifierHits, modifierHitsAg)
+
+save(stats, modifierHits, file = file.path(dataDir, paste0("flowBcell_abTiter_first_pass", ".Rdata")))
+
+```
+
+```{r save}
+resultsFile <- file.path(
+  resultsDir,
+  paste0(cellSubset, "_abTiter_modifier.Rdata")
+)
+
+save(
+  modifierHits,
+  modifierResults,
+  modifierComparisons,
+  file = resultsFile
+)
+
+```
+
+```{r pressure, echo=FALSE}
+
+```
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.

@@ -323,6 +323,38 @@ dir.create(exportDir, recursive = TRUE, showWarnings = FALSE)
 write.xlsx(kept_round2, file = file.path(exportDir, paste0(cellSubset, "_kept_round2.xlsx")), overwrite = TRUE)
 write.xlsx(kicked_round2, file = file.path(exportDir, paste0(cellSubset, "_kicked_round2.xlsx")), overwrite = TRUE)
 ```
+#### Flow Modifier Analysis Overhaul (Jun 2025)
+
+* * **Flexible biological filters + looping**  
+  * Added clear filters for **compartment**, **timePoint**, and **conditionLong** in both `nodes` and `design`.  
+  * A triple loop now cycles through every combination of these factors (defaults: `compartment = c("global","antigen_specific")`, `timePoint = c("T1","T2","T3")`, `conditionLong = c("CEFX","DMSO","spike","MN")`).  
+  * Each combo gets its own `analysis_suffix` (e.g. `antigen_specific_T2_MN`), its own result/plot folders, and a full modifier‑analysis run—no more hard‑coding to *global+T1+spike*.
+
+
+* **Analysis‑suffix & directory hygiene**  
+  * After loading data we now build `analysis_suffix` as  
+    `<compartment>_<timePoint>_<conditionLong>` (e.g. `global_T1_spike`).  
+  * All result/plot paths use this suffix, preventing accidental overwrites.
+
+* **Full factorial looping**  
+  * New triple loop over `compartment`, `timePoint`, `conditionLong` lets one call run the entire matrix of analyses—no more manual re‑filtering.
+
+* **Robust plotting helpers**  
+  * `makeBoxplots()` skips stat labels when no sig hits.  
+  * `makeHeatmap()` exits cleanly (with a message) when no data remain and scales figure height to subset count for readability.
+
+* **Quality‑of‑life tweaks**  
+  * Directory creation moved *after* suffix definition.  
+  * Added progress messages (`🚀`, `✅`, `⚠️`) for loop iterations.  
+  * Modified Wilcoxon try‑catch already covered in CyTOF README applies here too.
+
+* **New analysis script**  
+  * **New analysis scripts**  
+  * `abTitre_Flow_corr_analysis_RG_2025_06.R` – correlates **T3 antibody titres** with **T1 global & antigen-specific CD4RO⁺ flow frequencies** (DS & TC), auto‑generates stats tables and correlation plot .png files for significant correlations and writes them here: `results_RG_2025_05/vax_response/Tcell_corr_plots/`.
+  * `abTitre_ALL_Ag_specific_flow_corr_Bcells_TC_and_DS.R` – same correlation framework but run on **B‑cell subsets** for both TC and DS cohorts; writes tables and correlation plots to this directory: `results_RG_2025_05/vax_response/Bcell_corr_plots/` folders.
+
+
+> All code changes live in `analysis_FLOW_3_RG_2025_05.Rmd`, `analysis_FLOW_Bcell_RG_2025_05.Rmd` and (`Khor_covidvax_response_IMPACD/R`).
 
 ### Aging and Immune age
 The next analysis is the aging and immune age analysis. This analysis has already been run for all datasets, but it too needs a rework. While the flow data analysis can be found in the old "gating_" files, the CyTOF data analysis can be found in the `analysis_CyTOF.Rmd` file. This file contains the DS vs TC comparisons as well as the aging and immune age analysis. This should all be reworked and put into the shared analysis files.

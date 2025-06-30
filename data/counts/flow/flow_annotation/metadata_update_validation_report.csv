@@ -1,0 +1,21 @@
+"sampleName","ageAtDraw","sex","longitudinalDrawDescription","timePoint","patientType","metadata_complete"
+"exp_D_MN_B06_AL044",19,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_C_CE_B06_AL044",19,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_A_DM_B06_AL044",19,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_B_SP_B06_AL044",19,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_A_DM_B08_AL065",19,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_B_SP_B08_AL065",19,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_D_MN_B08_AL065",19,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_C_CE_B08_AL065",19,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_C_CE_B08_AL069",5,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_A_DM_B08_AL069",5,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_B_SP_B08_AL069",5,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_D_MN_B08_AL069",5,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_C_CE_B17_AL149",8,"male","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_B_SP_B17_AL149",8,"male","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_D_MN_B17_AL149",8,"male","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_A_DM_B17_AL149",8,"male","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_A_DM_B17_AL158",8,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_B_SP_B17_AL158",8,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_C_CE_B17_AL158",8,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE
+"exp_D_MN_B17_AL158",8,"female","Visit 5: 6 months post vax 2","T3","Down Syndrome",TRUE

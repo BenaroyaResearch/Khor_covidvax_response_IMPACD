@@ -10,3 +10,8 @@ data/**/*.RData
 analysis_results
 plots/CyTOF
 results/CyTOF
+# flow data & derived plots
+*.Rdata
+plots_RG_*/
+results_RG_*/
+
