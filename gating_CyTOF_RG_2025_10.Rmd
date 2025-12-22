@@ -991,12 +991,13 @@ for (iGate in seq_along(missingGates)) {
   if (str_detect(filterId, "^NOT ")) {
     pos <- str_replace(filterId, "^NOT ", "")
 
-    # 1a) NOT (A or B or C...)
+    #    # 1a) NOT (A or B or C...)  ->  (!A) & (!B) & (!C)
     if (str_detect(pos, " or ")) {
       parts <- str_split(pos, " or ", simplify = TRUE)[1, ]
-      exprs <- paste(parts, collapse = "|")                       # A|B|C
+      # Build as conjunction of individual NOTs to avoid '(' tokens
+      exprs <- paste(paste0("!", parts), collapse = "&")
       gate_ <- eval(substitute(booleanFilter(v, filterId = w),
-                               list(v = as.symbol(paste0("!(", exprs, ")")), w = filterId)))
+                               list(v = as.symbol(exprs), w = filterId)))
       # Append to all batches
       for (iBatch in seq_along(gatesAll)) {
         gatesAll[[iBatch]][[length(gatesAll[[iBatch]]) + 1]] <- gate_
@@ -1005,9 +1006,10 @@ for (iGate in seq_along(missingGates)) {
       newGate <- data.frame(node = filterId, idx = nrow(gateListAll) + 1,
                             dependsOn = NA, type = "boolean")
       gateListAll <- bind_rows(gateListAll, newGate)
-      gateListAll$dependsOn[[nrow(gateListAll)]] <- as_dep(parts)
+      gateListAll$dependsOn[[nrow(gateListAll)]] <- parts  # depend on raw part labels
       next
     }
+
 
     # 1b) Simple NOT X  (existing behavior)
     filterIdpos <- pos
@@ -1468,30 +1470,31 @@ save(gateListAll, gatesAll, trans, rootPaths, file = "/Users/rgomez/Khor_covidva
 ```{r run only the 24 corrected roots}
 # 1) Your 24 target roots as underscore names (do not edit spelling)
 targets_underscore <- c(
-  "CD4Teff_CentralMemory",
-  "CD4Teff_CentralMemory_Th1_17",
-  "CD4Teff_CentralMemory_Th1",
-  "CD4Teff_CentralMemory_Th17",
-  "CD4Teff_CentralMemory_Th2",
-  "CD4Teff_TEMRA",
-  "CD4Teff_TEMRA_Th1_17",
-  "CD4Teff_TEMRA_Th1",
-  "CD4Teff_TEMRA_Th17",
-  "CD4Teff_TEMRA_Th2",
+  # "CD4Teff_CentralMemory",
+  # "CD4Teff_CentralMemory_Th1_17",
+  # "CD4Teff_CentralMemory_Th1",
+  # "CD4Teff_CentralMemory_Th17",
+  #"CD4Teff_CentralMemory_Th2",
+  # "CD4Teff_TEMRA",
+  # "CD4Teff_TEMRA_Th1_17",
+  # "CD4Teff_TEMRA_Th1",
+  # "CD4Teff_TEMRA_Th17",
+  # "CD4Teff_TEMRA_Th2",
   "CD4TFH_CentralMemory",
   "CD4TFH_CentralMemory_Th1_17",
   "CD4TFH_CentralMemory_Th1",
   "CD4TFH_CentralMemory_Th17",
   "CD4TFH_CentralMemory_Th2",
-  "CD4TFH_TEMRA_Th1_17",
-  "CD4TFH_TEMRA_Th1",
-  "CD4TFH_TEMRA_Th17",
-  "CD4TFH_TEMRA_Th2",
-  "CD4TFH_TEMRA",
+  # "CD4TFH_TEMRA_Th1_17",
+  # "CD4TFH_TEMRA_Th1",
+  # "CD4TFH_TEMRA_Th17",
+  # "CD4TFH_TEMRA_Th2",
+  # "CD4TFH_TEMRA",
   "CD4Treg_CentralMemory",
-  "CD4Treg_TEMRA",
+  #"CD4Treg_TEMRA",
   "CD8Teff_CentralMemory",
-  "CD8Teff_TEMRA"
+  "CD4TFH_EffectorMemory_Th1"
+  #"CD8Teff_TEMRA"
 )
 
 # 2) Map underscore names to rootPaths$name (which use "/")

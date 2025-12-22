@@ -1,5 +1,6 @@
 # Setup analysis folders
-baseDir = getwd()
+#baseDir = getwd()
+baseDir = "/Users/rgomez/Khor_covidvax_response_IMPACD"
 dataDir = file.path(baseDir,'data')
 resultsDir = file.path(baseDir, "results")
 tablesDir = file.path(baseDir, 'tables')
@@ -53,15 +54,15 @@ names(colors$volcano) = c("down", "up", "ns")
 colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for the heatmap
 
 # shared paths --------------------------------------------------------
-baseDir = getwd()
-dataDir = file.path(baseDir,'data')
-plotsDir = file.path(baseDir,'plots')
-resultsDir = file.path(baseDir, 'results')
-tablesDir = file.path(baseDir, 'tables')
-fcsDir = file.path(baseDir, "fcs_files")
-
-dir.create(dataDir, recursive = T, showWarnings = F)
-dir.create(plotsDir, recursive = T, showWarnings = F)
-dir.create(resultsDir, recursive = T, showWarnings = F)
-dir.create(tablesDir, recursive = T, showWarnings = F)
-dir.create(fcsDir, recursive = T, showWarnings = F)
+# baseDir = getwd()
+# dataDir = file.path(baseDir,'data')
+# plotsDir = file.path(baseDir,'plots')
+# resultsDir = file.path(baseDir, 'results')
+# tablesDir = file.path(baseDir, 'tables')
+# fcsDir = file.path(baseDir, "fcs_files")
+# 
+# dir.create(dataDir, recursive = T, showWarnings = F)
+# dir.create(plotsDir, recursive = T, showWarnings = F)
+# dir.create(resultsDir, recursive = T, showWarnings = F)
+# dir.create(tablesDir, recursive = T, showWarnings = F)
+# dir.create(fcsDir, recursive = T, showWarnings = F)

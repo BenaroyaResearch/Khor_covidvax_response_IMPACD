@@ -1,6 +1,6 @@
 ###############################################################################
-##  B‑CELL antigen‑SPEC CORRELATIONS  –  DS vs Control,  T3
-##  (plot both groups whenever ≥1 has p < 0.05)
+##  B‑CELL antigen‑SPEC CORRELATIONS  –  DS v Control,  T3
+##  (plot both groups whenever ≥1 has p<0.05)
 ###############################################################################
 library(tidyverse)
 library(readxl)
@@ -233,7 +233,7 @@ for (sid in ids) {
          y     = "% parent (T1 flow)") +
     theme_bw() +
     theme(legend.position = "bottom",
-          plot.title = element_text(size = 11))   # ← add this line
+          plot.title = element_text(size = 8))   # ← add this line
   
   ggsave(file.path(out_dir, paste0("SIG_T1vT3_", make.names(sid), ".png")),
          plot = g, width = 7, height = 5, dpi = 300)

@@ -15,3 +15,27 @@ results/CyTOF
 plots_RG_*/
 results_RG_*/
 
+
+# Heavy binary data (do NOT commit)
+*.fcs
+*.FCS
+*.RData
+*.Rdata
+*.rds
+*.Rds
+*.h5
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.xz
+
+# Common big dirs (safe to ignore)
+fcs_files_RG_2025_05/
+data/counts/
+results/
+output/
+outputs/
+cache/
+tmp/
+logs/

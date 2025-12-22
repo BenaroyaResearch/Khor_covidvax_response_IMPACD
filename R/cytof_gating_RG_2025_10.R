@@ -10,13 +10,38 @@ getGatingSet = function(design) {
   return(gs)
 }
 
-add_new_node_workspace = function(gs, node, gate, parent) {
-  nodeToAdd <- if (parent == "root") paste0("/", node) else paste0(parent, "/", node)
-  existingNodes = gs_get_pop_paths(gs, path = "full")
+# add_new_node_workspace = function(gs, node, gate, parent) {
+#   nodeToAdd <- if (parent == "root") paste0("/", node) else paste0(parent, "/", node)
+#   existingNodes = gs_get_pop_paths(gs, path = "full")
+#   if (nodeToAdd %in% existingNodes) return(nodeToAdd)
+#   gs_pop_add(gs, gate, parent = parent)
+#   return(nodeToAdd)
+# }
+
+add_new_node_workspace <- function(gs, node, gate, parent) {
+  nodeToAdd <- if (identical(parent, "root")) paste0("/", node) else paste0(parent, "/", node)
+  existingNodes <- flowWorkspace::gs_get_pop_paths(gs, path = "full")
   if (nodeToAdd %in% existingNodes) return(nodeToAdd)
-  gs_pop_add(gs, gate, parent = parent)
-  return(nodeToAdd)
+  
+  # ---- DEBUG + normalize gate list names to match the GatingSet ----
+  samps <- flowWorkspace::sampleNames(gs)
+  cat("[add_node] parent=", parent, " node=", node, " n_samps=", length(samps), "\n", sep="")
+  cat("[add_node] first names(gate): ", paste(head(names(gate)), collapse=", "), "\n", sep="")
+  
+  if (!is.list(gate)) gate <- rep(list(gate), length(samps))
+  names(gate) <- samps
+  gate <- gate[samps]
+  
+  # Parent must exist
+  if (!(parent %in% existingNodes)) {
+    stop(sprintf("Parent '%s' not found in GatingSet. First nodes: %s",
+                 parent, paste(utils::head(existingNodes, 10), collapse=" | ")))
+  }
+  
+  flowWorkspace::gs_pop_add(gs, gate, parent = parent)
+  nodeToAdd
 }
+
 
 # ---------- NEW: RA/cellType/parent-aware resolver ----------
 .pick_node_idx <- function(nm, parent_path, gateList, prev_idx = NA_integer_) {
@@ -50,8 +75,19 @@ add_new_node_workspace = function(gs, node, gate, parent) {
   
   cand[1]
 }
-# -----------------------------------------------------------
+# ----------------------------------------------------------- for supervised signatures, only
 
+# --- helper: make a per-sample gate list named like the gs (GatingSet) ---
+.fix_gate_names <- function(gs, gate_obj) {
+  samps <- flowWorkspace::sampleNames(gs)
+  if (!is.list(gate_obj)) {
+    gate_obj <- rep(list(gate_obj), length(samps))
+  }
+  names(gate_obj) <- samps
+  gate_obj <- gate_obj[samps]
+  gate_obj
+}
+# -----------------------------------------------------------for supervised signatures, only
 # Build the concrete root path in gs/gates, using resolver to avoid RA mixups
 getRootPathTcells = function(pathToGate, gateList, gates, gs = NULL) {
   pathToGate = str_split(pathToGate, "/")[[1]]
@@ -79,7 +115,14 @@ getRootPathTcells = function(pathToGate, gateList, gates, gs = NULL) {
         if (is.null(gs)) {
           print(paste0("Extra node: ", gateList$node[idx]))
         } else {
-          add_new_node_workspace(gs, gateList$node[idx], gates[[idx]], parent)
+          #add_new_node_workspace(gs, gateList$node[idx], gates[[idx]], parent)
+          # ----------------------------------------------------------- for supervised signatures, only
+          gate_obj <- .fix_gate_names(gs, gates[[idx]])
+          cat("[dep] parent=", parent, " node=", gateList$node[idx],
+              " n_samps=", length(flowWorkspace::sampleNames(gs)),
+              " gate_len=", length(gate_obj), "\n", sep="")
+          add_new_node_workspace(gs, gateList$node[idx], gate_obj, parent)
+          # -----------------------------------------------------------for supervised signatures, only
         }
       }
     }
@@ -89,7 +132,14 @@ getRootPathTcells = function(pathToGate, gateList, gates, gs = NULL) {
       parent <- if (parent == "root") paste0("/", nodeToAdd) else paste0(parent, "/", nodeToAdd)
       print(parent)
     } else {
-      parent <- add_new_node_workspace(gs, nodeToAdd, gates[[idx]], parent)
+      #parent <- add_new_node_workspace(gs, nodeToAdd, gates[[idx]], parent)
+      # ----------------------------------------------------------- for supervised signatures, only
+      gate_obj <- .fix_gate_names(gs, gates[[idx]])
+      cat("[add] parent=", parent, " node=", nodeToAdd,
+          " n_samps=", length(flowWorkspace::sampleNames(gs)),
+          " gate_len=", length(gate_obj), "\n", sep="")
+      parent <- add_new_node_workspace(gs, nodeToAdd, gate_obj, parent)
+      # -----------------------------------------------------------for supervised signatures, only
     }
     prev_idx <- idx
   }

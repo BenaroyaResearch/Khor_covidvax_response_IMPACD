@@ -105,7 +105,7 @@ colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for th
 ```{r load functions and figure out files}
 
 
-source("R/flow_3_analysis_RG_2025_05.R")
+source("R/flow_4_analysis_RG_2025_09.R")
 
 ### overwriting and saving files back to flow dir; should be run only once######
 
@@ -268,9 +268,9 @@ for (file in files) {
 }
 
 ####run just one Rdata object; usually for testing
-source("R/flow_3_analysis_RG_2025_05.R")
+source("R/flow_4_analysis_RG_2025_09.R")
 #source("R/TFHflow_3_analysis_RG_2025_05.R") # use for super slim populations
-run_DS_vs_TC("TFH")
+run_DS_vs_TC("CD4RO+")
 
 #### to resume remaining analyses after debugging ########
 

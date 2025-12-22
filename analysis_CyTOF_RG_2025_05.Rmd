@@ -105,7 +105,7 @@ colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for th
 ```{r load functions and figure out files}
 
 
-source("R/cytof_analysis_RG_2025_05.R")
+#source("R/cytof_analysis_RG_2025_05.R")
 
 # # explicitly test only CD4Teff.Rdata:
 # file_base <- "CD4Teff"
@@ -124,20 +124,71 @@ source("R/cytof_analysis_RG_2025_05.R")
 
 #### to resume remaining analyses after debugging ########
 
+# for (file_base in to_do) {
+# 
+#   message("Starting analysis of ", file_base)
+# 
+#   tryCatch({
+#       run_DS_vs_TC(file_base)
+#     },
+#     error = function(e) {
+#       message("Analysis of ", file_base, " failed with error: ", e$message)
+#     }
+#   )
+# }
+
+```
+
+
+# Rerun modifier analysis after regating and running impacd for centralmemory and temra subsets
+```{r rerun modifier analysis for CM and Temra}
+# --- Load functions ---
+source("R/cytof_analysis_RG_2025_05.R")
+
+# --- Files to run ---
+to_do <- c(
+  "CD4Teff_CentralMemory",
+  "CD4Teff_CentralMemory_Th1_17",
+  "CD4Teff_CentralMemory_Th1",
+  "CD4Teff_CentralMemory_Th17",
+  "CD4Teff_CentralMemory_Th2",
+  "CD4Teff_TEMRA",
+  "CD4Teff_TEMRA_Th1_17",
+  "CD4Teff_TEMRA_Th1",
+  "CD4Teff_TEMRA_Th17",
+  "CD4Teff_TEMRA_Th2",
+  "CD4TFH_CentralMemory",
+  "CD4TFH_CentralMemory_Th1_17",
+  "CD4TFH_CentralMemory_Th1",
+  "CD4TFH_CentralMemory_Th17",
+  "CD4TFH_CentralMemory_Th2",
+  "CD4TFH_TEMRA_Th1_17",
+  "CD4TFH_TEMRA_Th1",
+  "CD4TFH_TEMRA_Th17",
+  "CD4TFH_TEMRA_Th2",
+  "CD4TFH_TEMRA",
+  "CD4Treg_CentralMemory",
+  "CD4Treg_TEMRA",
+  "CD8Teff_CentralMemory",
+  "CD8Teff_TEMRA"
+)
+
+# --- Resume remaining analyses ---
 for (file_base in to_do) {
-
   message("Starting analysis of ", file_base)
-
-  tryCatch({
+  tryCatch(
+    {
       run_DS_vs_TC(file_base)
+      message("✓ Finished: ", file_base)
     },
     error = function(e) {
-      message("Analysis of ", file_base, " failed with error: ", e$message)
+      message("✗ Analysis of ", file_base, " failed: ", conditionMessage(e))
     }
   )
 }
 
 ```
+
 
 # Aging
 ```{r run aging analyses}

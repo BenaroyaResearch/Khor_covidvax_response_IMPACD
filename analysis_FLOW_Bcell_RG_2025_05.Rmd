@@ -1,5 +1,5 @@
 ---
-title: "CyTOF data - CD4Teff root node - IMPACD modifier analysis testing"
+title: "Bcell level 1 and modifier analysis"
 author: "Rebecca Gomez"
 date: "`r format(Sys.time(), '%d %B, %Y')`"
 output:
@@ -206,10 +206,10 @@ colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for th
 
 ####### run only Bcel1 Rdata object #########
 
-source("R/flow_Bcell_analysis_RG_2025_05.R")
-#  analyze only Bcells_non-PB.Rdata:
- 
-run_DS_vs_TC("Bcells_non-PB")
+source("R/flow_Bcell_analysis_RG_2025_11.R")
+
+run_DS_vs_TC("/Users/rgomez/Khor_covidvax_response_IMPACD/data_RG_2025_05/roots/Full_object_Bcells.Rdata")
+
 # # # list all R data files in data
 # files <- list.files("data/counts/flow", pattern = ".Rdata", full.names = TRUE)
 # # # issues: 66, 67,
