@@ -39,3 +39,11 @@ outputs/
 cache/
 tmp/
 logs/
+
+# Local-only / do-not-track (project scratch + exports)
+Sandbox/
+R/RECOVERED_*.R
+data_RG_2025_05/
+tables_RG_2025_05/
+tables/*.csv
+plots/
