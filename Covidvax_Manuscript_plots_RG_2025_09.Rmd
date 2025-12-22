@@ -1,0 +1,4519 @@
+---
+title: "Covidvax_Manuscript_plots_RG_2025_09"
+output: html_document
+date: "2025-09-14"
+---
+
+```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
+baseDir = "/Users/rgomez/Khor_covidvax_response_IMPACD"  #getwd()
+dataDir = file.path(baseDir,'data')
+plotsDir = file.path(baseDir,'plots_RG_2025_05')
+resultsDir = file.path(baseDir, 'results_RG_2025_05')
+tablesDir = file.path(baseDir, 'tables_RG_2025_05')
+fcsDir = file.path(baseDir, "fcs_files_RG_2025_05")
+
+dir.create(dataDir, recursive = T, showWarnings = F)
+dir.create(plotsDir, recursive = T, showWarnings = F)
+dir.create(resultsDir, recursive = T, showWarnings = F)
+dir.create(tablesDir, recursive = T, showWarnings = F)
+dir.create(fcsDir, recursive = T, showWarnings = F)
+```
+
+## libraries
+
+```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
+library(tidyverse)
+library(data.table)
+library(knitr)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+library(stringr) 
+library(tibble)
+
+library(readxl) # open excels
+library(circlize) # color gradients
+
+library(flowWorkspace)
+library(CytoML)
+# library(tidyverse)
+library(IMPACD)
+library(UpSetR)
+
+library(tidyverse)
+library(betareg)
+library(limma)
+library(emmeans)
+library(circlize)
+library(ComplexHeatmap)
+library(openxlsx)
+library(VennDiagram)
+```
+
+## knitr
+
+```{r knitr defaults}
+# opts_chunk$set(fig.width=6, fig.height=4.0, cache = TRUE, echo=FALSE, warning=FALSE, message=FALSE, results='hide')
+opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=FALSE, fig.align = 'center')
+
+```
+# Setup colors
+
+```{r colors}
+
+# color map
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+```
+
+# load matrices
+```{r Load flow T cell data }
+load("/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/CD4RO+.Rdata")  # loads "matrices"
+
+#rename matrices then remove matrices from environment
+CD4RO_Tcells<-matrices
+remove(matrices)
+
+#annotate khorlabid to the 5 x DS subjects missing it
+
+# 1) mapping 
+anno <- tibble::tribble(
+  ~ALId,  ~khorLabId,
+  "AL044","KhorLab494540",
+  "AL065","KhorLab352160",
+  "AL069","KhorLab168236",
+  "AL149","KhorLab1648946",
+  "AL158","KhorLab1101727"
+)
+
+# 2) pull design; ensure an ALId column exists (derive from fcsName if missing)
+design <- CD4RO_Tcells$design %>%
+  mutate(ALId = dplyr::coalesce(ALId, str_extract(fcsName, "AL\\d{3,6}")))
+
+# 3) join mapping and fill ONLY missing khorLabId
+design_upd <- design %>%
+  left_join(anno, by = "ALId", suffix = c("", ".new")) %>%
+  mutate(khorLabId = if_else(is.na(khorLabId) & !is.na(khorLabId.new),
+                             khorLabId.new, khorLabId)) %>%
+  dplyr::select(-khorLabId.new)
+
+# 4) write back
+CD4RO_Tcells$design <- design_upd
+# confirm those ALIDs no longer have NA khorLabId
+CD4RO_Tcells$design %>%
+  dplyr::filter(ALId %in% anno$ALId) %>%
+  summarise(n = n(), n_na = sum(is.na(khorLabId)))
+
+# eyeball the mapping
+CD4RO_Tcells$design %>%
+  dplyr::filter(ALId %in% anno$ALId) %>%
+  count(ALId, khorLabId)
+
+
+```
+
+```{r normalize the counts}
+
+# set this to your container/list that holds the three matrices
+obj <- CD4RO_Tcells
+
+nodes   <- obj$nodes
+design  <- obj$design
+pp_mat  <- obj$pctParent  # rows=subset (character), cols=fcsName (character)
+
+# ---- pick the target subset from the node matrix ----
+# Your spec: compartment == antigen_specific, terminal_node == CD4_AIM++
+nodes_target <- nodes %>%
+  dplyr::filter(compartment == "antigen_specific",
+         terminal_node == "CD4_AIM++")
+
+# safety: insist we got something
+stopifnot(nrow(nodes_target) > 0)
+
+# If multiple rows match (rare), this keeps them all; you can narrow later if needed.
+subsets_keep <- unique(nodes_target$subset)
+
+#---- gather pctParent for those subsets and join design ----
+pp_long <- pp_mat[rownames(pp_mat) %in% subsets_keep, , drop = FALSE] %>%
+  as.data.frame() %>%
+  rownames_to_column("subset") %>%
+  pivot_longer(-subset, names_to = "fcsName", values_to = "pctParent")
+
+
+clean_fcs <- function(x) {
+  x <- as.character(x)
+  x <- trimws(x)
+  sub("\\.fcs$", "", x, ignore.case = TRUE)
+}
+
+pp_long2 <- pp_long %>% mutate(fcsKey = clean_fcs(fcsName))
+design2  <- design  %>% mutate(fcsKey = clean_fcs(fcsName))
+
+# sanity: should be close to 715
+sum(pp_long2$fcsKey %in% design2$fcsKey)
+
+needed <- c("fcsKey","khorLabId","patientType","conditionLong","timePoint")
+
+df <- pp_long2 %>%
+  dplyr::inner_join(design2 %>% dplyr::select(all_of(needed)), by = "fcsKey") %>%
+  dplyr::filter(conditionLong %in% c("DMSO","spike"),
+                timePoint %in% c("T1","T2","T3"),
+                patientType %in% c("Down Syndrome","Down syndrome","Typical control","Control")) %>%
+  dplyr::mutate(
+    studyGroup = ifelse(grepl("^Down", patientType, TRUE), "DS", "TC"),
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3"))
+  )
+
+# ---- compute Spike − DMSO per donor × timepoint × subset ----
+dm <- df %>%
+  dplyr::filter(conditionLong == "DMSO") %>%
+  group_by(khorLabId, timePoint, subset) %>%
+  summarise(dm_val = median(pctParent, na.rm = TRUE), .groups = "drop")
+
+sp <- df %>%
+  dplyr::filter(conditionLong == "spike") %>%
+  dplyr::select(khorLabId, timePoint, subset, studyGroup, fcsName, pctParent)
+
+normalized_counts_AIM <- sp %>%
+  left_join(dm, by = c("khorLabId","timePoint","subset")) %>%
+  dplyr::filter(!is.na(dm_val)) %>%
+  mutate(pctParent = pctParent - dm_val,
+         condition = "SP")
+
+# optional: auto-scale to fraction if values look like percents
+y_lab <- "Normalized percent parent (Spike — DMSO)"
+if (max(abs(normalized_counts_AIM$pctParent), na.rm = TRUE) > 1) {
+  normalized_counts_AIM <- normalized_counts_AIM %>%
+    mutate(pctParent = pctParent / 100)
+  y_lab <- paste0(y_lab, " (fraction)")
+}
+suppressPackageStartupMessages({library(rstatix); library(ggpubr)})
+
+stat.test <- normalized_counts_AIM %>%
+  dplyr::group_by(timePoint) %>%
+  rstatix::wilcox_test(pctParent ~ studyGroup, detailed = TRUE) %>%
+  # Make stars from RAW p (not FDR)
+  rstatix::add_significance(p.col = "p") %>%
+  # position brackets for your grouped (dodged) boxes/points
+  rstatix::add_xy_position(
+    x = "timePoint", group = "studyGroup",
+    data = normalized_counts_AIM, fun = "max",
+    dodge = 0.75, step.increase = 0.08
+  )
+
+```
+
+```{r plot normalized data}
+
+# ---- plot: bottom-right panel (CD4_RO+/CD4_AIM++) ----
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+normalized_counts_AIM <- normalized_counts_AIM %>%
+  dplyr::mutate(studyGroup = factor(studyGroup, levels = c("TC","DS")))
+
+
+p <- normalized_counts_AIM %>%
+  ggplot(aes(x = timePoint, y = pctParent, fill = studyGroup)) +
+  geom_boxplot(color = "black", outlier.shape = NA, alpha = 0.5,
+               position = position_dodge(width = 0.75)) +
+  geom_point(shape = 21, color = "black", stroke = 0.35, size = 3,
+             position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.75)) +
+  # facet_grid(~ subset, scales = "fixed") +   # ← remove this line
+  theme_bw() +
+  theme(panel.grid = element_blank(),
+        strip.background = element_blank(),
+        strip.text = element_blank()) +
+  scale_fill_manual(values = pal, name = "Study group") +
+  labs(x = "Time point", y = y_lab, title = NULL)
+
+
+gb <- ggplot_build(p)
+bx <- gb$data[[1]]  # layer 1 = geom_boxplot
+
+centers <- as.data.frame(bx) %>%
+  dplyr::mutate(x_num = round(x)) %>%                 # map to T1/T2/T3 = 1/2/3
+  dplyr::group_by(x_num) %>%
+  dplyr::summarise(x_tc = min(x, na.rm = TRUE),       # left center = TC (with TC first)
+                   x_ds = max(x, na.rm = TRUE),       # right center = DS
+                   .groups = "drop")
+
+## build the minimal annotation df for sig timepoints only
+yr   <- range(normalized_counts_AIM$pctParent, na.rm = TRUE)
+yoff <- 0.03 * diff(yr)                               # star offset above the line
+
+sig_df <- stat.test %>%
+  dplyr::filter(p < 0.05) %>%                         # or p.adj < 0.05, your choice
+  dplyr::mutate(x_num = as.numeric(timePoint)) %>%
+  dplyr::left_join(centers, by = "x_num") %>%
+  dplyr::transmute(
+    x_min  = x_tc,
+    x_max  = x_ds,
+    y      = y.position,
+    x_mid  = (x_tc + x_ds) / 2,                       # star at the midpoint
+    y_star = y.position + yoff,
+    label  = p.signif                                  # or p.adj.signif
+  )
+
+## draw a center-to-center horizontal line (no brackets) + a bigger, bold star
+p <- p +
+  geom_segment(data = sig_df,
+               aes(x = x_min, xend = x_max, y = y, yend = y),
+               inherit.aes = FALSE, linewidth = 0.6) +
+  geom_text(data = sig_df,
+            aes(x = x_mid, y = y_star, label = label),
+            inherit.aes = FALSE, fontface = "bold", size = 7)
+
+
+ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/CD4_ROpos_CD4_AIMpp_normalized_DSvsTC_from_matrices.pdf",
+       p, width = 6.5, height = 4.5, units = "in")
+```
+
+#antigen_specific T cell pca: train on spike-only features
+
+```{r calculate AIM++ T cell pca}
+
+# --- helper to align fcsName keys robustly ---
+clean_fcs <- function(x) {
+  x <- as.character(x)
+  x <- trimws(x)
+  sub("\\.fcs$", "", x, ignore.case = TRUE)
+}
+
+# --- pull objects from CD4RO_Tcells ---
+obj    <- CD4RO_Tcells
+pp_mat <- obj$pctParent        # rows = subsets, cols = fcsName
+design <- obj$design
+
+# --- prepare design: Spike only; make join keys; derive ALId if missing; DS/TC flag ---
+design_sp <- design %>%
+  mutate(
+    fcsKey = clean_fcs(fcsName),
+    ALId   = dplyr::coalesce(ALId, stringr::str_extract(fcsName, "AL\\d{3,6}")),
+    studyGroup = ifelse(grepl("^Down", patientType, TRUE), "DS", "TC"),
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3"))
+  ) %>%
+  dplyr::filter(conditionLong == "spike") %>%
+  dplyr::select(ALId, fcsName, fcsKey, timePoint, studyGroup)
+
+# --- select antigen_specific T-cell features (exclude anything labeled Bcells) ---
+subsets_keep <- rownames(pp_mat)[
+  grepl("antigen_specific", rownames(pp_mat), ignore.case = TRUE) &
+    !grepl("Bcells", rownames(pp_mat), ignore.case = TRUE)
+]
+
+# fail fast if nothing was found
+stopifnot(length(subsets_keep) > 0)
+
+# --- long table: subset × fcsName values; join to Spike design to get ALId/timePoint/studyGroup ---
+pp_long <- pp_mat[subsets_keep, , drop = FALSE] %>%
+  as.data.frame() %>% rownames_to_column("subset") %>%
+  pivot_longer(-subset, names_to = "fcsName", values_to = "pctParent") %>%
+  mutate(fcsKey = clean_fcs(fcsName)) %>%
+  inner_join(design_sp, by = "fcsKey")
+
+# --- collapse to one value per ALId×subset (median in case of duplicate files per ALId) ---
+pp_by_ALId <- pp_long %>%
+  group_by(ALId, timePoint, studyGroup, subset) %>%
+  summarise(value = median(pctParent, na.rm = TRUE), .groups = "drop")
+#---------------------------------------------------------------------------------------------------------------------------------
+# --- build samples×features matrix; keep only complete, non-constant features ---
+#---------------------------------------------------------------------------------------------------------------------------------
+# X <- pp_by_ALId %>%
+#   pivot_wider(names_from = subset, values_from = value) %>%
+#   arrange(timePoint, ALId)
+# 
+# meta <- X %>% select(ALId, timePoint, studyGroup)
+# X_feat <- X %>%
+#   select(-ALId, -timePoint, -studyGroup) %>%
+#   select(where(~ !any(is.na(.)))) %>%             # drop any feature with NA
+#   select(where(~ sd(., na.rm = TRUE) > 0))        # drop zero-variance features
+# 
+# keep_rows <- complete.cases(X_feat)
+# meta  <- meta[keep_rows, , drop = FALSE]
+# X_mat <- as.matrix(X_feat[keep_rows, , drop = FALSE])
+# rownames(X_mat) <- meta$ALId
+#---------------------------------------------------------------------------------------------------------------------------------
+# --- build samples×features matrix; choose strict vs. B-cell-style fallback ---
+#---------------------------------------------------------------------------------------------------------------------------------
+
+X <- pp_by_ALId %>%
+  tidyr::pivot_wider(names_from = subset, values_from = value) %>%
+  dplyr::arrange(timePoint, ALId)
+
+meta <- X %>% dplyr::select(ALId, timePoint, studyGroup)
+
+# Toggle: FALSE = run as-is (strict). TRUE = enable auto 10% fallback like B cells.
+USE_10PCT_FALLBACK <- TRUE
+
+# Start from raw feature frame (rows = samples, cols = features)
+X_feat0 <- X %>% dplyr::select(-ALId, -timePoint, -studyGroup)
+
+# Strict mode: drop any feature with NA; then drop zero-variance
+X_feat_strict <- X_feat0 %>%
+  dplyr::select(where(~ !any(is.na(.)))) %>%
+  dplyr::select(where(~ stats::sd(., na.rm = TRUE) > 0))
+
+use_fallback <- USE_10PCT_FALLBACK && ncol(X_feat_strict) < 2
+
+if (!use_fallback) {
+  X_feat <- X_feat_strict
+  mode_used <- "strict (no NA; non-zero SD)"
+} else {
+  # B-cell-style fallback: allow ≤10% NA per feature, median-impute, then drop zero-variance
+  na_frac <- colMeans(is.na(X_feat0))
+  keep10  <- is.finite(na_frac) & na_frac <= 0.10
+  X_feat  <- X_feat0[, keep10, drop = FALSE]
+
+  if (ncol(X_feat) > 0) {
+    for (j in seq_len(ncol(X_feat))) {
+      v <- X_feat[[j]]
+      m <- stats::median(v, na.rm = TRUE)
+      if (is.finite(m)) v[is.na(v)] <- m
+      X_feat[[j]] <- v
+    }
+    # drop zero-variance after impute
+    X_feat <- X_feat %>% dplyr::select(where(~ stats::sd(., na.rm = TRUE) > 0))
+  }
+
+  mode_used <- "fallback (≤10% NA per feature + median impute; non-zero SD)"
+}
+
+# Keep only complete sample rows (should already be complete, but belt-and-suspenders)
+keep_rows <- stats::complete.cases(X_feat)
+meta  <- meta[keep_rows, , drop = FALSE]
+X_mat <- as.matrix(X_feat[keep_rows, , drop = FALSE])
+rownames(X_mat) <- meta$ALId
+
+stopifnot(nrow(X_mat) >= 2, ncol(X_mat) >= 2)
+
+message("PCA(T cells) features kept: ", ncol(X_mat),
+        " | Samples: ", nrow(X_mat),
+        " | Mode: ", mode_used)
+
+#---------------------------------------------------------------------------------------------------------------------------------
+# --- PCA: centered, not scaled  ---
+rank_k <- min(20, ncol(X_mat))
+pca <- prcomp(X_mat, center = TRUE, scale. = TRUE, rank. = rank_k)
+
+# axis labels with variance explained
+var_exp <- (pca$sdev^2) / sum(pca$sdev^2)
+pca_axis_labels <- c(
+  paste0("PC1 (", sprintf("%.1f", 100 * var_exp[1]), "%)"),
+  paste0("PC2 (", sprintf("%.1f", 100 * var_exp[2]), "%)")
+)
+
+# --- sample scores (PC1, PC2) with metadata  ---
+# take first two PCs, keep their given names, then enforce "PC1","PC2"
+scores <- as.data.frame(pca$x[, 1:2, drop = FALSE])
+colnames(scores) <- paste0("PC", seq_len(ncol(scores)))  # usually "PC1","PC2"
+scores <- tibble::rownames_to_column(scores, "ALId") %>%
+  dplyr::inner_join(meta, by = "ALId") %>%
+  dplyr::mutate(studyGroup = factor(studyGroup, levels = c("TC","DS")))
+
+# final object you’ll plot
+pcaData_T_antigen <- scores %>%
+  dplyr::select(ALId, timePoint, studyGroup, PC1, PC2)
+
+# axis labels with variance explained (first two)
+pcaLabels_T_antigen <- c(
+  paste0("PC1 (", sprintf("%.1f", 100 * var_exp[1]), "%)"),
+  paste0("PC2 (", sprintf("%.1f", 100 * var_exp[2]), "%)")
+)
+
+# with this (T-cell message uses X_mat):
+message("Features kept (no NA & non-zero SD): ", ncol(X_mat), " | Samples: ", nrow(X_mat))
+
+# optional check
+pcaData_T_antigen %>% count(timePoint, studyGroup)
+
+ # ---- where to write ----
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Tcells/PCA"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# sanity: scores rownames == meta ALIds used to build X_mat
+stopifnot(setequal(rownames(pca$x), meta$ALId))
+
+# ---- 1) SCORES (all PCs) + metadata ----
+scores_all <- as.data.frame(pca$x) %>%
+  tibble::rownames_to_column("ALId") %>%
+  dplyr::left_join(meta, by = "ALId") %>%
+  dplyr::relocate(ALId, timePoint, studyGroup)
+
+write.csv(scores_all,
+          file.path(out_dir, "Tcells_Ag_specific_PCA_scores_allPCs.csv"),
+          row.names = FALSE)
+
+# ---- 2) LOADINGS (all PCs) for every subset/feature ----
+loadings_all <- as.data.frame(pca$rotation) %>%
+  tibble::rownames_to_column("subset")
+
+write.csv(loadings_all,
+          file.path(out_dir, "Tcells_Ag_specific_PCA_loadings_allPCs.csv"),
+          row.names = FALSE)
+
+# ---- 3) Top-N drivers per PC (ranked by |loading|) ----
+topN <- 30
+loadings_long <- loadings_all %>%
+  tidyr::pivot_longer(cols = dplyr::starts_with("PC"),
+                      names_to = "PC", values_to = "loading") %>%
+  dplyr::mutate(abs_loading = abs(loading)) %>%
+  dplyr::group_by(PC) %>%
+  dplyr::slice_max(abs_loading, n = topN, with_ties = FALSE) %>%
+  dplyr::arrange(PC, dplyr::desc(abs_loading)) %>%
+  dplyr::ungroup()
+
+write.csv(loadings_long,
+          file.path(out_dir, sprintf("Tcells_Ag_specific_PCA_top%d_loadings.csv", topN)),
+          row.names = FALSE)
+
+# ---- 4) Variance explained per PC ----
+var_df <- data.frame(
+  PC            = paste0("PC", seq_along(pca$sdev)),
+  sdev          = pca$sdev,
+  variance      = (pca$sdev^2),
+  prop_variance = (pca$sdev^2) / sum(pca$sdev^2)
+)
+
+write.csv(var_df,
+          file.path(out_dir, "Tcells_Ag_specific_PCA_variance_explained.csv"),
+          row.names = FALSE)
+
+```
+
+# Plot AIM++ T cell pca
+```{r plot AIM++ t cell pca}
+suppressPackageStartupMessages(library(ggplot2))
+
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+p <- ggplot(pcaData_T_antigen, aes(x = PC1, y = PC2, fill = studyGroup)) +
+  geom_hline(yintercept = 0, linetype = 2, color = "grey50") +
+  geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+  geom_point(shape = 21, color = "black", stroke = 0.35, size = 3, alpha = 0.9) +
+  scale_fill_manual(values = pal, name = "studyGroup", breaks = c("TC", "DS")) +
+  facet_wrap(~ timePoint, nrow = 1) +
+  labs(x = pcaLabels_T_antigen[1], y = pcaLabels_T_antigen[2], title = NULL) +
+  theme_bw() +
+  theme(
+    panel.grid = element_blank(),
+    strip.background = element_blank(),
+    strip.text.x = element_text(size = 14),   # ← make T1/T2/T3 labels 14 pt
+    legend.position = "bottom"
+  )
+
+# save
+
+# ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/fallback_pca_Tcells_antigen_specific_PC1_PC2_by_timePoint.png",
+#        p, width = 12, height = 5, dpi = 500)
+# ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/fallback_pca_Tcells_antigen_specific_PC1_PC2_by_timePoint.pdf",
+#        p, width = 12, height = 5)
+
+ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/pca_Tcells_antigen_specific_PC1_PC2_by_timePoint.png",
+       p, width = 12, height = 5, dpi = 500)
+ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/pca_Tcells_antigen_specific_PC1_PC2_by_timePoint.pdf",
+       p, width = 12, height = 5)
+
+
+```
+
+# Global T cell pca
+
+```{r calculate Global T cell pca}
+
+# --- helper to align fcsName keys robustly ---
+clean_fcs <- function(x) {
+  x <- as.character(x)
+  x <- trimws(x)
+  sub("\\.fcs$", "", x, ignore.case = TRUE)
+}
+
+# --- pull objects from CD4RO_Tcells ---
+obj    <- CD4RO_Tcells
+pp_mat <- obj$pctParent        # rows = subsets, cols = fcsName
+design <- obj$design
+
+# --- prepare design: Spike only; make join keys; derive ALId if missing; DS/TC flag ---
+design_sp <- design %>%
+  mutate(
+    fcsKey = clean_fcs(fcsName),
+    ALId   = dplyr::coalesce(ALId, stringr::str_extract(fcsName, "AL\\d{3,6}")),
+    studyGroup = ifelse(grepl("^Down", patientType, TRUE), "DS", "TC"),
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3"))
+  ) %>%
+  dplyr::filter(conditionLong == "spike") %>%
+  dplyr::select(ALId, fcsName, fcsKey, timePoint, studyGroup)
+
+# --- select GLOBAL T-cell features (exclude anything labeled Bcells) ---
+subsets_keep <- rownames(pp_mat)[
+  grepl("global", rownames(pp_mat), ignore.case = TRUE) &
+    !grepl("Bcells", rownames(pp_mat), ignore.case = TRUE)
+]
+
+# fail fast if nothing was found
+stopifnot(length(subsets_keep) > 0)
+
+# --- long table: subset × fcsName values; join to Spike design to get ALId/timePoint/studyGroup ---
+pp_long <- pp_mat[subsets_keep, , drop = FALSE] %>%
+  as.data.frame() %>% rownames_to_column("subset") %>%
+  pivot_longer(-subset, names_to = "fcsName", values_to = "pctParent") %>%
+  mutate(fcsKey = clean_fcs(fcsName)) %>%
+  inner_join(design_sp, by = "fcsKey")
+
+# --- collapse to one value per ALId×subset (median in case of duplicate files per ALId) ---
+pp_by_ALId <- pp_long %>%
+  group_by(ALId, timePoint, studyGroup, subset) %>%
+  summarise(value = median(pctParent, na.rm = TRUE), .groups = "drop")
+#---------------------------------------------------------------------------------------------------------------------------------
+# --- build samples×features matrix; keep only complete, non-constant features ---
+#---------------------------------------------------------------------------------------------------------------------------------
+# X <- pp_by_ALId %>%
+#   pivot_wider(names_from = subset, values_from = value) %>%
+#   arrange(timePoint, ALId)
+# 
+# meta <- X %>% select(ALId, timePoint, studyGroup)
+# X_feat <- X %>%
+#   select(-ALId, -timePoint, -studyGroup) %>%
+#   select(where(~ !any(is.na(.)))) %>%             # drop any feature with NA
+#   select(where(~ sd(., na.rm = TRUE) > 0))        # drop zero-variance features
+# 
+# keep_rows <- complete.cases(X_feat)
+# meta  <- meta[keep_rows, , drop = FALSE]
+# X_mat <- as.matrix(X_feat[keep_rows, , drop = FALSE])
+# rownames(X_mat) <- meta$ALId
+#---------------------------------------------------------------------------------------------------------------------------------
+# --- build samples×features matrix; choose strict vs. B-cell-style fallback ---
+#---------------------------------------------------------------------------------------------------------------------------------
+
+X <- pp_by_ALId %>%
+  tidyr::pivot_wider(names_from = subset, values_from = value) %>%
+  dplyr::arrange(timePoint, ALId)
+
+meta <- X %>% dplyr::select(ALId, timePoint, studyGroup)
+
+# Toggle: FALSE = run as-is (strict). TRUE = enable auto 10% fallback like B cells.
+USE_10PCT_FALLBACK <- TRUE
+
+# Start from raw feature frame (rows = samples, cols = features)
+X_feat0 <- X %>% dplyr::select(-ALId, -timePoint, -studyGroup)
+
+# Strict mode: drop any feature with NA; then drop zero-variance
+X_feat_strict <- X_feat0 %>%
+  dplyr::select(where(~ !any(is.na(.)))) %>%
+  dplyr::select(where(~ stats::sd(., na.rm = TRUE) > 0))
+
+use_fallback <- USE_10PCT_FALLBACK && ncol(X_feat_strict) < 2
+
+if (!use_fallback) {
+  X_feat <- X_feat_strict
+  mode_used <- "strict (no NA; non-zero SD)"
+} else {
+  # B-cell-style fallback: allow ≤10% NA per feature, median-impute, then drop zero-variance
+  na_frac <- colMeans(is.na(X_feat0))
+  keep10  <- is.finite(na_frac) & na_frac <= 0.10
+  X_feat  <- X_feat0[, keep10, drop = FALSE]
+
+  if (ncol(X_feat) > 0) {
+    for (j in seq_len(ncol(X_feat))) {
+      v <- X_feat[[j]]
+      m <- stats::median(v, na.rm = TRUE)
+      if (is.finite(m)) v[is.na(v)] <- m
+      X_feat[[j]] <- v
+    }
+    # drop zero-variance after impute
+    X_feat <- X_feat %>% dplyr::select(where(~ stats::sd(., na.rm = TRUE) > 0))
+  }
+
+  mode_used <- "fallback (≤10% NA per feature + median impute; non-zero SD)"
+}
+
+# Keep only complete sample rows (should already be complete, but belt-and-suspenders)
+keep_rows <- stats::complete.cases(X_feat)
+meta  <- meta[keep_rows, , drop = FALSE]
+X_mat <- as.matrix(X_feat[keep_rows, , drop = FALSE])
+rownames(X_mat) <- meta$ALId
+
+stopifnot(nrow(X_mat) >= 2, ncol(X_mat) >= 2)
+
+message("PCA(T cells) features kept: ", ncol(X_mat),
+        " | Samples: ", nrow(X_mat),
+        " | Mode: ", mode_used)
+
+#---------------------------------------------------------------------------------------------------------------------------------
+# --- PCA: centered, not scaled  ---
+rank_k <- min(20, ncol(X_mat))
+pca <- prcomp(X_mat, center = TRUE, scale. = TRUE, rank. = rank_k)
+
+# axis labels with variance explained
+var_exp <- (pca$sdev^2) / sum(pca$sdev^2)
+pca_axis_labels <- c(
+  paste0("PC1 (", sprintf("%.1f", 100 * var_exp[1]), "%)"),
+  paste0("PC2 (", sprintf("%.1f", 100 * var_exp[2]), "%)")
+)
+
+# --- sample scores (PC1, PC2) with metadata ---
+scores <- as.data.frame(pca$x[, 1:2, drop = FALSE])
+colnames(scores) <- paste0("PC", seq_len(ncol(scores)))
+scores <- tibble::rownames_to_column(scores, "ALId") %>%
+  dplyr::inner_join(meta, by = "ALId") %>%
+  dplyr::mutate(studyGroup = factor(studyGroup, levels = c("TC","DS")))
+
+# final object you’ll plot (GLOBAL)
+pcaData_T_global <- scores %>%
+  dplyr::select(ALId, timePoint, studyGroup, PC1, PC2)
+
+# axis labels with variance explained (first two)
+pcaLabels_T_global <- c(
+  paste0("PC1 (", sprintf("%.1f", 100 * var_exp[1]), "%)"),
+  paste0("PC2 (", sprintf("%.1f", 100 * var_exp[2]), "%)")
+)
+
+# optional check
+pcaData_T_global %>% dplyr::count(timePoint, studyGroup)
+
+# with this (T-cell message uses X_mat):
+message("Features kept (no NA & non-zero SD): ", ncol(X_mat), " | Samples: ", nrow(X_mat))
+
+ # ---- where to write ----
+# ---- where to write ----
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Tcells/PCA"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# sanity: scores rownames == meta ALIds used to build X_mat
+stopifnot(setequal(rownames(pca$x), meta$ALId))
+
+# ---- 1) SCORES (all PCs) + metadata ----
+scores_all <- as.data.frame(pca$x) %>%
+  tibble::rownames_to_column("ALId") %>%
+  dplyr::left_join(meta, by = "ALId") %>%
+  dplyr::relocate(ALId, timePoint, studyGroup)
+
+write.csv(scores_all,
+          file.path(out_dir, "Tcells_Global_PCA_scores_allPCs.csv"),
+          row.names = FALSE)
+
+# ---- 2) LOADINGS (all PCs) for every subset/feature ----
+loadings_all <- as.data.frame(pca$rotation) %>%
+  tibble::rownames_to_column("subset")
+
+write.csv(loadings_all,
+          file.path(out_dir, "Tcells_Global_PCA_loadings_allPCs.csv"),
+          row.names = FALSE)
+
+# ---- 3) Top-N drivers per PC (ranked by |loading|) ----
+topN <- 30
+loadings_long <- loadings_all %>%
+  tidyr::pivot_longer(cols = dplyr::starts_with("PC"),
+                      names_to = "PC", values_to = "loading") %>%
+  dplyr::mutate(abs_loading = abs(loading)) %>%
+  dplyr::group_by(PC) %>%
+  dplyr::slice_max(abs_loading, n = topN, with_ties = FALSE) %>%
+  dplyr::arrange(PC, dplyr::desc(abs_loading)) %>%
+  dplyr::ungroup()
+
+write.csv(loadings_long,
+          file.path(out_dir, sprintf("Tcells_Global_PCA_top%d_loadings.csv", topN)),
+          row.names = FALSE)
+
+# ---- 4) Variance explained per PC ----
+var_df <- data.frame(
+  PC            = paste0("PC", seq_along(pca$sdev)),
+  sdev          = pca$sdev,
+  variance      = (pca$sdev^2),
+  prop_variance = (pca$sdev^2) / sum(pca$sdev^2)
+)
+
+write.csv(var_df,
+          file.path(out_dir, "Tcells_Global_PCA_variance_explained.csv"),
+          row.names = FALSE)
+
+
+```
+# Plot Global T cell pca
+```{r plot Global t cell pca}
+suppressPackageStartupMessages(library(ggplot2))
+
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+# Reusable plotting helper
+plot_pca_by_tp <- function(df, axis_labels) {
+  ggplot(df, aes(x = PC1, y = PC2, fill = studyGroup)) +
+    geom_hline(yintercept = 0, linetype = 2, color = "grey50") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+    geom_point(shape = 21, color = "black", stroke = 0.35, size = 3, alpha = 0.9) +
+    scale_fill_manual(values = pal, name = "studyGroup", breaks = c("TC", "DS")) +
+    facet_wrap(~ timePoint, nrow = 1) +
+    labs(x = axis_labels[1], y = axis_labels[2], title = NULL) +
+    theme_bw() +
+    theme(
+      panel.grid = element_blank(),
+      strip.background = element_blank(),
+      strip.text.x = element_text(size = 14),
+      legend.position = "bottom"
+    )
+}
+
+# Antigen-specific (existing)
+#p_antigen <- plot_pca_by_tp(pcaData_T_antigen, pcaLabels_T_antigen)
+
+# Global (new)
+p_global  <- plot_pca_by_tp(pcaData_T_global,  pcaLabels_T_global)
+
+# Save
+# ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/pca_Tcells_antigen_specific_PC1_PC2_by_timePoint.png",
+#        p_antigen, width = 12, height = 5, dpi = 500)
+# ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/pca_Tcells_antigen_specific_PC1_PC2_by_timePoint.pdf",
+#        p_antigen, width = 12, height = 5)
+
+ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/pca_Tcells_global_PC1_PC2_by_timePoint.png",
+       p_global, width = 12, height = 5, dpi = 500)
+ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/pca_Tcells_global_PC1_PC2_by_timePoint.pdf",
+       p_global, width = 12, height = 5)
+
+
+```
+#what explains variance at PC1 and PC2?
+```{r PC definitions}
+
+
+# --- WHAT DEFINES EACH PC? top loadings + contributions ---
+suppressPackageStartupMessages({library(dplyr); library(tibble)})
+
+pc_loadings_tbl <- function(pca_obj) {
+  stopifnot(!is.null(pca_obj$rotation))
+  rot <- as.data.frame(pca_obj$rotation[, 1:2, drop = FALSE])
+  colnames(rot) <- c("PC1_loading","PC2_loading")
+  rot$subset <- rownames(rot)
+  as_tibble(rot) %>%
+    mutate(
+      PC1_contrib = (PC1_loading^2) / sum(PC1_loading^2),
+      PC2_contrib = (PC2_loading^2) / sum(PC2_loading^2),
+      PC1_abs = abs(PC1_loading),
+      PC2_abs = abs(PC2_loading)
+    )
+}
+
+top_loadings <- function(tab, pc = c("PC1","PC2"), n = 20) {
+  pc <- match.arg(pc)
+  if (pc == "PC1") {
+    tab %>% arrange(desc(PC1_abs)) %>%
+      transmute(subset, loading = PC1_loading,
+                contrib = PC1_contrib) %>%
+      slice_head(n = n)
+  } else {
+    tab %>% arrange(desc(PC2_abs)) %>%
+      transmute(subset, loading = PC2_loading,
+                contrib = PC2_contrib) %>%
+      slice_head(n = n)
+  }
+}
+
+# ---- Run for your two PCAs ----
+A_tab <- pc_loadings_tbl(pca)      # PCA_A (Spike-only) object from your first chunk
+B_tab <- pc_loadings_tbl(pca_B)    # PCA_B (all-conditions-trained) object
+
+# Top drivers for each axis (edit n as you like)
+topA_PC1 <- top_loadings(A_tab, "PC1", n = 25)
+topA_PC2 <- top_loadings(A_tab, "PC2", n = 25)
+topB_PC1 <- top_loadings(B_tab, "PC1", n = 25)
+topB_PC2 <- top_loadings(B_tab, "PC2", n = 25)
+
+# Look at them
+print(topA_PC1); print(topA_PC2)
+print(topB_PC1); print(topB_PC2)
+
+# Align by common features and compare loadings for each PC
+common_subsets <- intersect(rownames(pca$rotation), rownames(pca_B$rotation))
+L_A <- pca$rotation[common_subsets, 1:2, drop = FALSE]
+L_B <- pca_B$rotation[common_subsets, 1:2, drop = FALSE]
+
+# sign-invariant correlations (PC signs are arbitrary)
+sign1 <- sign(stats::cor(L_A[,1], L_B[,1], use = "pairwise"))
+sign2 <- sign(stats::cor(L_A[,2], L_B[,2], use = "pairwise"))
+
+cor_PC1 <- stats::cor(L_A[,1], sign1 * L_B[,1])
+cor_PC2 <- stats::cor(L_A[,2], sign2 * L_B[,2])
+
+cat(sprintf("Loading correlation after sign alignment: PC1=%.3f, PC2=%.3f\n",
+            cor_PC1, cor_PC2))
+
+# Optional: show the biggest disagreements (which subsets flip/shift the most)
+delta <- tibble::tibble(
+  subset = common_subsets,
+  PC1_A = L_A[,1], PC1_B = sign1 * L_B[,1],
+  PC2_A = L_A[,2], PC2_B = sign2 * L_B[,2]
+) %>%
+  mutate(dPC1 = abs(PC1_A - PC1_B), dPC2 = abs(PC2_A - PC2_B)) %>%
+  arrange(desc(pmax(dPC1, dPC2)))
+
+head(delta, 25)
+
+
+```
+
+
+#antigen_specific B cell pca: train on spike-only features
+
+```{r calculate antigen-specific B cell pca}
+
+load("/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/Bcells_non-PB.Rdata")  # loads "matrices"
+
+#rename matrices then remove matrices from environment
+nonPB_Bcells<-matrices
+remove(matrices)
+
+obj    <- nonPB_Bcells
+pp_mat <- obj$pctParent                 # rows = subsets, cols = sampleName
+design <- obj$design
+nodes  <- obj$nodes
+
+# --- target subsets from nodes: antigen-specific & B cells/non-PB ---
+subsets_keep <- nodes %>%
+  dplyr::filter(compartment %in% c("antigen-specific","antigen_specific")) %>%
+  dplyr::filter(grepl("B cells/non-PB", path, fixed = TRUE)) %>%
+  dplyr::pull(subset) %>% unique()
+
+# keep only those present in the matrix
+subsets_keep <- intersect(subsets_keep, rownames(pp_mat))
+stopifnot(length(subsets_keep) >= 2)
+
+# --- samples & metadata (NO sample dropping; robust matching) ---
+design_min <- design %>%
+  mutate(
+    sampleName  = trimws(as.character(sampleName)),   # force character, strip stray spaces
+    patientType = ifelse(grepl("^Down", patientType, ignore.case = TRUE), "DS", "TC"),
+    timePoint   = factor(timePoint, levels = c("T1","T2","T3"))
+  ) %>%
+  select(sampleName, timePoint, patientType)
+
+# columns in matrix (characters)
+mat_samples <- trimws(colnames(pp_mat))
+
+# keep samples that exist in BOTH (no factors, no intersect())
+samps <- mat_samples[mat_samples %in% design_min$sampleName]
+
+# quick sanity
+message("n design samples = ", length(unique(design_min$sampleName)),
+        " | n matrix cols = ", length(mat_samples),
+        " | n matched = ", length(samps))
+stopifnot(length(samps) >= 10)   # expect >> 3
+
+# restrict design to matched samples (order doesn’t matter here)
+design_min <- design_min %>% dplyr::filter(sampleName %in% samps)
+#-------------------------------------------------------------------------------------------------------------------------------------
+# --- FEATURE filtering: drop features (rows) with ANY NA across those matched samples ---
+M <- pp_mat[subsets_keep, samps, drop = FALSE]
+keep_feat <- rowSums(is.na(M)) == 0
+
+#--------------------------------------------------------------------------------------------------------------------------------------
+# fallback if too strict: allow ≤10% NA per feature and median-impute the rest
+#--------------------------------------------------------------------------------------------------------------------------------------
+if (sum(keep_feat) < 2) {
+  ok10 <- rowMeans(is.na(M)) <= 0.10
+  M    <- M[ok10, , drop = FALSE]
+  for (i in seq_len(nrow(M))) {
+    v <- M[i, ]; m <- stats::median(v, na.rm = TRUE)
+    if (is.finite(m)) v[is.na(v)] <- m
+    M[i, ] <- v
+  }
+} else {
+  M <- M[keep_feat, , drop = FALSE]
+}
+
+stopifnot(nrow(M) >= 2)
+
+
+# build samples × features for PCA
+X_mat <- t(M)
+rownames(X_mat) <- samps
+stopifnot(ncol(X_mat) >= 2, nrow(X_mat) >= 3)
+
+
+# --- PCA: centered, not scaled ---
+rank_k <- min(20, ncol(X_mat))
+pca_B_nonPB <- prcomp(X_mat, center = TRUE, scale. = TRUE, rank. = rank_k)
+
+# variance labels
+var_exp <- (pca_B_nonPB$sdev^2) / sum(pca_B_nonPB$sdev^2)
+pcaLabels_B_nonPB <- c(
+  paste0("PC1 (", sprintf("%.1f", 100 * var_exp[1]), "%)"),
+  paste0("PC2 (", sprintf("%.1f", 100 * var_exp[2]), "%)")
+)
+
+# scores + metadata
+scores <- as.data.frame(pca_B_nonPB$x[, 1:2, drop = FALSE])
+colnames(scores) <- c("PC1","PC2")
+pcaData_B_antigen_nonPB <- tibble::rownames_to_column(scores, "sampleName") %>%
+  dplyr::inner_join(design_min, by = "sampleName") %>%
+  dplyr::mutate(patientType = factor(patientType, levels = c("TC","DS"))) %>%
+  dplyr::transmute(ALId = sampleName, timePoint, patientType, PC1, PC2)
+
+message("Features kept after numeric+impute: ", nrow(M), " | Samples: ", ncol(M))
+
+# (optional) quick counts to confirm balance
+ pcaData_B_antigen_nonPB %>% count(timePoint, patientType)
+
+################## save pca tables #############################
+suppressPackageStartupMessages({library(dplyr); library(tidyr)})
+
+# ---- where to write ----
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells/PCA"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# ---- 1) SCORES (all PCs) + metadata ----
+scores_all <- as.data.frame(pca_B_nonPB$x) %>%
+  tibble::rownames_to_column("sampleName") %>%
+  left_join(design_min, by = "sampleName") %>%
+  relocate(sampleName, timePoint, patientType)
+
+write.csv(scores_all,
+          file.path(out_dir, "Bcells_nonPB_PCA_scores_allPCs.csv"),
+          row.names = FALSE)
+
+# ---- 2) LOADINGS (all PCs) for every subset/feature ----
+loadings_all <- as.data.frame(pca_B_nonPB$rotation) %>%
+  tibble::rownames_to_column("subset")
+
+write.csv(loadings_all,
+          file.path(out_dir, "Bcells_nonPB_PCA_loadings_allPCs.csv"),
+          row.names = FALSE)
+
+# ---- 3) Top-N drivers per PC (ranked by |loading|) ----
+topN <- 30  # change if you want more/less
+loadings_long <- loadings_all %>%
+  pivot_longer(cols = starts_with("PC"),
+               names_to = "PC", values_to = "loading") %>%
+  mutate(abs_loading = abs(loading)) %>%
+  group_by(PC) %>%
+  slice_max(abs_loading, n = topN, with_ties = FALSE) %>%
+  arrange(PC, desc(abs_loading)) %>%
+  ungroup()
+
+write.csv(loadings_long,
+          file.path(out_dir, sprintf("Bcells_nonPB_PCA_top%d_loadings.csv", topN)),
+          row.names = FALSE)
+
+# ---- 4) Variance explained per PC ----
+var_df <- data.frame(
+  PC = paste0("PC", seq_along(pca_B_nonPB$sdev)),
+  sdev = pca_B_nonPB$sdev,
+  variance = (pca_B_nonPB$sdev^2),
+  prop_variance = (pca_B_nonPB$sdev^2) / sum(pca_B_nonPB$sdev^2)
+)
+
+write.csv(var_df,
+          file.path(out_dir, "Bcells_nonPB_PCA_variance_explained.csv"),
+          row.names = FALSE)
+```
+
+#antigen_specific B cell pca: Plot!!!!!
+
+```{r plot antigen-specific B cell pca}
+
+# --- plot ---
+
+# after you compute pca_B_nonPB
+#L <- max(abs(pca_B_nonPB$x[, 1:2])) # make equilateral pca plots
+
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+p_B_nonPB <- ggplot(pcaData_B_antigen_nonPB, aes(x = PC1, y = PC2, fill = patientType)) +
+  geom_hline(yintercept = 0, linetype = 2, color = "grey50") +
+  geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+  geom_point(shape = 21, color = "black", stroke = 0.35, size = 3, alpha = 0.9) +
+  scale_fill_manual(values = pal, name = "patientType", breaks = c("TC","DS")) +
+  facet_wrap(~ timePoint, nrow = 1) +
+  # coord_equal() + xlim(-L, L) + ylim(-L, L)+ #make equilateral pca plots
+  labs(x = pcaLabels_B_nonPB[1], y = pcaLabels_B_nonPB[2], title = NULL) +
+  theme_bw() +
+  theme(panel.grid = element_blank(),
+        strip.background = element_blank(),
+        strip.text.x = element_text(size = 14),
+        legend.position = "bottom")
+
+
+
+# save
+
+
+ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/scaled_10pct_pca_Bcells_nonPB_antigen_specific_PC1_PC2_by_timePoint.png",
+       p_B_nonPB, width = 12, height = 5, dpi = 500)
+ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/scaled_10pct_pca_Bcells_nonPB_antigen_specific_PC1_PC2_by_timePoint.pdf",
+       p_B_nonPB, width = 12, height = 5)
+```
+
+
+# Global B cell pca
+
+```{r calculate Global B cell pca}
+
+# load("/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/Bcells_non-PB.Rdata")  # loads "matrices"
+# 
+# #rename matrices then remove matrices from environment
+# nonPB_Bcells<-matrices
+# remove(matrices)
+# 
+# # --- inputs ---
+# obj    <- nonPB_Bcells
+# pp_mat <- obj$pctParent                 # rows = subsets, cols = sampleName
+# design <- obj$design
+# nodes  <- obj$nodes
+# 
+# # --- 1) FEATURE SET: GLOBAL only ∩ B cells/non-PB ---
+# subsets_keep <- nodes %>%
+#   dplyr::filter(compartment %in% c("global")) %>%
+#   dplyr::filter(grepl("B cells/non-PB", path, fixed = TRUE)) %>%
+#   dplyr::pull(subset) %>% unique()
+# 
+# subsets_keep <- intersect(subsets_keep, rownames(pp_mat))
+# stopifnot(length(subsets_keep) >= 2)
+# 
+# # --- 2) MATCH SAMPLES ROBUSTLY (character, trimmed) ---
+# design_min <- design %>%
+#   dplyr::mutate(
+#     sampleName  = trimws(as.character(sampleName)),
+#     patientType = ifelse(grepl("^Down", patientType, ignore.case = TRUE), "DS", "TC"),
+#     timePoint   = factor(timePoint, levels = c("T1","T2","T3"))
+#   ) %>%
+#   dplyr::select(sampleName, timePoint, patientType)
+# 
+# mat_samples <- trimws(colnames(pp_mat))
+# samps <- mat_samples[mat_samples %in% design_min$sampleName]
+# stopifnot(length(samps) >= 10)
+# design_min <- design_min %>% dplyr::filter(sampleName %in% samps)
+# 
+# # --- 3) DROP FEATURES WITH ANY NA (fallback ≤10% NA + median-impute) ---
+# M <- pp_mat[subsets_keep, samps, drop = FALSE]
+# keep_feat <- rowSums(is.na(M)) == 0
+# 
+# if (sum(keep_feat) < 2) {
+#   ok10 <- rowMeans(is.na(M)) <= 0.10
+#   M    <- M[ok10, , drop = FALSE]
+#   for (i in seq_len(nrow(M))) {
+#     v <- M[i, ]; m <- stats::median(v, na.rm = TRUE)
+#     if (is.finite(m)) v[is.na(v)] <- m
+#     M[i, ] <- v
+#   }
+# } else {
+#   M <- M[keep_feat, , drop = FALSE]
+# }
+# stopifnot(nrow(M) >= 2)
+# 
+# # --- 4) PCA on samples × features (centered, scaled) ---
+# X_mat <- t(M)  # samples × features
+# 
+# # NEW: drop zero-variance features to allow scaling
+# sds <- apply(X_mat, 2, sd, na.rm = TRUE)
+# X_mat <- X_mat[, is.finite(sds) & sds > 0, drop = FALSE]
+# 
+# rank_k <- min(20, ncol(X_mat))  # recompute after filtering
+# stopifnot(ncol(X_mat) >= 2)
+# 
+# pca_B_global_nonPB <- prcomp(X_mat, center = TRUE, scale. = TRUE, rank. = rank_k)
+# 
+# 
+# # variance labels
+# var_exp <- (pca_B_global_nonPB$sdev^2) / sum(pca_B_global_nonPB$sdev^2)
+# pcaLabels_B_global <- c(
+#   paste0("PC1 (", sprintf("%.1f", 100 * var_exp[1]), "%)"),
+#   paste0("PC2 (", sprintf("%.1f", 100 * var_exp[2]), "%)")
+# )
+# 
+# # --- 5) SCORES + METADATA (for plotting) ---
+# scores12 <- as.data.frame(pca_B_global_nonPB$x[, 1:2, drop = FALSE])
+# colnames(scores12) <- c("PC1","PC2")
+# pcaData_B_global_nonPB <- tibble::rownames_to_column(scores12, "sampleName") %>%
+#   dplyr::inner_join(design_min, by = "sampleName") %>%
+#   dplyr::mutate(patientType = factor(patientType, levels = c("TC","DS"))) %>%
+#   dplyr::transmute(ALId = sampleName, timePoint, patientType, PC1, PC2)
+# 
+# message("Features kept after numeric+impute: ", nrow(M), " | Samples: ", ncol(M))
+# 
+# # (optional) quick counts to confirm balance
+#  pcaData_B_global_nonPB %>% count(timePoint, patientType)
+# 
+# # --- 7) EXPORTS: scores (all PCs), loadings (all PCs), variance, top-N; and the plot ---
+# out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells/PCA"
+# dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+# 
+# ## 7a) Scores (ALL PCs) + metadata
+# scores_all <- as.data.frame(pca_B_global_nonPB$x) %>%
+#   tibble::rownames_to_column("sampleName") %>%
+#   dplyr::left_join(design_min, by = "sampleName") %>%
+#   dplyr::relocate(sampleName, timePoint, patientType)
+# write.csv(scores_all, file.path(out_dir, "Bcells_nonPB_GLOBAL_PCA_scores_allPCs_10pct_scaled.csv"), row.names = FALSE)
+# 
+# ## 7b) Loadings (ALL PCs) for every subset/feature
+# loadings_all <- as.data.frame(pca_B_global_nonPB$rotation) %>%
+#   tibble::rownames_to_column("subset")
+# write.csv(loadings_all, file.path(out_dir, "Bcells_nonPB_GLOBAL_PCA_loadings_allPCs_10pct_scaled.csv"), row.names = FALSE)
+# 
+# ## 7c) Variance explained per PC
+# var_df <- data.frame(
+#   PC = paste0("PC", seq_along(pca_B_global_nonPB$sdev)),
+#   sdev = pca_B_global_nonPB$sdev,
+#   variance = (pca_B_global_nonPB$sdev^2),
+#   prop_variance = (pca_B_global_nonPB$sdev^2) / sum(pca_B_global_nonPB$sdev^2)
+# )
+# write.csv(var_df, file.path(out_dir, "Bcells_nonPB_GLOBAL_PCA_variance_explained_10pct_scaled.csv"), row.names = FALSE)
+# 
+# ## 7d) Top-N drivers per PC (ranked by |loading|)
+# topN <- 30
+# loadings_long <- loadings_all %>%
+#   tidyr::pivot_longer(cols = dplyr::starts_with("PC"), names_to = "PC", values_to = "loading") %>%
+#   dplyr::mutate(abs_loading = abs(loading)) %>%
+#   dplyr::group_by(PC) %>%
+#   dplyr::slice_max(abs_loading, n = topN, with_ties = FALSE) %>%
+#   dplyr::arrange(PC, dplyr::desc(abs_loading)) %>%
+#   dplyr::ungroup()
+# write.csv(loadings_long, file.path(out_dir, sprintf("Bcells_nonPB_GLOBAL_PCA_top%d_loadings_10pct_scaled.csv", topN)), row.names = FALSE)
+
+
+
+
+## ============================
+## GLOBAL B-cell PCA (new object build)
+## ============================
+
+## ============================
+## GLOBAL B-cell PCA (new object build, fixed ID mapping)
+## ============================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(tibble)
+})
+
+# --- 0) Load new B-cell object ---
+load("/Users/rgomez/Khor_covidvax_response_IMPACD/data_RG_2025_05/roots/Full_object_Bcells.Rdata")
+# assumed to load `New_matrices_Bcells`
+obj    <- New_matrices_Bcells
+pp_mat <- obj$pctParent        # rows = node IDs ("1","2",...), cols = ALId
+design <- obj$design
+nodes  <- obj$nodes
+
+# --- 1) FEATURE SET: GLOBAL only, using node indices ---
+design_min <- design %>%
+  dplyr::mutate(
+    ALId        = trimws(as.character(ALId)),
+    patientType = ifelse(grepl("^Down", patientType, ignore.case = TRUE), "DS", "TC"),
+    timePoint   = factor(timePoint, levels = c("T1","T2","T3"))
+  ) %>%
+  dplyr::select(ALId, timePoint, patientType)
+
+mat_cols <- trimws(colnames(pp_mat))        # ALIds in the matrix
+samps    <- mat_cols[mat_cols %in% design_min$ALId]
+stopifnot(length(samps) >= 10)
+design_min <- design_min %>% dplyr::filter(ALId %in% samps)
+
+# add explicit row index for nodes (1..nrow)
+nodes_idx <- nodes %>%
+  tibble::rowid_to_column("node_idx")
+
+row_ids <- as.integer(rownames(pp_mat))
+stopifnot(all(is.finite(row_ids)))
+stopifnot(all(row_ids >= 1L & row_ids <= nrow(nodes_idx)))
+
+# global node IDs
+global_ids <- nodes_idx %>%
+  dplyr::filter(root == "global") %>%
+  dplyr::pull(node_idx)
+
+# intersect with IDs actually present in pp_mat
+subsets_keep_ids <- intersect(global_ids, row_ids)
+stopifnot(length(subsets_keep_ids) >= 2)
+
+# build global-only feature matrix M (rows = subsets, cols = ALId)
+M <- pp_mat[as.character(subsets_keep_ids), samps, drop = FALSE]
+
+# --- 2) NA handling: strict, then ≤10% NA + median-impute fallback ---
+keep_feat <- rowSums(is.na(M)) == 0
+
+if (sum(keep_feat) < 2) {
+  ok10 <- rowMeans(is.na(M)) <= 0.10
+  M    <- M[ok10, , drop = FALSE]
+  for (i in seq_len(nrow(M))) {
+    v <- M[i, ]
+    m <- stats::median(v, na.rm = TRUE)
+    if (is.finite(m)) v[is.na(v)] <- m
+    M[i, ] <- v
+  }
+} else {
+  M <- M[keep_feat, , drop = FALSE]
+}
+stopifnot(nrow(M) >= 2)
+
+# --- 3) PCA on samples × features (centered & scaled) ---
+X_mat_B_global <- t(M)  # samples x features, rownames = ALId
+
+# drop zero-variance features before scaling
+sds <- apply(X_mat_B_global, 2, stats::sd, na.rm = TRUE)
+X_mat_B_global <- X_mat_B_global[, is.finite(sds) & sds > 0, drop = FALSE]
+
+rank_k <- min(20, ncol(X_mat_B_global))
+stopifnot(ncol(X_mat_B_global) >= 2)
+
+pca_B_global <- prcomp(X_mat_B_global, center = TRUE, scale. = TRUE, rank. = rank_k)
+
+# variance labels
+var_exp <- (pca_B_global$sdev^2) / sum(pca_B_global$sdev^2)
+pcaLabels_B_global <- c(
+  paste0("PC1 (", sprintf("%.1f", 100 * var_exp[1]), "%)"),
+  paste0("PC2 (", sprintf("%.1f", 100 * var_exp[2]), "%)")
+)
+
+# --- 4) Scores + metadata (for plotting and later LDA) ---
+scores12 <- as.data.frame(pca_B_global$x[, 1:2, drop = FALSE])
+colnames(scores12) <- c("PC1", "PC2")
+
+pcaData_B_global <- tibble::rownames_to_column(scores12, "ALId") %>%
+  dplyr::inner_join(design_min, by = "ALId") %>%
+  dplyr::mutate(patientType = factor(patientType, levels = c("TC","DS")))
+
+message(
+  "GLOBAL B-cell PCA | Global features kept: ", nrow(M),
+  " | Samples (ALId): ", ncol(M)
+)
+
+pcaData_B_global %>% dplyr::count(timePoint, patientType)
+
+# --- 5) Exports ---
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells/PCA"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# 5a) Scores (all PCs) + metadata
+scores_all <- as.data.frame(pca_B_global$x) %>%
+  tibble::rownames_to_column("ALId") %>%
+  dplyr::left_join(design_min, by = "ALId") %>%
+  dplyr::relocate(ALId, timePoint, patientType)
+
+write.csv(
+  scores_all,
+  file.path(out_dir, "Bcells_GLOBAL_PCA_scores_allPCs_10pct_scaled.csv"),
+  row.names = FALSE
+)
+
+# 5b) Loadings (all PCs)
+loadings_all <- as.data.frame(pca_B_global$rotation) %>%
+  tibble::rownames_to_column("subset")
+
+write.csv(
+  loadings_all,
+  file.path(out_dir, "Bcells_GLOBAL_PCA_loadings_allPCs_10pct_scaled.csv"),
+  row.names = FALSE
+)
+
+# 5c) Variance explained
+var_df <- data.frame(
+  PC            = paste0("PC", seq_along(pca_B_global$sdev)),
+  sdev          = pca_B_global$sdev,
+  variance      = (pca_B_global$sdev^2),
+  prop_variance = (pca_B_global$sdev^2) / sum(pca_B_global$sdev^2)
+)
+
+write.csv(
+  var_df,
+  file.path(out_dir, "Bcells_GLOBAL_PCA_variance_explained_10pct_scaled.csv"),
+  row.names = FALSE
+)
+
+# 5d) Top-N drivers per PC
+topN <- 30
+loadings_long <- loadings_all %>%
+  tidyr::pivot_longer(
+    cols = dplyr::starts_with("PC"),
+    names_to = "PC", values_to = "loading"
+  ) %>%
+  dplyr::mutate(abs_loading = abs(loading)) %>%
+  dplyr::group_by(PC) %>%
+  dplyr::slice_max(abs_loading, n = topN, with_ties = FALSE) %>%
+  dplyr::arrange(PC, dplyr::desc(abs_loading)) %>%
+  dplyr::ungroup()
+
+write.csv(
+  loadings_long,
+  file.path(out_dir,
+            sprintf("Bcells_GLOBAL_PCA_top%d_loadings_10pct_scaled.csv", topN)),
+  row.names = FALSE
+)
+
+# Make these available for LDA later, if you want the same pattern as T cells:
+meta_B_global <- design_min
+X_mat <- X_mat_B_global
+meta  <- meta_B_global
+pca   <- pca_B_global
+
+```
+
+# Ag-specific B cell pca
+
+```{r calculate Ag-specific B cell pca}
+## ============================
+## ANTIGEN-SPECIFIC B-cell PCA (new object build, fixed ID mapping)
+## ============================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(tibble)
+})
+
+# --- 0) Load new B-cell object ---
+load("/Users/rgomez/Khor_covidvax_response_IMPACD/data_RG_2025_05/roots/Full_object_Bcells.Rdata")
+# assumed to load `New_matrices_Bcells`
+obj    <- New_matrices_Bcells
+pp_mat <- obj$pctParent        # rows = node IDs ("1","2",...), cols = ALId
+design <- obj$design
+nodes  <- obj$nodes
+
+# --- 1) DESIGN: ALId + group + timepoint ---
+design_min <- design %>%
+  mutate(
+    ALId        = trimws(as.character(ALId)),
+    patientType = ifelse(grepl("^Down", patientType, ignore.case = TRUE), "DS", "TC"),
+    timePoint   = factor(timePoint, levels = c("T1","T2","T3"))
+  ) %>%
+  dplyr::select(ALId, timePoint, patientType)
+
+mat_cols <- trimws(colnames(pp_mat))        # ALIds in the matrix
+samps    <- mat_cols[mat_cols %in% design_min$ALId]
+stopifnot(length(samps) >= 10)
+
+design_min <- design_min %>% filter(ALId %in% samps)
+
+# --- 2) NODE INDEX + ANTIGEN-SPECIFIC FILTER ---
+nodes_idx <- nodes %>%
+  rowid_to_column("node_idx")               # node_idx = 1..nrow(nodes)
+
+row_ids <- as.integer(rownames(pp_mat))
+stopifnot(all(is.finite(row_ids)))
+stopifnot(all(row_ids >= 1L & row_ids <= nrow(nodes_idx)))
+
+# antigen-specific node IDs
+ag_ids <- nodes_idx %>%
+  filter(root == "antigen_specific") %>%
+  pull(node_idx)
+
+# intersect with IDs actually present in pp_mat
+subsets_keep_ids <- intersect(ag_ids, row_ids)
+stopifnot(length(subsets_keep_ids) >= 2)
+
+# build antigen-specific feature matrix M (rows = subsets, cols = ALId)
+M <- pp_mat[as.character(subsets_keep_ids), samps, drop = FALSE]
+
+# --- make M a pure numeric matrix (not a tibble/data.frame) ---
+M <- as.data.frame(M)                         # drop tibble class
+M[] <- lapply(M, as.numeric)                  # just to be safe; no-op if already numeric
+M <- as.matrix(M)
+stopifnot(is.matrix(M), is.numeric(M))
+
+# --- 3) NA handling: strict, then ≤10% NA + median-impute fallback ---
+keep_feat <- rowSums(is.na(M)) == 0
+
+if (sum(keep_feat) < 2) {
+  ok10 <- rowMeans(is.na(M)) <= 0.10
+  M    <- M[ok10, , drop = FALSE]
+  for (i in seq_len(nrow(M))) {
+    v <- M[i, ]
+    m <- stats::median(v, na.rm = TRUE)
+    if (is.finite(m)) v[is.na(v)] <- m
+    M[i, ] <- v
+  }
+} else {
+  M <- M[keep_feat, , drop = FALSE]
+}
+stopifnot(nrow(M) >= 2)
+
+# --- 4) PCA on samples × features (centered & scaled) ---
+X_mat_B_antigen <- t(M)  # samples x features, rownames = ALId
+
+# drop zero-variance features before scaling
+sds <- apply(X_mat_B_antigen, 2, stats::sd, na.rm = TRUE)
+X_mat_B_antigen <- X_mat_B_antigen[, is.finite(sds) & sds > 0, drop = FALSE]
+
+rank_k <- min(20, ncol(X_mat_B_antigen))
+stopifnot(ncol(X_mat_B_antigen) >= 2)
+
+pca_B_antigen <- prcomp(X_mat_B_antigen, center = TRUE, scale. = TRUE, rank. = rank_k)
+
+# variance labels
+var_exp <- (pca_B_antigen$sdev^2) / sum(pca_B_antigen$sdev^2)
+pcaLabels_B_antigen <- c(
+  paste0("PC1 (", sprintf("%.1f", 100 * var_exp[1]), "%)"),
+  paste0("PC2 (", sprintf("%.1f", 100 * var_exp[2]), "%)")
+)
+
+# --- 5) Scores + metadata (for plotting and later LDA) ---
+scores12 <- as.data.frame(pca_B_antigen$x[, 1:2, drop = FALSE])
+colnames(scores12) <- c("PC1", "PC2")
+
+pcaData_B_antigen <- rownames_to_column(scores12, "ALId") %>%
+  inner_join(design_min, by = "ALId") %>%
+  mutate(patientType = factor(patientType, levels = c("TC","DS")))
+
+message(
+  "ANTIGEN-SPECIFIC B-cell PCA | Ag-specific features kept: ", nrow(M),
+  " | Samples (ALId): ", ncol(M)
+)
+
+pcaData_B_antigen %>% count(timePoint, patientType)
+
+# --- 6) Exports ---
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells/PCA"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# 6a) Scores (all PCs) + metadata
+scores_all <- as.data.frame(pca_B_antigen$x) %>%
+  rownames_to_column("ALId") %>%
+  left_join(design_min, by = "ALId") %>%
+  relocate(ALId, timePoint, patientType)
+
+write.csv(
+  scores_all,
+  file.path(out_dir, "Bcells_Ag_specific_PCA_scores_allPCs_10pct_scaled.csv"),
+  row.names = FALSE
+)
+
+# 6b) Loadings (all PCs)
+loadings_all <- as.data.frame(pca_B_antigen$rotation) %>%
+  rownames_to_column("subset")
+
+write.csv(
+  loadings_all,
+  file.path(out_dir, "Bcells_Ag_specific_PCA_loadings_allPCs_10pct_scaled.csv"),
+  row.names = FALSE
+)
+
+# 6c) Variance explained
+var_df <- data.frame(
+  PC            = paste0("PC", seq_along(pca_B_antigen$sdev)),
+  sdev          = pca_B_antigen$sdev,
+  variance      = (pca_B_antigen$sdev^2),
+  prop_variance = (pca_B_antigen$sdev^2) / sum(pca_B_antigen$sdev^2)
+)
+
+write.csv(
+  var_df,
+  file.path(out_dir, "Bcells_Ag_specific_PCA_variance_explained_10pct_scaled.csv"),
+  row.names = FALSE
+)
+
+# 6d) Top-N drivers per PC
+topN <- 30
+loadings_long <- loadings_all %>%
+  pivot_longer(
+    cols = starts_with("PC"),
+    names_to = "PC", values_to = "loading"
+  ) %>%
+  mutate(abs_loading = abs(loading)) %>%
+  group_by(PC) %>%
+  slice_max(abs_loading, n = topN, with_ties = FALSE) %>%
+  arrange(PC, desc(abs_loading)) %>%
+  ungroup()
+
+write.csv(
+  loadings_long,
+  file.path(out_dir,
+            sprintf("Bcells_Ag_specific_PCA_top%d_loadings_10pct_scaled.csv", topN)),
+  row.names = FALSE
+)
+
+# Make these available for downstream LDA (parallel to global)
+meta_B_antigen <- design_min
+X_mat <- X_mat_B_antigen
+meta  <- meta_B_antigen
+pca   <- pca_B_antigen
+
+
+
+```
+
+# Global B cell pca: Plot!!!!!
+
+```{r plot Global B cell pca}
+
+# --- plot ---
+
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+p_B_global <- ggplot(pcaData_B_global_nonPB, aes(x = PC1, y = PC2, fill = patientType)) +
+  geom_hline(yintercept = 0, linetype = 2, color = "grey50") +
+  geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+  geom_point(shape = 21, color = "black", stroke = 0.35, size = 3, alpha = 0.9) +
+  scale_fill_manual(values = pal, name = "patientType", breaks = c("TC","DS")) +
+  facet_wrap(~ timePoint, nrow = 1) +
+  labs(x = pcaLabels_B_global[1], y = pcaLabels_B_global[2], title = NULL) +
+  theme_bw() +
+  theme(panel.grid = element_blank(),
+        strip.background = element_blank(),
+        strip.text.x = element_text(size = 14),
+        legend.position = "bottom")
+
+# save
+
+plot_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu"
+
+ggsave(file.path(plot_dir, "10pct_scaled_pca_Bcells_nonPB_GLOBAL_PC1_PC2_by_timePoint.png"),
+       p_B_global, width = 12, height = 5, dpi = 500)
+ggsave(file.path(plot_dir, "10pct_scaled_pca_Bcells_nonPB_GLOBAL_PC1_PC2_by_timePoint.pdf"),
+       p_B_global, width = 12, height = 5)
+
+```
+
+# plot pctParent of FCRL5 in antige-specific and global B cells
+
+```{r plot pctParent FCRL5 in B cells}
+## ==== FCRL5+ TC vs DS at T1/T2/T3 with Mann–Whitney (replacing precomputed sigs) ====
+suppressPackageStartupMessages({
+  library(dplyr); library(tidyr); library(ggplot2)
+})
+
+## ---- Inputs / palette ----
+subset_   <- "FCRL5+"
+pal       <- c(TC = "#0533ff", DS = "#ff2600")
+plot_dir  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu"
+MIN_PARENT <- 10  # require ≥10 parent events
+
+## ---- Load the B cells non-PB object (rename to nonPB_Bcells if needed) ----
+if (!exists("nonPB_Bcells")) {
+  load("/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/Bcells_non-PB.Rdata")  # loads 'matrices'
+  nonPB_Bcells <- matrices; rm(matrices)
+}
+
+## ---- Pull matrices ----
+pp     <- nonPB_Bcells$pctParent
+pc     <- nonPB_Bcells$parentCounts  # parent counts = "weights"
+stopifnot(nrow(pc) == nrow(pp), identical(colnames(pc), colnames(pp)))
+
+design <- nonPB_Bcells$design %>% mutate(sampleName = trimws(as.character(sampleName)))
+nodes  <- nonPB_Bcells$nodes
+
+stopifnot(nrow(pp) == nrow(nodes))
+stopifnot(all(colnames(pp) %in% design$sampleName))
+
+## ---- Harmonize design ----
+design <- design %>%
+  mutate(
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3")),
+    studyGroup = ifelse(patientType == "Down Syndrome", "DS", "TC"),
+    studyGroup = factor(studyGroup, levels = c("TC","DS"))
+  )
+
+## ---- Helper: build long df for one compartment (handles 'compartment/subset' names) ----
+get_df <- function(compartment_label) {
+  key <- paste0(compartment_label, "/", subset_)              # e.g., "antigen-specific/FCRL5+"
+  idx <- which(trimws(nodes$subset) == key)
+  
+  # Fallback if naming is messy
+  if (length(idx) != 1L) {
+    comp_from_sub <- sub("/.*$", "", nodes$subset)            # left of '/'
+    name_from_sub <- sub("^[^/]+/", "", nodes$subset)         # right of '/'
+    idx <- which(trimws(comp_from_sub) == compartment_label &
+                   trimws(name_from_sub) == subset_)
+  }
+  
+  if (length(idx) != 1L) {
+    stop(sprintf("Expected exactly 1 row for subset key '%s'; found %s.\nMatches: %s",
+                 key, length(idx),
+                 paste0(unique(nodes$subset[grepl(paste0("/", subset_, "$"), nodes$subset)]), collapse = " | ")))
+  }
+  
+  tibble(
+    sampleName  = colnames(pp),
+    pctParent   = as.numeric(pp[idx, ]),
+    weights     = as.numeric(pc[idx, ]),  # parent counts
+    compartment = factor(compartment_label, levels = c("antigen-specific","global"))
+  ) %>%
+    dplyr::left_join(design, by = "sampleName") %>%
+    # keep T1–T3 and enforce parent count threshold
+    dplyr::filter(!is.na(timePoint), timePoint %in% c("T1","T2","T3"), weights >= MIN_PARENT)
+}
+
+df_antigen <- get_df("antigen-specific")
+df_global  <- get_df("global")
+
+## -------------------- EDITS START: replace precomputed sigs with MW tests --------------------
+
+## ---- Significance control (toggle here) ----
+SIG_MODE <- "fdr"  # set to "p" to use raw p-values
+ALPHA    <- 0.05
+
+## ---- Mann–Whitney results per timePoint (TC vs DS) ----
+mw_results <- function(df) {
+  df %>%
+    dplyr::group_by(timePoint) %>%
+    dplyr::summarise(
+      n_TC  = sum(studyGroup == "TC" & is.finite(pctParent)),
+      n_DS  = sum(studyGroup == "DS" & is.finite(pctParent)),
+      p = {
+        v1 <- pctParent[studyGroup == "TC"]; v2 <- pctParent[studyGroup == "DS"]
+        if (sum(is.finite(v1)) > 0 && sum(is.finite(v2)) > 0)
+          stats::wilcox.test(v1, v2, alternative = "two.sided", exact = FALSE)$p.value
+        else NA_real_
+      },
+      .groups = "drop"
+    ) %>%
+    dplyr::mutate(
+      timePoint = factor(timePoint, levels = c("T1","T2","T3")),
+      fdr  = p.adjust(p, method = "BH"),
+      pass = if (SIG_MODE == "p") (is.finite(p)  & p  < ALPHA) else (is.finite(fdr) & fdr < ALPHA),
+      label = dplyr::case_when(
+        (SIG_MODE == "p"  & p   < 0.01) | (SIG_MODE == "fdr" & fdr < 0.01) ~ "**",
+        (SIG_MODE == "p"  & p   < 0.05) | (SIG_MODE == "fdr" & fdr < 0.05) ~ "*",
+        TRUE ~ ""
+      )
+    ) %>%
+    dplyr::arrange(timePoint)
+}
+
+res_antigen <- mw_results(df_antigen)
+res_global  <- mw_results(df_global)
+
+## ---- Recreate the same-shaped tables your star function expects ----
+sig_antigen_pre <- res_antigen %>% dplyr::select(timePoint, p, fdr, label)
+sig_global_pre  <- res_global  %>% dplyr::select(timePoint, p, fdr, label)
+
+## ---- Keep all timepoints by default; only star the significant ones ----
+SHOW_ONLY_SIG <- FALSE   # set TRUE if you ever really want to drop non-sig TPs
+
+if (isTRUE(SHOW_ONLY_SIG)) {
+  keep_tp_antigen <- res_antigen %>% dplyr::filter(pass) %>% dplyr::pull(timePoint) %>% as.character()
+  keep_tp_global  <- res_global  %>% dplyr::filter(pass) %>% dplyr::pull(timePoint)  %>% as.character()
+  
+  df_antigen <- df_antigen %>% dplyr::filter(as.character(timePoint) %in% keep_tp_antigen)
+  df_global  <- df_global  %>% dplyr::filter(as.character(timePoint)  %in% keep_tp_global)
+}
+## -------------------- EDITS END -------------------------------------------------------------
+
+## ---- Replace your add_sig_stars() with this (bold, size 7) ----
+add_sig_stars <- function(p, df, sig_pre) {
+  gb <- ggplot_build(p)
+  if (length(gb$data) < 1) return(p)
+  bx <- gb$data[[1]]
+  
+  lvl <- levels(df$timePoint)
+  centers <- as.data.frame(bx) %>%
+    dplyr::mutate(x_num = round(x)) %>%
+    dplyr::group_by(x_num) %>%
+    dplyr::summarise(
+      x_tc = min(x, na.rm = TRUE),
+      x_ds = max(x, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    dplyr::mutate(timePoint = factor(lvl[x_num], levels = lvl))
+  
+  yr <- range(df$pctParent, na.rm = TRUE)
+  rng <- diff(yr)
+  tp_top <- df %>%
+    dplyr::group_by(timePoint) %>%
+    dplyr::summarise(y_top = max(pctParent, na.rm = TRUE), .groups = "drop")
+  
+  ann <- sig_pre %>%
+    dplyr::filter(label %in% c("*","**")) %>%
+    dplyr::left_join(centers, by = "timePoint") %>%
+    dplyr::left_join(tp_top,  by = "timePoint") %>%
+    dplyr::filter(!is.na(x_tc), !is.na(x_ds), !is.na(y_top)) %>%
+    dplyr::transmute(
+      x_min  = x_tc,
+      x_max  = x_ds,
+      y_line = y_top + 0.02 * rng,
+      x_mid  = (x_tc + x_ds) / 2,
+      y_star = y_top + 0.05 * rng,
+      label  = label
+    )
+  
+  if (nrow(ann) == 0L) return(p)
+  
+  p +
+    geom_segment(data = ann,
+                 aes(x = x_min, xend = x_max, y = y_line, yend = y_line),
+                 inherit.aes = FALSE, linewidth = 0.6) +
+    geom_text(data = ann,
+              aes(x = x_mid, y = y_star, label = label),
+              inherit.aes = FALSE, fontface = "bold", size = 7)
+}
+
+## ---- Shared Y scale across BOTH plots (with headroom for stars) ----
+y_range  <- range(c(df_antigen$pctParent, df_global$pctParent), na.rm = TRUE)
+y_rng    <- diff(y_range)
+y_limits <- c(y_range[1], y_range[2] + 0.07 * y_rng)  # ~7% headroom
+
+## ---- Replace make_plot(): shared y-scale, bigger tick labels, bold y-title ----
+make_plot <- function(df, y_title, y_limits) {
+  if (nrow(df) == 0) return(NULL)
+  ggplot(df, aes(x = timePoint, y = pctParent, fill = studyGroup)) +
+    theme_bw() +
+    geom_boxplot(
+      position = position_dodge(width = 0.75),
+      outlier.shape = NA, alpha = 0.5,color = "black"
+    ) +
+    geom_point(
+      position = position_jitterdodge(jitter.width = 0.12, dodge.width = 0.75),
+      shape = 21, stroke = 0.5, alpha = 0.9, size = 3, color = "black"
+    ) +
+    scale_fill_manual(values = pal, drop = FALSE) +
+    scale_x_discrete(limits = c("T1","T2","T3")) +
+    scale_y_continuous(limits = y_limits) +
+    labs(x = NULL, y = y_title, title = NULL, fill = "Group") +
+    theme(
+      legend.position = "right",
+      axis.text.x  = element_text(size = 14),
+      axis.text.y  = element_text(size = 14),
+      axis.title.y = element_text(size = 14, face = "bold")
+    )
+}
+
+## ---- Update the calls that build the plots (now using MW-based significance) ----
+p_antigen <- make_plot(df_antigen, "% FCRL5+ (antigen-specific)", y_limits)
+p_global  <- make_plot(df_global,  "% FCRL5+ (global)",          y_limits)
+
+# stars already bold size=7 in your add_sig_stars()
+if (!is.null(p_antigen)) p_antigen <- add_sig_stars(p_antigen, df_antigen, sig_antigen_pre)
+if (!is.null(p_global))  p_global  <- add_sig_stars(p_global,  df_global,  sig_global_pre)
+
+## ---- Save outputs ----
+dir.create(plot_dir, recursive = TRUE, showWarnings = FALSE)
+
+file_antigen_base <- file.path(plot_dir, "FCRL5_antigen_T1T2T3_TCvsDS")
+file_global_base  <- file.path(plot_dir, "FCRL5_global_T1T2T3_TCvsDS")
+
+if (!is.null(p_antigen)) {
+  ggsave(paste0(file_antigen_base, ".png"), p_antigen, width = 7, height = 5, dpi = 300)
+  ggsave(paste0(file_antigen_base, ".pdf"), p_antigen, width = 7, height = 5)
+} else {
+  message("Antigen-specific: no significant timepoints under ", SIG_MODE, "<", ALPHA, "; no plot saved.")
+}
+
+if (!is.null(p_global)) {
+  ggsave(paste0(file_global_base, ".png"), p_global, width = 7, height = 5, dpi = 300)
+  ggsave(paste0(file_global_base, ".pdf"), p_global, width = 7, height = 5)
+} else {
+  message("Global: no significant timepoints under ", SIG_MODE, "<", ALPHA, "; no plot saved.")
+}
+
+## ---- CSV summary of Mann–Whitney values (for both compartments) ----
+stats_out <- bind_rows(
+  res_antigen %>% mutate(compartment = "antigen-specific"),
+  res_global  %>% mutate(compartment = "global")
+) %>%
+  dplyr::select(compartment, timePoint, n_TC, n_DS, p, fdr, label) %>%
+  arrange(compartment, timePoint)
+
+table_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells"
+write.csv(stats_out,
+          file = file.path(table_dir, sprintf("FCRL5_T1T2T3_TCvsDS_MW_%s<%.02f.csv", SIG_MODE, ALPHA)),
+          row.names = FALSE)
+
+message("Saved plots (PNG+PDF) and MW stats CSV to: ", table_dir)
+
+
+```
+
+# LDA analysis and plotting - diff between TC and Ds. To be used with PCA analysis
+
+```{r Global B cell LDA analysis}
+
+# suppressPackageStartupMessages({
+#   library(dplyr); library(ggplot2); library(MASS); library(pROC)
+#   library(FNN); library(vegan)
+# })
+# 
+# # ----------------------
+# # 0) Prep: PCs + metadata (aligned to your PCA)
+# # ----------------------
+# #B cells
+# # PC_all <- as.data.frame(pca_B_nonPB$x)                  # rows = samples, cols = PCs
+# # PC_all$sampleName <- rownames(pca_B_nonPB$x)
+# 
+# #Tcells
+# PC_all <- as.data.frame(pcaData_T_antigen$x)                  # rows = samples, cols = PCs
+# PC_all$sampleName <- rownames(pcaData_T_antigen$x)
+# 
+# 
+# meta <- design_min %>%
+#   dplyr::filter(sampleName %in% PC_all$sampleName) %>%
+#   mutate(patientType = factor(patientType, levels = c("TC","DS")),
+#          timePoint   = factor(timePoint, levels = c("T1","T2","T3")))
+# 
+# # align rows
+# PC_all <- PC_all %>% dplyr::inner_join(meta, by = "sampleName")
+# 
+# # how many PCs to use for supervised stuff (stable & avoids singularity)
+# nPC <- min(20, sum(grepl("^PC", colnames(PC_all))))     # cap at 20
+# pc_cols <- paste0("PC", seq_len(nPC))
+# 
+# stopifnot(all(c("sampleName","timePoint","patientType") %in% names(PC_all)))
+# 
+# # ----------------------
+# # 1) LDA on PCs per timepoint (CV AUC + LD1 density)
+# # ----------------------
+# do_lda_on_pcs <- function(df, tp, positive = "DS") {
+#   df_tp <- df %>% dplyr::filter(timePoint == tp)
+#   # Require both classes present
+#   if (nlevels(droplevels(df_tp$patientType)) < 2) return(NULL)
+#   
+#   y <- droplevels(df_tp$patientType)
+#   X <- df_tp[, pc_cols, drop = FALSE]
+#   
+#   # 1a) CV posterior for AUC
+#   fit_cv <- MASS::lda(y ~ ., data = data.frame(y = y, X), CV = TRUE)
+#   # robustly pick the positive column name
+#   pos_col <- intersect(colnames(fit_cv$posterior), positive)
+#   if (length(pos_col) == 0) pos_col <- colnames(fit_cv$posterior)[1]
+#   ds_prob <- fit_cv$posterior[, pos_col]
+#   auc_val <- as.numeric(pROC::auc(y, ds_prob))
+#   
+#   # 1b) Refit to get LD1 scores
+#   fit <- MASS::lda(y ~ ., data = data.frame(y = y, X))
+#   ld_scores <- predict(fit)$x[,1]
+#   out <- data.frame(LD1 = ld_scores, patientType = y)
+#   
+#   list(df = out, auc = auc_val)
+# }
+# 
+# lda_res <- lapply(levels(meta$timePoint), function(tp) do_lda_on_pcs(PC_all, tp))
+# names(lda_res) <- levels(meta$timePoint)
+# 
+# # Plot LD1 densities (skip panels where one class is missing)
+# lda_plots <- lapply(names(lda_res), function(tp){
+#   r <- lda_res[[tp]]; if (is.null(r)) return(NULL)
+#   ggplot(r$df, aes(LD1, fill = patientType, color = patientType)) +
+#     geom_density(alpha = 0.15) +
+#     geom_rug(alpha = 0.25) +
+#     labs(title = tp,
+#          subtitle = paste0("LDA on first ", nPC, " PCs  |  CV AUC ≈ ", sprintf("%.2f", r$auc))) +
+#     theme_classic()
+# })
+#  print(lda_plots[[1]]); print(lda_plots[[2]]); print(lda_plots[[3]])
+#  
+#  suppressPackageStartupMessages({library(ggplot2); library(patchwork)})
+#  
+#  # --- colors ---
+#  pal <- c(TC = "#0533ff", DS = "#ff2600")
+#  
+#  # --- rebuild LDA panels with your palette ---
+#  lda_plots <- lapply(names(lda_res), function(tp){
+#    r <- lda_res[[tp]]
+#    if (is.null(r)) return(NULL)  # handles missing class at a timepoint
+#    ggplot(r$df, aes(LD1, fill = patientType, color = patientType)) +
+#      geom_density(alpha = 0.18, linewidth = 0.7) +
+#      geom_rug(alpha = 0.25) +
+#      scale_color_manual(values = pal, drop = FALSE) +
+#      scale_fill_manual(values  = pal, drop = FALSE) +
+#      labs(title = tp,
+#           subtitle = sprintf("LDA on first %d PCs  |  CV AUC ≈ %.2f", nPC, r$auc),
+#           x = "LD1", y = "Density") +
+#      theme_classic(base_size = 11) +
+#      theme(plot.title = element_text(face = "bold"))
+#  })
+#  
+#  # drop NULLs if any
+#  lda_plots <- Filter(Negate(is.null), lda_plots)
+#  #install.packages("patchwork")
+#  library(patchwork)
+#  # --- combine into a single 3-panel figure ---
+#  p_lda <- wrap_plots(lda_plots, nrow = 1, guides = "collect") &
+#    theme(legend.position = "bottom", legend.title = element_blank())
+#  
+#  # --- export (set your preferred path) ---
+#  fig_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/ExperimentalFigures"
+#  dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+#  
+#  # ggplot2::ggsave(file.path(fig_dir, "Bcells_nonPB_LDA_LD1_density_by_timePoint.png"),
+#  #                 p_lda, width = 12, height = 4, dpi = 300)
+#  # ggplot2::ggsave(file.path(fig_dir, "Bcells_nonPB_LDA_LD1_density_by_timePoint.pdf"),
+#  #                 p_lda, width = 12, height = 4)
+#  
+#  
+#  ggplot2::ggsave(file.path(fig_dir, "pcaData_T_antigen_LDA_LD1_density_by_timePoint.png"),
+#                  p_lda, width = 12, height = 4, dpi = 300)
+#  ggplot2::ggsave(file.path(fig_dir, "pcaData_T_antigen_LDA_LD1_density_by_timePoint.pdf"),
+#                  p_lda, width = 12, height = 4)
+#  # ----------------------
+#  # LDA tables exports
+#  # ----------------------
+#  
+#  suppressPackageStartupMessages({
+#    library(dplyr); library(MASS); library(pROC); library(readr)
+#  })
+#  
+#  # ---- paths ----
+#  # out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells/LDA"
+#  # dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+#  
+#  out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Tcells/LDA"
+#  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+#  # ---- PCs + meta (from YOUR objects) ----
+#  PC_all <- as.data.frame(pca_B_nonPB$x)
+#  PC_all$sampleName <- rownames(pca_B_nonPB$x)
+#  
+#  meta <- design_min %>%
+#    dplyr::filter(sampleName %in% PC_all$sampleName) %>%
+#    mutate(patientType = factor(patientType, levels = c("TC","DS")),
+#           timePoint   = factor(timePoint,   levels = c("T1","T2","T3")))
+#  
+#  PC_all <- dplyr::inner_join(PC_all, meta, by = "sampleName")
+#  
+#  # ---- normalize potential .x/.y or casing drift ----
+#  rename_if_present <- function(d, from, to) { if (from %in% names(d)) names(d)[names(d)==from] <<- to }
+#  for (cand in c("timePoint.x","timepoint","TimePoint","time_point")) rename_if_present(PC_all, cand, "timePoint")
+#  for (cand in c("timePoint.y")) rename_if_present(PC_all, cand, "timePoint")
+#  for (cand in c("patientType.x","patienttype","PatientType","patient_type")) rename_if_present(PC_all, cand, "patientType")
+#  for (cand in c("patientType.y")) rename_if_present(PC_all, cand, "patientType")
+#  
+#  stopifnot(all(c("sampleName","timePoint","patientType") %in% names(PC_all)))
+#  
+#  # ---- PCs to use (match your figure; safe cap) ----
+#  nPC <- min(20, sum(grepl("^PC", names(PC_all))))
+#  pc_cols <- paste0("PC", seq_len(nPC))
+#  
+#  # ---- helpers ----
+#  cohen_d <- function(x, g) {
+#    a <- x[g=="TC"]; b <- x[g=="DS"]
+#    na <- length(a); nb <- length(b)
+#    sa <- stats::var(a); sb <- stats::var(b)
+#    sp <- sqrt(((na-1)*sa + (nb-1)*sb) / (na+nb-2))
+#    (mean(b, na.rm=TRUE) - mean(a, na.rm=TRUE)) / sp
+#  }
+#  
+#  # ---- containers ----
+#  all_cv <- list(); all_ld1 <- list(); all_coef <- list(); auc_rows <- list(); ld1_stats <- list()
+#  
+#  # ---- per time point loop (use dplyr::filter + .data pronoun) ----
+#  tps <- levels(PC_all$timePoint)
+#  for (tp in tps) {
+#    df <- dplyr::filter(PC_all, .data$timePoint == tp)
+#    
+#    if (nlevels(droplevels(df$patientType)) < 2L || nrow(df) < 5L) next
+#    
+#    y <- droplevels(df$patientType)
+#    X <- df[, pc_cols, drop = FALSE]
+#    
+#    # 1) CV predictions
+#    fit_cv <- MASS::lda(y ~ ., data = data.frame(y=y, X), CV = TRUE)
+#    post   <- as.data.frame(fit_cv$posterior)
+#    ds_col <- if ("DS" %in% names(post)) "DS" else names(post)[1]
+#    cv_tbl <- tibble::tibble(
+#      sampleName   = df$sampleName,
+#      timePoint    = df$timePoint,
+#      patientType  = y,
+#      pred_class_cv= fit_cv$class,
+#      p_DS_cv      = post[[ds_col]]
+#    )
+#    all_cv[[tp]] <- cv_tbl
+#    
+#    # CV-AUC
+#    auc_val <- as.numeric(pROC::auc(y, cv_tbl$p_DS_cv))
+#    auc_rows[[tp]] <- tibble::tibble(timePoint = tp, n = nrow(df), AUC_CV = auc_val)
+#    
+#    # 2) Refit for LD1 scores and coefficients
+#    fit <- MASS::lda(y ~ ., data = data.frame(y=y, X))
+#    ld1 <- as.numeric(predict(fit)$x[,1])
+#    ld1_tbl <- tibble::tibble(
+#      sampleName  = df$sampleName,
+#      timePoint   = df$timePoint,
+#      patientType = y,
+#      LD1         = ld1
+#    )
+#    all_ld1[[tp]] <- ld1_tbl
+#    
+#    coef_tbl <- tibble::tibble(
+#      timePoint = tp,
+#      PC        = rownames(fit$scaling),
+#      coefficient_on_LD1 = as.numeric(fit$scaling[,1])
+#    )
+#    all_coef[[tp]] <- coef_tbl
+#    
+#    # 3) LD1 group stats
+#    ld1_stats[[tp]] <- ld1_tbl %>%
+#      dplyr::group_by(timePoint, patientType) %>%
+#      dplyr::summarise(n = dplyr::n(),
+#                       mean_LD1 = mean(LD1), sd_LD1 = sd(LD1), .groups = "drop") %>%
+#      tidyr::pivot_wider(names_from = patientType,
+#                         values_from = c(n, mean_LD1, sd_LD1)) %>%
+#      dplyr::mutate(cohens_d = cohen_d(ld1_tbl$LD1, ld1_tbl$patientType))
+#  }
+#  
+#  # ---- bind & write ----
+#  cv_preds    <- dplyr::bind_rows(all_cv)
+#  ld1_scores  <- dplyr::bind_rows(all_ld1)
+#  lda_coeffs  <- dplyr::bind_rows(all_coef)
+#  auc_summary <- dplyr::bind_rows(auc_rows)
+#  ld1_summary <- dplyr::bind_rows(ld1_stats)
+#  
+#  readr::write_csv(cv_preds,    file.path(out_dir, "LDA_CV_predictions_by_timepoint.csv"))
+#  readr::write_csv(ld1_scores,  file.path(out_dir, "LDA_LD1_scores_by_timepoint.csv"))
+#  readr::write_csv(lda_coeffs,  file.path(out_dir, "LDA_coefficients_on_PCs_by_timepoint.csv"))
+#  readr::write_csv(auc_summary, file.path(out_dir, "LDA_AUC_CV_summary.csv"))
+#  readr::write_csv(ld1_summary, file.path(out_dir, "LDA_LD1_group_stats_cohens_d.csv"))
+#  
+#  # (optional) exact predictors used
+#  readr::write_csv(
+#    PC_all %>% dplyr::select(sampleName, timePoint, patientType, dplyr::all_of(pc_cols)),
+#    file.path(out_dir, sprintf("PC_matrix_first_%d_PCs_used_for_LDA.csv", nPC))
+#  )
+#  
+#  message("LDA exports written to: ", out_dir)
+#  
+#  
+#  # ----------------------
+#  # LDA feature tables exports
+#  # ----------------------
+#  
+#  suppressPackageStartupMessages({
+#    library(dplyr); library(readr); library(tidyr); library(MASS)
+#  })
+#  
+#  # ---- output dir ----
+#  feat_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Tcells/LDA"
+#  dir.create(feat_dir, recursive = TRUE, showWarnings = FALSE)
+#  
+#  # ---- matrices we need ----
+#  # PCA rotation: rows = features (subsets), cols = PCs
+#  R <- as.matrix(pcaData_T_antigen$rotation)                # feature x PC
+#  
+# #R <- as.matrix(pca_B_nonPB$rotation)                # feature x PC
+#  stopifnot(all(pc_cols %in% colnames(R)))
+#  Rk <- R[, pc_cols, drop = FALSE]                    # restrict to the PCs used in LDA
+#  feature_names <- rownames(Rk)
+#  
+#  # Standardized feature matrix used for PCA scores (so correlations line up with LD1)
+#  # Your PCA was run with center=TRUE, scale.=TRUE on X_mat (samples x features).
+#  # Rebuild X_std so we can correlate features with LD1 within each timepoint.
+#  X_mat      <- get("X_mat")                          # from your PCA code (samples x features)
+#  X_std      <- sweep(sweep(X_mat, 2, pcaData_T_antigen$center, "-"), 2, pcaData_T_antigen$scale, "/")
+#  X_std      <- X_std[, feature_names, drop = FALSE]  # align columns to rotation rows
+#  stopifnot(all(rownames(X_std) %in% design_min$sampleName))
+#  
+#  # Join metadata
+#  meta_all <- design_min %>%
+#    mutate(timePoint   = factor(timePoint,   levels = c("T1","T2","T3")),
+#           patientType = factor(patientType, levels = c("TC","DS")))
+#  X_std <- X_std[rownames(X_std) %in% meta_all$sampleName, , drop = FALSE]
+#  meta_all <- meta_all %>% dplyr::filter(sampleName %in% rownames(X_std))
+#  X_std <- X_std[meta_all$sampleName, , drop = FALSE]  # align row order
+#  
+#  # Optional: helpful annotations for features
+#  annot <- NULL
+#  if (exists("nodes") && is.data.frame(nodes) && "subset" %in% names(nodes)) {
+#    annot <- nodes %>%
+#      distinct(subset, path, compartment)
+#  }
+#  
+#  # ---- loop timepoints: refit LDA on PCs, back-project to features, compute correlations ----
+#  topN <- 40 # can change if u want more or less for the top table
+#  feature_tables <- list()
+#  top_tables     <- list()
+#  
+#  for (tp in levels(meta_all$timePoint)) {
+#    idx <- meta_all$timePoint == tp
+#    if (!any(idx)) next
+#    labs_tp <- droplevels(meta_all$patientType[idx])
+#    if (nlevels(labs_tp) < 2 || sum(idx) < 5) next
+#    
+#    Xpc_tp <- as.data.frame(PC_all[idx, pc_cols, drop = FALSE])
+#    y_tp   <- labs_tp
+#    
+#    fit <- MASS::lda(y ~ ., data = data.frame(y = y_tp, Xpc_tp))
+#    
+#    a <- as.numeric(fit$scaling[,1]); names(a) <- rownames(fit$scaling)
+#    w_feat <- as.numeric(Rk %*% a); names(w_feat) <- feature_names
+#    if (sum(w_feat^2) > 0) w_feat <- w_feat / sqrt(sum(w_feat^2))
+#    
+#    ld1_tp <- as.numeric(predict(fit)$x[,1])
+#    X_tp   <- X_std[idx, , drop = FALSE]
+#    Xc     <- scale(X_tp, center = TRUE, scale = FALSE)
+#    cor_feat <- apply(Xc, 2, function(v) suppressWarnings(stats::cor(v, ld1_tp, use = "pairwise.complete.obs")))
+#    
+#    df <- tibble::tibble(
+#      timePoint    = tp,
+#      subset       = names(w_feat),
+#      weight_LD1   = as.numeric(w_feat),
+#      abs_weight   = abs(weight_LD1),
+#      cor_with_LD1 = as.numeric(cor_feat)
+#    ) %>% arrange(dplyr::desc(abs_weight))
+#    
+#    if (!is.null(annot)) df <- dplyr::left_join(df, annot, by = "subset")
+#    
+#    feature_tables[[tp]] <- df
+#    top_tables[[tp]]     <- df %>% dplyr::slice_head(n = min(topN, nrow(df)))
+#  }
+#  
+#  all_features <- dplyr::bind_rows(feature_tables)
+#  top_features <- dplyr::bind_rows(top_tables)
+#  
+#  readr::write_csv(all_features,
+#                   file.path(feat_dir, sprintf("LDA_feature_weights_backprojected_all_timepoints_%dPCs.csv", nPC)))
+#  readr::write_csv(top_features,
+#                   file.path(feat_dir, sprintf("LDA_top%d_features_per_timepoint_%dPCs.csv", topN, nPC)))
+#  
+#  
+#  message("Feature-level exports written to: ", feat_dir)
+
+```
+
+### NEW and CORRECT Global B cell LDA
+
+```{r Global B cell LDA analysis}
+
+# compatible with new Rdata Bcell build after 18 Nov 2025
+## ============================
+## LDA on GLOBAL B-cell PCs
+## ============================
+
+suppressPackageStartupMessages({
+  library(dplyr); library(ggplot2); library(MASS); library(pROC)
+  library(readr); library(tidyr); library(patchwork); library(tibble)
+})
+
+# sanity: PCA objects from your B-cell PCA chunk
+stopifnot(exists("pca_B_global"), exists("X_mat_B_global"), exists("design_min"))
+
+# metadata for LDA: use B-cell design_min (ALId, timePoint, patientType)
+meta_B_global <- design_min %>%
+  mutate(
+    patientType = factor(patientType, levels = c("TC","DS")),
+    timePoint   = factor(timePoint,   levels = c("T1","T2","T3"))
+  ) %>%
+  dplyr::select(ALId, timePoint, patientType)
+
+# ----------------------
+# 0) PCs + metadata (aligned to PCA)
+# ----------------------
+PC_scores_B <- as.data.frame(pca_B_global$x)  # rows = ALId, cols = PCs
+PC_scores_B <- tibble::rownames_to_column(PC_scores_B, "ALId")
+
+PC_all_B <- PC_scores_B %>%
+  inner_join(meta_B_global, by = "ALId")
+
+pc_cols_all_B <- grep("^PC", names(PC_all_B), value = TRUE)
+nPC_B         <- min(20L, length(pc_cols_all_B))
+pc_cols_B     <- pc_cols_all_B[seq_len(nPC_B)]
+
+stopifnot(all(c("ALId","timePoint","patientType") %in% names(PC_all_B)))
+
+# ----------------------
+# 1) LDA per timepoint (CV AUC + LD1 densities)
+# ----------------------
+do_lda_on_pcs_B <- function(df, tp, positive = "DS") {
+  df_tp <- df %>% filter(timePoint == tp)
+  if (nlevels(droplevels(df_tp$patientType)) < 2L) return(NULL)
+  
+  y <- droplevels(df_tp$patientType)
+  X <- df_tp[, pc_cols_B, drop = FALSE]
+  
+  # CV posterior for AUC
+  fit_cv <- MASS::lda(y ~ ., data = data.frame(y = y, X), CV = TRUE)
+  pos_col <- intersect(colnames(fit_cv$posterior), positive)
+  if (length(pos_col) == 0L) pos_col <- colnames(fit_cv$posterior)[1]
+  ds_prob <- fit_cv$posterior[, pos_col]
+  auc_val <- as.numeric(pROC::auc(y, ds_prob))
+  
+  # Refit for LD1 scores
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y, X))
+  ld_scores <- as.numeric(predict(fit)$x[, 1])
+  
+  list(
+    df  = data.frame(ALId = df_tp$ALId, patientType = y, LD1 = ld_scores),
+    auc = auc_val,
+    fit = fit
+  )
+}
+
+lda_res_B <- lapply(levels(meta_B_global$timePoint),
+                    function(tp) do_lda_on_pcs_B(PC_all_B, tp))
+names(lda_res_B) <- levels(meta_B_global$timePoint)
+
+# ----------------------
+# 2) LD1 density plots
+# ----------------------
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+lda_plots_B <- lapply(names(lda_res_B), function(tp) {
+  r <- lda_res_B[[tp]]; if (is.null(r)) return(NULL)
+  ggplot(r$df, aes(x = LD1, fill = patientType, color = patientType)) +
+    geom_density(alpha = 0.18, linewidth = 0.7) +
+    geom_rug(alpha = 0.25) +
+    scale_color_manual(values = pal, drop = FALSE) +
+    scale_fill_manual(values  = pal, drop = FALSE) +
+    labs(
+      title    = tp,
+      subtitle = sprintf("LDA on first %d PCs  |  CV AUC ≈ %.2f", nPC_B, r$auc),
+      x = "LD1", y = "Density"
+    ) +
+    theme_classic(base_size = 11) +
+    theme(plot.title = element_text(face = "bold"))
+})
+
+lda_plots_B <- Filter(Negate(is.null), lda_plots_B)
+
+p_lda_B <- wrap_plots(lda_plots_B, nrow = 1, guides = "collect") &
+  theme(legend.position = "bottom", legend.title = element_blank())
+
+fig_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/ExperimentalFigures"
+dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+
+ggplot2::ggsave(
+  file.path(fig_dir, "Bcells_GLOBAL_LDA_LD1_density_by_timePoint.png"),
+  p_lda_B, width = 12, height = 4, dpi = 300
+)
+ggplot2::ggsave(
+  file.path(fig_dir, "Bcells_GLOBAL_LDA_LD1_density_by_timePoint.pdf"),
+  p_lda_B, width = 12, height = 4
+)
+
+# ----------------------
+# 3) LDA tables (per sample, per timepoint)
+# ----------------------
+
+cohen_d <- function(x, g) {
+  a <- x[g == "TC"]; b <- x[g == "DS"]
+  na <- length(a);   nb <- length(b)
+  sa <- stats::var(a); sb <- stats::var(b)
+  sp <- sqrt(((na - 1)*sa + (nb - 1)*sb) / (na + nb - 2))
+  (mean(b, na.rm = TRUE) - mean(a, na.rm = TRUE)) / sp
+}
+
+out_dir_B <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells/LDA"
+dir.create(out_dir_B, recursive = TRUE, showWarnings = FALSE)
+
+all_cv_B    <- list()
+all_ld1_B   <- list()
+all_coef_B  <- list()
+auc_rows_B  <- list()
+ld1_stats_B <- list()
+
+for (tp in levels(meta_B_global$timePoint)) {
+  df <- filter(PC_all_B, timePoint == tp)
+  if (nlevels(droplevels(df$patientType)) < 2L || nrow(df) < 5L) next
+  
+  y <- droplevels(df$patientType)
+  X <- df[, pc_cols_B, drop = FALSE]
+  
+  # CV predictions
+  fit_cv <- MASS::lda(y ~ ., data = data.frame(y = y, X), CV = TRUE)
+  post   <- as.data.frame(fit_cv$posterior)
+  ds_col <- if ("DS" %in% names(post)) "DS" else names(post)[1]
+  
+  cv_tbl <- tibble::tibble(
+    ALId          = df$ALId,
+    timePoint     = df$timePoint,
+    patientType   = y,
+    pred_class_cv = fit_cv$class,
+    p_DS_cv       = post[[ds_col]]
+  )
+  all_cv_B[[tp]] <- cv_tbl
+  
+  # AUC
+  auc_val <- as.numeric(pROC::auc(y, cv_tbl$p_DS_cv))
+  auc_rows_B[[tp]] <- tibble::tibble(
+    timePoint = tp,
+    n        = nrow(df),
+    AUC_CV   = auc_val
+  )
+  
+  # Refit for LD1 + coefficients
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y, X))
+  ld1 <- as.numeric(predict(fit)$x[, 1])
+  ld1_tbl <- tibble::tibble(
+    ALId        = df$ALId,
+    timePoint   = df$timePoint,
+    patientType = y,
+    LD1         = ld1
+  )
+  all_ld1_B[[tp]] <- ld1_tbl
+  
+  coef_tbl <- tibble::tibble(
+    timePoint          = tp,
+    PC                 = rownames(fit$scaling),
+    coefficient_on_LD1 = as.numeric(fit$scaling[, 1])
+  )
+  all_coef_B[[tp]] <- coef_tbl
+  
+  ld1_stats_B[[tp]] <- ld1_tbl %>%
+    group_by(timePoint, patientType) %>%
+    summarise(
+      n        = n(),
+      mean_LD1 = mean(LD1),
+      sd_LD1   = sd(LD1),
+      .groups  = "drop"
+    ) %>%
+    tidyr::pivot_wider(
+      names_from  = patientType,
+      values_from = c(n, mean_LD1, sd_LD1)
+    ) %>%
+    mutate(cohens_d = cohen_d(ld1_tbl$LD1, ld1_tbl$patientType))
+}
+
+cv_preds_B    <- bind_rows(all_cv_B)
+ld1_scores_B  <- bind_rows(all_ld1_B)
+lda_coeffs_B  <- bind_rows(all_coef_B)
+auc_summary_B <- bind_rows(auc_rows_B)
+ld1_summary_B <- bind_rows(ld1_stats_B)
+
+readr::write_csv(cv_preds_B,
+                 file.path(out_dir_B, "Bcells_GLOBAL_LDA_CV_predictions_by_timePoint.csv"))
+readr::write_csv(ld1_scores_B,
+                 file.path(out_dir_B, "Bcells_GLOBAL_LDA_LD1_scores_by_timePoint.csv"))
+readr::write_csv(lda_coeffs_B,
+                 file.path(out_dir_B, "Bcells_GLOBAL_LDA_coefficients_on_PCs_by_timePoint.csv"))
+readr::write_csv(auc_summary_B,
+                 file.path(out_dir_B, "Bcells_GLOBAL_LDA_AUC_CV_summary.csv"))
+readr::write_csv(ld1_summary_B,
+                 file.path(out_dir_B, "Bcells_GLOBAL_LDA_LD1_group_stats_cohens_d.csv"))
+
+# record which PCs were used
+readr::write_csv(
+  PC_all_B %>%
+    dplyr::select(ALId, timePoint, patientType, all_of(pc_cols_B)),
+  file.path(out_dir_B,
+            sprintf("Bcells_GLOBAL_PC_matrix_first_%d_PCs_used_for_LDA.csv", nPC_B))
+)
+
+message("Global B-cell LDA exports written to: ", out_dir_B)
+
+## ============================
+## 4) Feature-level back-projection (GLOBAL B cells)
+## ============================
+
+suppressPackageStartupMessages({
+  library(dplyr); library(readr); library(tidyr); library(MASS)
+})
+
+feat_dir_B <- out_dir_B
+dir.create(feat_dir_B, recursive = TRUE, showWarnings = FALSE)
+
+# PCA rotation: features x PCs
+R_B <- as.matrix(pca_B_global$rotation)
+stopifnot(all(pc_cols_B %in% colnames(R_B)))
+Rk_B <- R_B[, pc_cols_B, drop = FALSE]
+feature_names_B <- rownames(Rk_B)
+
+# Standardized feature matrix as used in PCA
+X_std_B <- sweep(
+  sweep(X_mat_B_global, 2, pca_B_global$center, "-"),
+  2, pca_B_global$scale, "/"
+)
+X_std_B <- X_std_B[, feature_names_B, drop = FALSE]
+
+# rows must align with ALIds in meta_B_global
+stopifnot(identical(rownames(X_std_B), meta_B_global$ALId))
+
+meta_all_B <- meta_B_global
+
+# Optional feature annotations from B-cell nodes
+annot_B <- NULL
+if (exists("nodes") && is.data.frame(nodes)) {
+  annot_B <- nodes %>%
+    tibble::rowid_to_column("node_idx") %>%
+    dplyr::select(node_idx, root, subset, pathInCompartment)
+}
+
+topN <- 40L
+feature_tables_B <- list()
+top_tables_B     <- list()
+
+for (tp in levels(meta_all_B$timePoint)) {
+  idx <- meta_all_B$timePoint == tp
+  if (!any(idx)) next
+  
+  labs_tp <- droplevels(meta_all_B$patientType[idx])
+  if (nlevels(labs_tp) < 2L || sum(idx) < 5L) next
+  
+  Xpc_tp <- as.data.frame(PC_all_B[idx, pc_cols_B, drop = FALSE])
+  y_tp   <- labs_tp
+  
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y_tp, Xpc_tp))
+  
+  a <- as.numeric(fit$scaling[, 1])
+  names(a) <- rownames(fit$scaling)
+  
+  w_feat <- as.numeric(Rk_B %*% a)
+  names(w_feat) <- feature_names_B
+  if (sum(w_feat^2) > 0) w_feat <- w_feat / sqrt(sum(w_feat^2))
+  
+  ld1_tp <- as.numeric(predict(fit)$x[, 1])
+  X_tp   <- X_std_B[idx, , drop = FALSE]
+  Xc     <- scale(X_tp, center = TRUE, scale = FALSE)
+  
+  cor_feat <- apply(
+    Xc, 2, function(v)
+      suppressWarnings(stats::cor(v, ld1_tp, use = "pairwise.complete.obs"))
+  )
+  
+  df <- tibble::tibble(
+    timePoint    = tp,
+    subset       = names(w_feat),
+    weight_LD1   = as.numeric(w_feat),
+    abs_weight   = abs(weight_LD1),
+    cor_with_LD1 = as.numeric(cor_feat)
+  ) %>%
+    arrange(desc(abs_weight))
+  
+  if (!is.null(annot_B)) {
+    df <- df %>%
+      left_join(annot_B,
+                by = c("subset" = "pathInCompartment"))
+  }
+  
+  feature_tables_B[[tp]] <- df
+  top_tables_B[[tp]]     <- df %>%
+    slice_head(n = min(topN, nrow(df)))
+}
+
+all_features_B <- bind_rows(feature_tables_B)
+top_features_B <- bind_rows(top_tables_B)
+
+readr::write_csv(
+  all_features_B,
+  file.path(feat_dir_B,
+            sprintf("Bcells_GLOBAL_LDA_feature_weights_backprojected_all_timePoints_%dPCs.csv",
+                    nPC_B))
+)
+readr::write_csv(
+  top_features_B,
+  file.path(feat_dir_B,
+            sprintf("Bcells_GLOBAL_LDA_top%d_features_per_timePoint_%dPCs.csv",
+                    topN, nPC_B))
+)
+
+message("Global B-cell LDA feature-level exports written to: ", feat_dir_B)
+
+
+```
+
+# NEW and CORRECT Antigen-specific B cell LDA 
+```{r antigen specific B cell LDA analysis}
+## ============================
+## LDA on ANTIGEN-SPECIFIC B-cell PCs
+## ============================
+
+suppressPackageStartupMessages({
+  library(dplyr); library(ggplot2); library(MASS); library(pROC)
+  library(readr); library(tidyr); library(patchwork); library(tibble)
+})
+
+# sanity: PCA objects from your antigen-specific B-cell PCA chunk
+stopifnot(exists("pca_B_antigen"), exists("X_mat_B_antigen"), exists("meta_B_antigen"))
+
+# metadata for LDA: use meta_B_antigen (ALId, timePoint, patientType)
+meta_B_ag <- meta_B_antigen %>%
+  mutate(
+    patientType = factor(patientType, levels = c("TC","DS")),
+    timePoint   = factor(timePoint,   levels = c("T1","T2","T3"))
+  ) %>%
+  dplyr::select(ALId, timePoint, patientType)
+
+# ----------------------
+# 0) PCs + metadata (aligned to PCA)
+# ----------------------
+PC_scores_B_ag <- as.data.frame(pca_B_antigen$x)  # rows = ALId, cols = PCs
+PC_scores_B_ag <- tibble::rownames_to_column(PC_scores_B_ag, "ALId")
+
+PC_all_B_ag <- PC_scores_B_ag %>%
+  inner_join(meta_B_ag, by = "ALId")
+
+pc_cols_all_B_ag <- grep("^PC", names(PC_all_B_ag), value = TRUE)
+nPC_B_ag         <- min(20L, length(pc_cols_all_B_ag))
+pc_cols_B_ag     <- pc_cols_all_B_ag[seq_len(nPC_B_ag)]
+
+stopifnot(all(c("ALId","timePoint","patientType") %in% names(PC_all_B_ag)))
+
+# ----------------------
+# 1) LDA per timepoint (CV AUC + LD1 densities)
+# ----------------------
+do_lda_on_pcs_B_ag <- function(df, tp, positive = "DS") {
+  df_tp <- df %>% filter(timePoint == tp)
+  if (nlevels(droplevels(df_tp$patientType)) < 2L) return(NULL)
+  
+  y <- droplevels(df_tp$patientType)
+  X <- df_tp[, pc_cols_B_ag, drop = FALSE]
+  
+  # CV posterior for AUC
+  fit_cv <- MASS::lda(y ~ ., data = data.frame(y = y, X), CV = TRUE)
+  pos_col <- intersect(colnames(fit_cv$posterior), positive)
+  if (length(pos_col) == 0L) pos_col <- colnames(fit_cv$posterior)[1]
+  ds_prob <- fit_cv$posterior[, pos_col]
+  auc_val <- as.numeric(pROC::auc(y, ds_prob))
+  
+  # Refit for LD1 scores
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y, X))
+  ld_scores <- as.numeric(predict(fit)$x[, 1])
+  
+  list(
+    df  = data.frame(ALId = df_tp$ALId, patientType = y, LD1 = ld_scores),
+    auc = auc_val,
+    fit = fit
+  )
+}
+
+lda_res_B_ag <- lapply(levels(meta_B_ag$timePoint),
+                       function(tp) do_lda_on_pcs_B_ag(PC_all_B_ag, tp))
+names(lda_res_B_ag) <- levels(meta_B_ag$timePoint)
+
+# ----------------------
+# 2) LD1 density plots
+# ----------------------
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+lda_plots_B_ag <- lapply(names(lda_res_B_ag), function(tp) {
+  r <- lda_res_B_ag[[tp]]; if (is.null(r)) return(NULL)
+  ggplot(r$df, aes(x = LD1, fill = patientType, color = patientType)) +
+    geom_density(alpha = 0.18, linewidth = 0.7) +
+    geom_rug(alpha = 0.25) +
+    scale_color_manual(values = pal, drop = FALSE) +
+    scale_fill_manual(values  = pal, drop = FALSE) +
+    labs(
+      title    = tp,
+      subtitle = sprintf("LDA on first %d PCs  |  CV AUC ≈ %.2f", nPC_B_ag, r$auc),
+      x = "LD1", y = "Density"
+    ) +
+    theme_classic(base_size = 11) +
+    theme(plot.title = element_text(face = "bold"))
+})
+
+lda_plots_B_ag <- Filter(Negate(is.null), lda_plots_B_ag)
+
+p_lda_B_ag <- wrap_plots(lda_plots_B_ag, nrow = 1, guides = "collect") &
+  theme(legend.position = "bottom", legend.title = element_blank())
+
+fig_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/ExperimentalFigures"
+dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+
+ggplot2::ggsave(
+  file.path(fig_dir, "Bcells_Ag_specific_LDA_LD1_density_by_timePoint.png"),
+  p_lda_B_ag, width = 12, height = 4, dpi = 300
+)
+ggplot2::ggsave(
+  file.path(fig_dir, "Bcells_Ag_specific_LDA_LD1_density_by_timePoint.pdf"),
+  p_lda_B_ag, width = 12, height = 4
+)
+
+# ----------------------
+# 3) LDA tables (per sample, per timepoint)
+# ----------------------
+
+cohen_d <- function(x, g) {
+  a <- x[g == "TC"]; b <- x[g == "DS"]
+  na <- length(a);   nb <- length(b)
+  sa <- stats::var(a); sb <- stats::var(b)
+  sp <- sqrt(((na - 1)*sa + (nb - 1)*sb) / (na + nb - 2))
+  (mean(b, na.rm = TRUE) - mean(a, na.rm = TRUE)) / sp
+}
+
+out_dir_B_ag <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells/LDA"
+dir.create(out_dir_B_ag, recursive = TRUE, showWarnings = FALSE)
+
+all_cv_B_ag    <- list()
+all_ld1_B_ag   <- list()
+all_coef_B_ag  <- list()
+auc_rows_B_ag  <- list()
+ld1_stats_B_ag <- list()
+
+for (tp in levels(meta_B_ag$timePoint)) {
+  df <- filter(PC_all_B_ag, timePoint == tp)
+  if (nlevels(droplevels(df$patientType)) < 2L || nrow(df) < 5L) next
+  
+  y <- droplevels(df$patientType)
+  X <- df[, pc_cols_B_ag, drop = FALSE]
+  
+  # CV predictions
+  fit_cv <- MASS::lda(y ~ ., data = data.frame(y = y, X), CV = TRUE)
+  post   <- as.data.frame(fit_cv$posterior)
+  ds_col <- if ("DS" %in% names(post)) "DS" else names(post)[1]
+  
+  cv_tbl <- tibble::tibble(
+    ALId          = df$ALId,
+    timePoint     = df$timePoint,
+    patientType   = y,
+    pred_class_cv = fit_cv$class,
+    p_DS_cv       = post[[ds_col]]
+  )
+  all_cv_B_ag[[tp]] <- cv_tbl
+  
+  # AUC
+  auc_val <- as.numeric(pROC::auc(y, cv_tbl$p_DS_cv))
+  auc_rows_B_ag[[tp]] <- tibble::tibble(
+    timePoint = tp,
+    n        = nrow(df),
+    AUC_CV   = auc_val
+  )
+  
+  # Refit for LD1 + coefficients
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y, X))
+  ld1 <- as.numeric(predict(fit)$x[, 1])
+  ld1_tbl <- tibble::tibble(
+    ALId        = df$ALId,
+    timePoint   = df$timePoint,
+    patientType = y,
+    LD1         = ld1
+  )
+  all_ld1_B_ag[[tp]] <- ld1_tbl
+  
+  coef_tbl <- tibble::tibble(
+    timePoint          = tp,
+    PC                 = rownames(fit$scaling),
+    coefficient_on_LD1 = as.numeric(fit$scaling[, 1])
+  )
+  all_coef_B_ag[[tp]] <- coef_tbl
+  
+  ld1_stats_B_ag[[tp]] <- ld1_tbl %>%
+    group_by(timePoint, patientType) %>%
+    summarise(
+      n        = n(),
+      mean_LD1 = mean(LD1),
+      sd_LD1   = sd(LD1),
+      .groups  = "drop"
+    ) %>%
+    tidyr::pivot_wider(
+      names_from  = patientType,
+      values_from = c(n, mean_LD1, sd_LD1)
+    ) %>%
+    mutate(cohens_d = cohen_d(ld1_tbl$LD1, ld1_tbl$patientType))
+}
+
+cv_preds_B_ag    <- bind_rows(all_cv_B_ag)
+ld1_scores_B_ag  <- bind_rows(all_ld1_B_ag)
+lda_coeffs_B_ag  <- bind_rows(all_coef_B_ag)
+auc_summary_B_ag <- bind_rows(auc_rows_B_ag)
+ld1_summary_B_ag <- bind_rows(ld1_stats_B_ag)
+
+readr::write_csv(cv_preds_B_ag,
+                 file.path(out_dir_B_ag, "Bcells_Ag_specific_LDA_CV_predictions_by_timePoint.csv"))
+readr::write_csv(ld1_scores_B_ag,
+                 file.path(out_dir_B_ag, "Bcells_Ag_specific_LDA_LD1_scores_by_timePoint.csv"))
+readr::write_csv(lda_coeffs_B_ag,
+                 file.path(out_dir_B_ag, "Bcells_Ag_specific_LDA_coefficients_on_PCs_by_timePoint.csv"))
+readr::write_csv(auc_summary_B_ag,
+                 file.path(out_dir_B_ag, "Bcells_Ag_specific_LDA_AUC_CV_summary.csv"))
+readr::write_csv(ld1_summary_B_ag,
+                 file.path(out_dir_B_ag, "Bcells_Ag_specific_LDA_LD1_group_stats_cohens_d.csv"))
+
+# record which PCs were used
+readr::write_csv(
+  PC_all_B_ag %>%
+    dplyr::select(ALId, timePoint, patientType, all_of(pc_cols_B_ag)),
+  file.path(out_dir_B_ag,
+            sprintf("Bcells_Ag_specific_PC_matrix_first_%d_PCs_used_for_LDA.csv", nPC_B_ag))
+)
+
+message("Antigen-specific B-cell LDA exports written to: ", out_dir_B_ag)
+
+## ============================
+## 4) Feature-level back-projection (ANTIGEN-SPECIFIC B cells)
+## ============================
+
+suppressPackageStartupMessages({
+  library(dplyr); library(readr); library(tidyr); library(MASS); library(tibble)
+})
+
+feat_dir_B_ag <- out_dir_B_ag
+dir.create(feat_dir_B_ag, recursive = TRUE, showWarnings = FALSE)
+
+# PCA rotation: features x PCs
+R_B_ag <- as.matrix(pca_B_antigen$rotation)
+stopifnot(all(pc_cols_B_ag %in% colnames(R_B_ag)))
+Rk_B_ag <- R_B_ag[, pc_cols_B_ag, drop = FALSE]
+feature_names_B_ag <- rownames(Rk_B_ag)
+
+# Standardized feature matrix as used in PCA
+X_std_B_ag <- sweep(
+  sweep(X_mat_B_antigen, 2, pca_B_antigen$center, "-"),
+  2, pca_B_antigen$scale, "/"
+)
+X_std_B_ag <- X_std_B_ag[, feature_names_B_ag, drop = FALSE]
+
+# rows must align with ALIds in meta_B_ag
+stopifnot(identical(rownames(X_std_B_ag), meta_B_ag$ALId))
+
+meta_all_B_ag <- meta_B_ag
+
+# Optional feature annotations from B-cell nodes
+annot_B_ag <- NULL
+if (exists("nodes") && is.data.frame(nodes)) {
+  annot_B_ag <- nodes %>%
+    tibble::rowid_to_column("node_idx") %>%
+    dplyr::select(node_idx, root, subset, pathInCompartment)
+}
+
+topN <- 40L
+feature_tables_B_ag <- list()
+top_tables_B_ag     <- list()
+
+for (tp in levels(meta_all_B_ag$timePoint)) {
+  idx <- meta_all_B_ag$timePoint == tp
+  if (!any(idx)) next
+  
+  labs_tp <- droplevels(meta_all_B_ag$patientType[idx])
+  if (nlevels(labs_tp) < 2L || sum(idx) < 5L) next
+  
+  # PCs and labels for this timepoint
+  Xpc_tp <- as.data.frame(PC_all_B_ag[idx, pc_cols_B_ag, drop = FALSE])
+  y_tp   <- labs_tp
+  
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y_tp, Xpc_tp))
+  
+  # 1) weights in PC space → feature space
+  a <- as.numeric(fit$scaling[, 1])
+  names(a) <- rownames(fit$scaling)
+  
+  w_feat <- as.numeric(Rk_B_ag %*% a)
+  names(w_feat) <- feature_names_B_ag
+  if (sum(w_feat^2) > 0) {
+    w_feat <- w_feat / sqrt(sum(w_feat^2))
+  }
+  
+  # 2) LD1 scores at this TP
+  ld1_tp <- as.numeric(predict(fit)$x[, 1])
+  
+  # 3) standardized feature matrix for this TP
+  X_tp <- X_std_B_ag[idx, , drop = FALSE]
+  Xc   <- scale(X_tp, center = TRUE, scale = FALSE)
+  
+  # 4) robust correlation vector aligned to w_feat
+  cor_feat <- rep(NA_real_, length(w_feat))
+  names(cor_feat) <- names(w_feat)
+  
+  if (ncol(Xc) > 0) {
+    raw_cor <- apply(
+      Xc, 2,
+      function(v) suppressWarnings(stats::cor(v, ld1_tp, use = "pairwise.complete.obs"))
+    )
+    
+    # align by feature name if possible
+    if (!is.null(names(raw_cor))) {
+      common <- intersect(names(raw_cor), names(cor_feat))
+      if (length(common) > 0) {
+        cor_feat[common] <- as.numeric(raw_cor[common])
+      }
+    } else if (length(raw_cor) == length(cor_feat)) {
+      # unnamed but same length: assume same order
+      cor_feat <- as.numeric(raw_cor)
+    }
+  }
+  
+  df <- tibble::tibble(
+    timePoint    = tp,
+    subset       = names(w_feat),
+    weight_LD1   = as.numeric(w_feat),
+    abs_weight   = abs(weight_LD1),
+    cor_with_LD1 = as.numeric(cor_feat)
+  ) %>%
+    arrange(desc(abs_weight))
+  
+  if (!is.null(annot_B_ag)) {
+    df <- df %>%
+      left_join(annot_B_ag,
+                by = c("subset" = "pathInCompartment"))
+  }
+  
+  feature_tables_B_ag[[tp]] <- df
+  top_tables_B_ag[[tp]]     <- df %>%
+    slice_head(n = min(topN, nrow(df)))
+}
+
+all_features_B_ag <- bind_rows(feature_tables_B_ag)
+top_features_B_ag <- bind_rows(top_tables_B_ag)
+
+readr::write_csv(
+  all_features_B_ag,
+  file.path(feat_dir_B_ag,
+            sprintf("Bcells_Ag_specific_LDA_feature_weights_backprojected_all_timePoints_%dPCs.csv",
+                    nPC_B_ag))
+)
+readr::write_csv(
+  top_features_B_ag,
+  file.path(feat_dir_B_ag,
+            sprintf("Bcells_Ag_specific_LDA_top%d_features_per_timePoint_%dPCs.csv",
+                    topN, nPC_B_ag))
+)
+
+message("Antigen-specific B-cell LDA feature-level exports written to: ", feat_dir_B_ag)
+
+
+```
+#LDA for T cells
+
+```{r LDA Ag-specific T cells}
+
+# ======================
+# LDA on antigen-specific CD4RO+ T-cell PCs
+# Requires from PCA block:
+#   - pca   : prcomp object on X_mat
+#   - X_mat : samples x features, rownames = ALId
+#   - meta  : data.frame(ALId, timePoint, studyGroup)
+# ======================
+
+suppressPackageStartupMessages({
+  library(dplyr); library(ggplot2); library(MASS); library(pROC)
+  library(readr); library(tidyr); library(patchwork)
+})
+
+# --- sanity: PCA + meta dimensions ---
+stopifnot(exists("pca"), exists("X_mat"), exists("meta"))
+stopifnot(nrow(pca$x) == nrow(meta))
+
+# ----------------------
+# 0) PCs + metadata (aligned to your PCA)
+# ----------------------
+meta_lda <- meta %>%
+  mutate(
+    patientType = factor(studyGroup, levels = c("TC","DS")),
+    timePoint   = factor(timePoint,   levels = c("T1","T2","T3"))
+  ) %>%
+  dplyr::select(ALId, timePoint, patientType)
+
+# rows are in the same order that was used for PCA
+PC_scores <- as.data.frame(pca$x)
+stopifnot(nrow(PC_scores) == nrow(meta_lda))
+
+PC_all <- dplyr::bind_cols(meta_lda, PC_scores)
+
+# which PCs to use for supervised stuff (cap at 20)
+pc_cols_all <- grep("^PC", names(PC_all), value = TRUE)
+nPC <- min(20L, length(pc_cols_all))
+pc_cols <- pc_cols_all[seq_len(nPC)]
+
+stopifnot(all(c("ALId","timePoint","patientType") %in% names(PC_all)))
+
+# ----------------------
+# 1) LDA on PCs per timepoint (CV AUC + LD1 density)
+# ----------------------
+do_lda_on_pcs <- function(df, tp, positive = "DS") {
+  df_tp <- df %>% dplyr::filter(timePoint == tp)
+  # need both classes present
+  if (nlevels(droplevels(df_tp$patientType)) < 2L) return(NULL)
+  
+  y <- droplevels(df_tp$patientType)
+  X <- df_tp[, pc_cols, drop = FALSE]
+  
+  # 1a) CV posterior for AUC
+  fit_cv <- MASS::lda(y ~ ., data = data.frame(y = y, X), CV = TRUE)
+  pos_col <- intersect(colnames(fit_cv$posterior), positive)
+  if (length(pos_col) == 0L) pos_col <- colnames(fit_cv$posterior)[1]
+  ds_prob <- fit_cv$posterior[, pos_col]
+  auc_val <- as.numeric(pROC::auc(y, ds_prob))
+  
+  # 1b) Refit to get LD1 scores
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y, X))
+  ld_scores <- as.numeric(predict(fit)$x[, 1])
+  out <- data.frame(
+    ALId        = df_tp$ALId,
+    patientType = y,
+    LD1         = ld_scores
+  )
+  
+  list(df = out, auc = auc_val)
+}
+
+lda_res <- lapply(levels(meta_lda$timePoint), function(tp) do_lda_on_pcs(PC_all, tp))
+names(lda_res) <- levels(meta_lda$timePoint)
+
+# ----------------------
+# 2) LD1 density plots
+# ----------------------
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+lda_plots <- lapply(names(lda_res), function(tp) {
+  r <- lda_res[[tp]]
+  if (is.null(r)) return(NULL)
+  
+  ggplot(r$df, aes(x = LD1, fill = patientType, color = patientType)) +
+    geom_density(alpha = 0.18, linewidth = 0.7) +
+    geom_rug(alpha = 0.25) +
+    scale_color_manual(values = pal, drop = FALSE) +
+    scale_fill_manual(values  = pal, drop = FALSE) +
+    labs(
+      title    = tp,
+      subtitle = sprintf("LDA on first %d PCs  |  CV AUC ≈ %.2f", nPC, r$auc),
+      x = "LD1", y = "Density"
+    ) +
+    theme_classic(base_size = 11) +
+    theme(plot.title = element_text(face = "bold"))
+})
+
+lda_plots <- Filter(Negate(is.null), lda_plots)
+
+p_lda <- wrap_plots(lda_plots, nrow = 1, guides = "collect") &
+  theme(legend.position = "bottom", legend.title = element_blank())
+
+fig_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/ExperimentalFigures"
+dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+
+ggplot2::ggsave(
+  file.path(fig_dir, "Tcells_Ag_specific_LDA_LD1_density_by_timePoint.png"),
+  p_lda, width = 12, height = 4, dpi = 300
+)
+ggplot2::ggsave(
+  file.path(fig_dir, "Tcells_Ag_specific_LDA_LD1_density_by_timePoint.pdf"),
+  p_lda, width = 12, height = 4
+)
+
+# ----------------------
+# 3) LDA tables exports (per sample, per timepoint)
+# ----------------------
+
+# effect size helper
+cohen_d <- function(x, g) {
+  a  <- x[g == "TC"]; b <- x[g == "DS"]
+  na <- length(a);    nb <- length(b)
+  sa <- stats::var(a); sb <- stats::var(b)
+  sp <- sqrt(((na - 1)*sa + (nb - 1)*sb) / (na + nb - 2))
+  (mean(b, na.rm = TRUE) - mean(a, na.rm = TRUE)) / sp
+}
+
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Tcells/LDA"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+all_cv    <- list()
+all_ld1   <- list()
+all_coef  <- list()
+auc_rows  <- list()
+ld1_stats <- list()
+
+tps <- levels(meta_lda$timePoint)
+
+for (tp in tps) {
+  df <- dplyr::filter(PC_all, timePoint == tp)
+  
+  if (nlevels(droplevels(df$patientType)) < 2L || nrow(df) < 5L) next
+  
+  y <- droplevels(df$patientType)
+  X <- df[, pc_cols, drop = FALSE]
+  
+  # 1) CV predictions
+  fit_cv <- MASS::lda(y ~ ., data = data.frame(y = y, X), CV = TRUE)
+  post   <- as.data.frame(fit_cv$posterior)
+  ds_col <- if ("DS" %in% names(post)) "DS" else names(post)[1]
+  
+  cv_tbl <- tibble::tibble(
+    ALId          = df$ALId,
+    timePoint     = df$timePoint,
+    patientType   = y,
+    pred_class_cv = fit_cv$class,
+    p_DS_cv       = post[[ds_col]]
+  )
+  all_cv[[tp]] <- cv_tbl
+  
+  # CV AUC
+  auc_val <- as.numeric(pROC::auc(y, cv_tbl$p_DS_cv))
+  auc_rows[[tp]] <- tibble::tibble(
+    timePoint = tp,
+    n        = nrow(df),
+    AUC_CV   = auc_val
+  )
+  
+  # 2) Refit for LD1 scores + scaling coefficients
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y, X))
+  
+  ld1 <- as.numeric(predict(fit)$x[, 1])
+  ld1_tbl <- tibble::tibble(
+    ALId        = df$ALId,
+    timePoint   = df$timePoint,
+    patientType = y,
+    LD1         = ld1
+  )
+  all_ld1[[tp]] <- ld1_tbl
+  
+  coef_tbl <- tibble::tibble(
+    timePoint           = tp,
+    PC                  = rownames(fit$scaling),
+    coefficient_on_LD1  = as.numeric(fit$scaling[, 1])
+  )
+  all_coef[[tp]] <- coef_tbl
+  
+  # 3) LD1 group stats + Cohen's d
+  ld1_stats[[tp]] <- ld1_tbl %>%
+    dplyr::group_by(timePoint, patientType) %>%
+    dplyr::summarise(
+      n       = dplyr::n(),
+      mean_LD1= mean(LD1),
+      sd_LD1  = sd(LD1),
+      .groups = "drop"
+    ) %>%
+    tidyr::pivot_wider(
+      names_from  = patientType,
+      values_from = c(n, mean_LD1, sd_LD1)
+    ) %>%
+    dplyr::mutate(cohens_d = cohen_d(ld1_tbl$LD1, ld1_tbl$patientType))
+}
+
+cv_preds    <- dplyr::bind_rows(all_cv)
+ld1_scores  <- dplyr::bind_rows(all_ld1)
+lda_coeffs  <- dplyr::bind_rows(all_coef)
+auc_summary <- dplyr::bind_rows(auc_rows)
+ld1_summary <- dplyr::bind_rows(ld1_stats)
+
+readr::write_csv(cv_preds,
+                 file.path(out_dir, "Tcells_Ag_specific_LDA_CV_predictions_by_timePoint.csv"))
+readr::write_csv(ld1_scores,
+                 file.path(out_dir, "Tcells_Ag_specific_LDA_LD1_scores_by_timePoint.csv"))
+readr::write_csv(lda_coeffs,
+                 file.path(out_dir, "Tcells_Ag_specific_LDA_coefficients_on_PCs_by_timePoint.csv"))
+readr::write_csv(auc_summary,
+                 file.path(out_dir, "Tcells_Ag_specific_LDA_AUC_CV_summary.csv"))
+readr::write_csv(ld1_summary,
+                 file.path(out_dir, "Tcells_Ag_specific_LDA_LD1_group_stats_cohens_d.csv"))
+
+# also record exactly which PCs were used
+readr::write_csv(
+  PC_all %>%
+    dplyr::select(ALId, timePoint, patientType, dplyr::all_of(pc_cols)),
+  file.path(out_dir, sprintf("Tcells_Ag_specific_PC_matrix_first_%d_PCs_used_for_LDA.csv", nPC))
+)
+
+message("T-cell LDA exports written to: ", out_dir)
+
+```
+
+#LDA for global T cells
+
+```{r LDA Global T cells}
+
+# ============================
+# LDA on GLOBAL CD4RO+ T-cell PCs
+# ============================
+
+suppressPackageStartupMessages({
+  library(dplyr); library(ggplot2); library(MASS); library(pROC)
+  library(readr); library(tidyr); library(patchwork)
+})
+
+stopifnot(exists("pca"), exists("X_mat"), exists("meta"))
+
+# --- metadata for LDA: reuse global meta, rename studyGroup -> patientType ---
+meta_lda_global <- meta %>%
+  mutate(
+    patientType = factor(studyGroup, levels = c("TC","DS")),
+    timePoint   = factor(timePoint,   levels = c("T1","T2","T3"))
+  ) %>%
+  dplyr::select(ALId, timePoint, patientType)
+
+# --- PCs + metadata ---
+PC_scores_global <- as.data.frame(pca$x)
+stopifnot(nrow(PC_scores_global) == nrow(meta_lda_global))
+
+PC_all_global <- dplyr::bind_cols(meta_lda_global, PC_scores_global)
+
+pc_cols_all_global <- grep("^PC", names(PC_all_global), value = TRUE)
+nPC_global <- min(20L, length(pc_cols_all_global))
+pc_cols_global <- pc_cols_all_global[seq_len(nPC_global)]
+
+stopifnot(all(c("ALId","timePoint","patientType") %in% names(PC_all_global)))
+
+# ----------------------
+# 1) LDA per timepoint (CV AUC + LD1 densities)
+# ----------------------
+do_lda_on_pcs_global <- function(df, tp, positive = "DS") {
+  df_tp <- df %>% dplyr::filter(timePoint == tp)
+  if (nlevels(droplevels(df_tp$patientType)) < 2L) return(NULL)
+  
+  y <- droplevels(df_tp$patientType)
+  X <- df_tp[, pc_cols_global, drop = FALSE]
+  
+  # CV posterior probs for AUC
+  fit_cv <- MASS::lda(y ~ ., data = data.frame(y = y, X), CV = TRUE)
+  pos_col <- intersect(colnames(fit_cv$posterior), positive)
+  if (length(pos_col) == 0L) pos_col <- colnames(fit_cv$posterior)[1]
+  ds_prob <- fit_cv$posterior[, pos_col]
+  auc_val <- as.numeric(pROC::auc(y, ds_prob))
+  
+  # Refit to get LD1 scores
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y, X))
+  ld_scores <- as.numeric(predict(fit)$x[, 1])
+  out <- data.frame(
+    ALId        = df_tp$ALId,
+    patientType = y,
+    LD1         = ld_scores
+  )
+  
+  list(df = out, auc = auc_val, fit = fit)
+}
+
+lda_res_global <- lapply(levels(meta_lda_global$timePoint),
+                         function(tp) do_lda_on_pcs_global(PC_all_global, tp))
+names(lda_res_global) <- levels(meta_lda_global$timePoint)
+
+# ----------------------
+# 2) LD1 density plots
+# ----------------------
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+lda_plots_global <- lapply(names(lda_res_global), function(tp) {
+  r <- lda_res_global[[tp]]
+  if (is.null(r)) return(NULL)
+  
+  ggplot(r$df, aes(x = LD1, fill = patientType, color = patientType)) +
+    geom_density(alpha = 0.18, linewidth = 0.7) +
+    geom_rug(alpha = 0.25) +
+    scale_color_manual(values = pal, drop = FALSE) +
+    scale_fill_manual(values  = pal, drop = FALSE) +
+    labs(
+      title    = tp,
+      subtitle = sprintf("LDA on first %d PCs  |  CV AUC ≈ %.2f",
+                         nPC_global, r$auc),
+      x = "LD1", y = "Density"
+    ) +
+    theme_classic(base_size = 11) +
+    theme(plot.title = element_text(face = "bold"))
+})
+
+lda_plots_global <- Filter(Negate(is.null), lda_plots_global)
+
+p_lda_global <- wrap_plots(lda_plots_global, nrow = 1, guides = "collect") &
+  theme(legend.position = "bottom", legend.title = element_blank())
+
+fig_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/ExperimentalFigures"
+dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+
+ggplot2::ggsave(
+  file.path(fig_dir, "Tcells_Global_LDA_LD1_density_by_timePoint.png"),
+  p_lda_global, width = 12, height = 4, dpi = 300
+)
+ggplot2::ggsave(
+  file.path(fig_dir, "Tcells_Global_LDA_LD1_density_by_timePoint.pdf"),
+  p_lda_global, width = 12, height = 4
+)
+
+# ----------------------
+# 3) LDA tables (per sample, per timepoint)
+# ----------------------
+
+cohen_d <- function(x, g) {
+  a  <- x[g == "TC"]; b <- x[g == "DS"]
+  na <- length(a);    nb <- length(b)
+  sa <- stats::var(a); sb <- stats::var(b)
+  sp <- sqrt(((na - 1)*sa + (nb - 1)*sb) / (na + nb - 2))
+  (mean(b, na.rm = TRUE) - mean(a, na.rm = TRUE)) / sp
+}
+
+out_dir_global <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Tcells/LDA"
+dir.create(out_dir_global, recursive = TRUE, showWarnings = FALSE)
+
+all_cv    <- list()
+all_ld1   <- list()
+all_coef  <- list()
+auc_rows  <- list()
+ld1_stats <- list()
+
+tps <- levels(meta_lda_global$timePoint)
+
+for (tp in tps) {
+  df <- dplyr::filter(PC_all_global, timePoint == tp)
+  
+  if (nlevels(droplevels(df$patientType)) < 2L || nrow(df) < 5L) next
+  
+  y <- droplevels(df$patientType)
+  X <- df[, pc_cols_global, drop = FALSE]
+  
+  # CV predictions
+  fit_cv <- MASS::lda(y ~ ., data = data.frame(y = y, X), CV = TRUE)
+  post   <- as.data.frame(fit_cv$posterior)
+  ds_col <- if ("DS" %in% names(post)) "DS" else names(post)[1]
+  
+  cv_tbl <- tibble::tibble(
+    ALId          = df$ALId,
+    timePoint     = df$timePoint,
+    patientType   = y,
+    pred_class_cv = fit_cv$class,
+    p_DS_cv       = post[[ds_col]]
+  )
+  all_cv[[tp]] <- cv_tbl
+  
+  # AUC
+  auc_val <- as.numeric(pROC::auc(y, cv_tbl$p_DS_cv))
+  auc_rows[[tp]] <- tibble::tibble(
+    timePoint = tp,
+    n        = nrow(df),
+    AUC_CV   = auc_val
+  )
+  
+  # Refit for LD1 + coefficients
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y, X))
+  ld1 <- as.numeric(predict(fit)$x[, 1])
+  ld1_tbl <- tibble::tibble(
+    ALId        = df$ALId,
+    timePoint   = df$timePoint,
+    patientType = y,
+    LD1         = ld1
+  )
+  all_ld1[[tp]] <- ld1_tbl
+  
+  coef_tbl <- tibble::tibble(
+    timePoint          = tp,
+    PC                 = rownames(fit$scaling),
+    coefficient_on_LD1 = as.numeric(fit$scaling[, 1])
+  )
+  all_coef[[tp]] <- coef_tbl
+  
+  ld1_stats[[tp]] <- ld1_tbl %>%
+    dplyr::group_by(timePoint, patientType) %>%
+    dplyr::summarise(
+      n        = dplyr::n(),
+      mean_LD1 = mean(LD1),
+      sd_LD1   = sd(LD1),
+      .groups  = "drop"
+    ) %>%
+    tidyr::pivot_wider(
+      names_from  = patientType,
+      values_from = c(n, mean_LD1, sd_LD1)
+    ) %>%
+    dplyr::mutate(cohens_d = cohen_d(ld1_tbl$LD1, ld1_tbl$patientType))
+}
+
+cv_preds_global    <- dplyr::bind_rows(all_cv)
+ld1_scores_global  <- dplyr::bind_rows(all_ld1)
+lda_coeffs_global  <- dplyr::bind_rows(all_coef)
+auc_summary_global <- dplyr::bind_rows(auc_rows)
+ld1_summary_global <- dplyr::bind_rows(ld1_stats)
+
+readr::write_csv(cv_preds_global,
+                 file.path(out_dir_global,
+                           "Tcells_Global_LDA_CV_predictions_by_timePoint.csv"))
+readr::write_csv(ld1_scores_global,
+                 file.path(out_dir_global,
+                           "Tcells_Global_LDA_LD1_scores_by_timePoint.csv"))
+readr::write_csv(lda_coeffs_global,
+                 file.path(out_dir_global,
+                           "Tcells_Global_LDA_coefficients_on_PCs_by_timePoint.csv"))
+readr::write_csv(auc_summary_global,
+                 file.path(out_dir_global,
+                           "Tcells_Global_LDA_AUC_CV_summary.csv"))
+readr::write_csv(ld1_summary_global,
+                 file.path(out_dir_global,
+                           "Tcells_Global_LDA_LD1_group_stats_cohens_d.csv"))
+
+# also record which PCs were used
+readr::write_csv(
+  PC_all_global %>%
+    dplyr::select(ALId, timePoint, patientType, dplyr::all_of(pc_cols_global)),
+  file.path(out_dir_global,
+            sprintf("Tcells_Global_PC_matrix_first_%d_PCs_used_for_LDA.csv",
+                    nPC_global))
+)
+
+message("Global T-cell LDA exports written to: ", out_dir_global)
+
+# ============================
+# 4) Feature-level back-projection (GLOBAL)
+# ============================
+
+suppressPackageStartupMessages({
+  library(dplyr); library(readr); library(tidyr); library(MASS)
+})
+
+feat_dir_global <- out_dir_global
+dir.create(feat_dir_global, recursive = TRUE, showWarnings = FALSE)
+
+# PCA rotation: features x PCs
+R_global <- as.matrix(pca$rotation)
+stopifnot(all(pc_cols_global %in% colnames(R_global)))
+Rk_global <- R_global[, pc_cols_global, drop = FALSE]
+feature_names_global <- rownames(Rk_global)
+
+# Standardized feature matrix as used for PCA
+X_std_global <- sweep(
+  sweep(X_mat, 2, pca$center, "-"),
+  2, pca$scale, "/"
+)
+X_std_global <- X_std_global[, feature_names_global, drop = FALSE]
+
+stopifnot(nrow(X_std_global) == nrow(meta_lda_global))
+stopifnot(identical(rownames(X_std_global), meta$ALId))
+
+meta_all_global <- meta_lda_global
+
+annot_global <- NULL
+if (exists("nodes") && is.data.frame(nodes) && "subset" %in% names(nodes)) {
+  annot_global <- nodes %>%
+    dplyr::distinct(subset, path, compartment)
+}
+
+topN <- 40L
+feature_tables_global <- list()
+top_tables_global     <- list()
+
+for (tp in levels(meta_all_global$timePoint)) {
+  idx <- meta_all_global$timePoint == tp
+  if (!any(idx)) next
+  
+  labs_tp <- droplevels(meta_all_global$patientType[idx])
+  if (nlevels(labs_tp) < 2L || sum(idx) < 5L) next
+  
+  Xpc_tp <- as.data.frame(PC_all_global[idx, pc_cols_global, drop = FALSE])
+  y_tp   <- labs_tp
+  
+  fit <- MASS::lda(y ~ ., data = data.frame(y = y_tp, Xpc_tp))
+  
+  a <- as.numeric(fit$scaling[, 1])
+  names(a) <- rownames(fit$scaling)
+  
+  w_feat <- as.numeric(Rk_global %*% a)
+  names(w_feat) <- feature_names_global
+  if (sum(w_feat^2) > 0) w_feat <- w_feat / sqrt(sum(w_feat^2))
+  
+  ld1_tp <- as.numeric(predict(fit)$x[, 1])
+  X_tp   <- X_std_global[idx, , drop = FALSE]
+  Xc     <- scale(X_tp, center = TRUE, scale = FALSE)
+  
+  cor_feat <- apply(
+    Xc, 2, function(v)
+      suppressWarnings(stats::cor(v, ld1_tp, use = "pairwise.complete.obs"))
+  )
+  
+  df <- tibble::tibble(
+    timePoint    = tp,
+    subset       = names(w_feat),
+    weight_LD1   = as.numeric(w_feat),
+    abs_weight   = abs(weight_LD1),
+    cor_with_LD1 = as.numeric(cor_feat)
+  ) %>%
+    dplyr::arrange(dplyr::desc(abs_weight))
+  
+  if (!is.null(annot_global)) {
+    df <- dplyr::left_join(df, annot_global, by = "subset")
+  }
+  
+  feature_tables_global[[tp]] <- df
+  top_tables_global[[tp]]     <- df %>%
+    dplyr::slice_head(n = min(topN, nrow(df)))
+}
+
+all_features_global <- dplyr::bind_rows(feature_tables_global)
+top_features_global <- dplyr::bind_rows(top_tables_global)
+
+readr::write_csv(
+  all_features_global,
+  file.path(feat_dir_global,
+            sprintf("Tcells_Global_LDA_feature_weights_backprojected_all_timePoints_%dPCs.csv",
+                    nPC_global))
+)
+readr::write_csv(
+  top_features_global,
+  file.path(feat_dir_global,
+            sprintf("Tcells_Global_LDA_top%d_features_per_timePoint_%dPCs.csv",
+                    topN, nPC_global))
+)
+
+message("Global T-cell LDA feature-level exports written to: ", feat_dir_global)
+
+
+```
+
+# k-Nearest Neighbor analysis and plotting - diff between TC and Ds. To be used with PCA analysis
+
+```{r k-NN analysis}
+
+# ----------------------
+# 2) kNN neighborhood purity (in PC space)
+# ----------------------
+ suppressPackageStartupMessages({library(dplyr); library(FNN); library(tibble)})
+ 
+ knn_purity_by_tp <- function(df, k = 10) {
+   stopifnot(all(c("sampleName","patientType") %in% names(df)))
+   X <- as.matrix(df[, pc_cols, drop = FALSE])
+   n <- nrow(X)
+   
+   # Too few samples → keep rows with NA purity
+   if (n < 2) {
+     return(tibble(
+       sampleName  = df$sampleName,
+       patientType = droplevels(df$patientType),
+       k           = NA_integer_,
+       purity      = NA_real_
+     ))
+   }
+   
+   k_eff <- max(1L, min(k, n - 1L))
+   nn    <- FNN::get.knn(X, k = k_eff)$nn.index
+   lab   <- droplevels(df$patientType)
+   pur   <- vapply(seq_len(n), function(i) mean(lab[nn[i,]] == lab[i]), numeric(1))
+   
+   tibble(
+     sampleName  = df$sampleName,
+     patientType = lab,
+     k           = k_eff,
+     purity      = pur
+   )  # <- NO timePoint column here; group_modify will add it
+ }
+ 
+ pur_df <- PC_all %>%
+   dplyr::group_by(timePoint) %>%
+   dplyr::group_modify(~ knn_purity_by_tp(.x, k = 10)) %>%
+   dplyr::ungroup()
+ 
+ 
+ suppressPackageStartupMessages(library(ggplot2))
+ pal <- c(TC = "#0533ff", DS = "#ff2600")
+ 
+ g_knn <- ggplot(pur_df, aes(x = patientType, y = purity, fill = patientType)) +
+   geom_violin(trim = FALSE, alpha = 0.20, linewidth = 0.3, color = NA) +
+   geom_boxplot(width = 0.18, outlier.size = 0.6, alpha = 0.9) +
+   facet_wrap(~ timePoint, nrow = 1) +
+   coord_cartesian(ylim = c(0, 1)) +
+   scale_fill_manual(values = pal) +
+   labs(title = "kNN neighborhood purity in PC space", subtitle = "Higher = less label mixing", x = NULL, y = "Purity") +
+   theme_classic() + theme(legend.position = "none")
+ print(g_knn)
+ 
+ # Export kNN purity plot (PNG + PDF)
+ fig_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/ExperimentalFigures"
+ dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+ 
+ fname <- "Bcells_nonPB_kNN_purity_by_timePoint"
+ 
+ ggplot2::ggsave(file.path(fig_dir, paste0(fname, ".png")),
+                 plot = g_knn, width = 12, height = 4, dpi = 300, bg = "white")
+ 
+ ggplot2::ggsave(file.path(fig_dir, paste0(fname, ".pdf")),
+                 plot = g_knn, width = 12, height = 4, useDingbats = FALSE)
+ 
+ # ----------------------
+# 2) kNN export tables
+# ----------------------
+ 
+ suppressPackageStartupMessages({library(dplyr); library(readr); library(tidyr)})
+
+# ---------- 0) Where to write ----------
+tables_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells/kNN"
+dir.create(tables_dir, recursive = TRUE, showWarnings = FALSE)
+
+# ---------- 1) Make sure timePoint is present in pur_df ----------
+# (group_modify() should have added it; if not, join from PC_all)
+if (!"timePoint" %in% names(pur_df)) {
+  pur_df <- pur_df %>%
+    left_join(PC_all %>% select(sampleName, timePoint), by = "sampleName")
+}
+
+# Safety: factor order
+pur_df <- pur_df %>%
+  mutate(
+    patientType = factor(patientType, levels = c("TC","DS")),
+    timePoint   = factor(timePoint,   levels = c("T1","T2","T3"))
+  )
+
+# ---------- 2) Per-sample table (exact inputs to the plot) ----------
+readr::write_csv(
+  pur_df %>% arrange(timePoint, patientType, sampleName),
+  file.path(tables_dir, "Bcells_nonPB_kNN_purity_per_sample.csv")
+)
+
+# ---------- 3) Summary by timepoint × group ----------
+pur_summary <- pur_df %>%
+  group_by(timePoint, patientType) %>%
+  summarise(
+    n       = dplyr::n(),
+    k       = unique(k)[1],
+    mean    = mean(purity, na.rm = TRUE),
+    sd      = sd(purity,   na.rm = TRUE),
+    median  = median(purity, na.rm = TRUE),
+    q25     = quantile(purity, 0.25, na.rm = TRUE),
+    q75     = quantile(purity, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+readr::write_csv(
+  pur_summary,
+  file.path(tables_dir, "Bcells_nonPB_kNN_purity_summary_by_timepoint_group.csv")
+)
+
+# ---------- 4) Effect size per timepoint (Δ median: TC − DS) ----------
+eff_tbl <- pur_summary %>%
+  select(timePoint, patientType, median) %>%
+  pivot_wider(names_from = patientType, values_from = median) %>%
+  mutate(delta_median_TC_minus_DS = TC - DS)
+
+readr::write_csv(
+  eff_tbl,
+  file.path(tables_dir, "Bcells_nonPB_kNN_purity_effectsize_by_timepoint.csv")
+)
+
+# ---------- 5) (Optional) Permutation p-values for Δ median ----------
+# Comment this block out if you don’t want permutations.
+perm_knn <- function(df, B = 2000L) {
+  df <- df %>% filter(!is.na(purity))
+  if (n_distinct(df$patientType) < 2 || nrow(df) < 6) {
+    return(tibble(p_perm = NA_real_, B = B))
+  }
+  obs <- median(df$purity[df$patientType=="TC"]) -
+         median(df$purity[df$patientType=="DS"])
+  set.seed(1)
+  null <- replicate(B, {
+    labp <- sample(df$patientType)
+    median(df$purity[labp=="TC"]) - median(df$purity[labp=="DS"])
+  })
+  tibble(
+    obs_delta_median = obs,
+    p_perm_two_sided = mean(abs(null) >= abs(obs)),
+    B = B
+  )
+}
+
+perm_tbl <- pur_df %>%
+  group_by(timePoint) %>%
+  group_modify(~ perm_knn(.x, B = 2000L)) %>%
+  ungroup()
+
+readr::write_csv(
+  perm_tbl,
+  file.path(tables_dir, "Bcells_nonPB_kNN_purity_perm_pvalues_by_timepoint.csv")
+)
+
+message("kNN tables written to: ", tables_dir)
+
+
+
+```
+
+```{r calc & plot RBD freq}
+
+suppressPackageStartupMessages({library(dplyr)})
+
+VOLUME_UL  <- 50
+MIN_PARENT <- 10
+
+# exact paths per your spec
+paths <- list(
+  allB = "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells",
+  rbd  = "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/RBD+"
+)
+
+stopifnot(all(c("ALId","timePoint","patientType","sampleNameOriginal","compartment") %in% names(design)))
+stopifnot(all(c("name","Population","Count","compartment") %in% names(topLevelCounts)))
+
+# --- Map ALId x timePoint -> file name for each compartment (one row per sample) ---
+key_antigen <- design %>%
+  dplyr::filter(compartment == "antigen_specific",
+         timePoint %in% c("T1","T2","T3")) %>%
+  distinct(ALId, timePoint, name_enriched = sampleNameOriginal)
+
+key_allB <- design %>%
+  dplyr::filter(compartment == "all_Bcells",
+         timePoint %in% c("T1","T2","T3")) %>%
+  distinct(ALId, timePoint, name_allB = sampleNameOriginal)
+
+meta <- design %>%
+  distinct(ALId, timePoint, patientType) %>%
+  mutate(
+    studyGroup = factor(ifelse(patientType == "Down Syndrome", "DS", "TC"),
+                        levels = c("TC","DS")),
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3"))
+  )
+
+cts <- topLevelCounts %>%
+  select(name, compartment, Population, Count)
+
+# --- Pull counts by ALId x timePoint (strict compartment & path filtering) ---
+num <- key_antigen %>%
+  left_join(cts, by = c("name_enriched" = "name")) %>%
+  dplyr::filter(compartment == "antigen_specific",
+         Population  == paths$rbd) %>%
+  group_by(ALId, timePoint) %>%
+  summarise(RBD_count = sum(Count, na.rm = TRUE), .groups = "drop")
+
+den <- key_allB %>%
+  left_join(cts, by = c("name_allB" = "name")) %>%
+  dplyr::filter(compartment == "all_Bcells",
+         Population  == paths$allB) %>%
+  group_by(ALId, timePoint) %>%
+  summarise(PreBcells = sum(Count, na.rm = TRUE), .groups = "drop")
+
+# --- Combine, compute per 10^6 with 50 µL normalization, log-safe ---
+RBD <- meta %>%
+  left_join(num, by = c("ALId","timePoint")) %>%
+  left_join(den, by = c("ALId","timePoint")) %>%
+  mutate(
+    ok_parent = is.finite(PreBcells) & PreBcells >= MIN_PARENT,
+    RBDperMil = ifelse(ok_parent & is.finite(RBD_count),
+                       (RBD_count * 1e6) / (PreBcells * VOLUME_UL),
+                       NA_real_),
+    RBDperMil = ifelse(RBDperMil > 0, RBDperMil, NA_real_)
+  ) %>%
+  arrange(ALId, timePoint)
+
+# --- Export per-sample frequencies (subsettable by timePoint & patientType) ---
+freq_tbl <- RBD %>%
+  select(ALId, timePoint, patientType, studyGroup, RBD_count, PreBcells, RBDperMil) %>%
+  arrange(timePoint, patientType, ALId)
+
+write.csv(freq_tbl,
+          file.path(table_dir, "RBDplus_perMil_bySample_T1T2T3_TCvsDS.csv"),
+          row.names = FALSE)
+
+## ==== RBD+ per 10^6 B cells: TC vs DS at T1/T2/T3 with Mann–Whitney and star annotation ====----------------------------------------------
+suppressPackageStartupMessages({library(dplyr); library(ggplot2); library(scales)})
+
+# Assumes RBD has: ALId, timePoint (T1/T2/T3), studyGroup (TC/DS), RBDperMil
+stopifnot(all(c("ALId","timePoint","studyGroup","RBDperMil") %in% names(RBD)))
+
+RBD <- RBD %>%
+  mutate(
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3")),
+    studyGroup = factor(studyGroup, levels = c("TC","DS")),
+    RBDperMil  = ifelse(RBDperMil > 0, RBDperMil, NA_real_)   # keep data; only zeros→NA for log
+  )
+
+## 1) Mann–Whitney (TC vs DS) per timepoint + BH FDR
+mw_results <- RBD %>%
+  group_by(timePoint) %>%
+  summarise(
+    n_TC = sum(studyGroup == "TC" & is.finite(RBDperMil)),
+    n_DS = sum(studyGroup == "DS" & is.finite(RBDperMil)),
+    p    = {
+      v1 <- RBDperMil[studyGroup == "TC"]
+      v2 <- RBDperMil[studyGroup == "DS"]
+      if (sum(is.finite(v1)) && sum(is.finite(v2)))
+        wilcox.test(v1, v2, alternative = "two.sided", exact = FALSE)$p.value
+      else NA_real_
+    },
+    .groups = "drop"
+  ) %>%
+  mutate(fdr = p.adjust(p, method = "BH")) %>%
+  arrange(timePoint)
+
+print(mw_results)
+
+## 2) Simple plot (log10 axis, no scientific notation, do NOT drop data)
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+p_RBD <- ggplot(RBD, aes(x = timePoint, y = RBDperMil, fill = studyGroup)) +
+  theme_bw() +
+  geom_boxplot(position = position_dodge(width = 0.75),
+               outlier.shape = NA, alpha = 0.5, color = "black") +
+  geom_point(position = position_jitterdodge(jitter.width = 0.12, dodge.width = 0.75),
+             shape = 21, stroke = 0.5, alpha = 0.9, size = 3, color = "black") +
+  scale_fill_manual(values = pal, drop = FALSE) +
+  scale_x_discrete(limits = c("T1","T2","T3")) +
+  #scale_y_log10() +
+  scale_y_log10(
+    breaks = c(100, 1e3, 1e4, 1e5),
+    labels = scales::label_number(accuracy = 1, big.mark = ",")
+  ) +
+coord_cartesian(ylim = c(1E2, 1e5)) +  # view window only; stats use full data
+  labs(x = NULL, y = "RBD+ per 10^6 B cells", fill = "Group") +
+  theme(
+    legend.position = "right",
+    axis.text.x  = element_text(size = 14),
+    axis.text.y  = element_text(size = 14),
+    axis.title.y = element_text(size = 14, face = "bold")
+  )
+# make star labels from your MW + BH table
+stars <- mw_results %>%
+  dplyr::mutate(star = dplyr::case_when(
+    fdr < 0.01 ~ "**",
+    fdr < 0.05 ~ "*",
+    TRUE ~ ""
+  )) %>%
+  dplyr::filter(star != "")
+
+# y position per timepoint (just above the tallest point, capped inside panel)
+tp_top <- RBD %>%
+  dplyr::group_by(timePoint) %>%
+  dplyr::summarise(y_top = max(RBDperMil, na.rm = TRUE), .groups = "drop")
+
+# after building `ann` (the star positions), add a short bar under each star:
+ann <- ann %>%
+  dplyr::mutate(
+    x_num  = as.numeric(timePoint),
+    x_min  = x_num - 0.25,         # left end of the bar
+    x_max  = x_num + 0.25,         # right end of the bar
+    y_line = pmin(y_top * 1.10, 8.5e4)  # just below the star & inside 1..1e5
+  )
+
+p_RBD <- p_RBD +
+  geom_segment(data = ann,
+               aes(x = x_min, xend = x_max, y = y_line, yend = y_line),
+               inherit.aes = FALSE, linewidth = 0.6) +
+  geom_text(data = ann,
+            aes(x = timePoint, y = pmin(y_top * 1.10, 9e4), label = star),
+            inherit.aes = FALSE, fontface = "bold", size = 7)
+
+
+
+# Save
+plot_dir  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu"
+table_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells"
+dir.create(plot_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+
+ggsave(file.path(plot_dir, "RBDplus_perMil_Bcells_T1T2T3_TCvsDS.png"),
+       p_RBD, width = 7, height = 5, dpi = 300)
+ggsave(file.path(plot_dir, "RBDplus_perMil_Bcells_T1T2T3_TCvsDS.pdf"),
+       p_RBD, width = 7, height = 5)
+
+write.csv(select(mw_results, timePoint, n_TC, n_DS, p, fdr),
+          file.path(table_dir, "RBDplus_perMil_T1T2T3_TCvsDS_MW.csv"),
+          row.names = FALSE)
+
+# CORRELATION PLOTS BETWEEN STEPHAN AND RG'S RBD FREQS----------------------------------------------------------
+suppressPackageStartupMessages({library(dplyr); library(ggplot2); library(scales)})
+
+# ---- paths ----
+prev_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables/RBD_data.csv"
+curr_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells/RBDplus_perMil_bySample_T1T2T3_TCvsDS.csv"
+plot_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu"
+dir.create(plot_dir, recursive = TRUE, showWarnings = FALSE)
+
+# ---- read ----
+prev <- read.csv(prev_csv, check.names = FALSE, stringsAsFactors = FALSE)
+curr <- read.csv(curr_csv, check.names = FALSE, stringsAsFactors = FALSE)
+
+# ---- standardize + collapse to one row per ALId (median if multiples) ----
+stopifnot("ALId" %in% names(prev), "ALId" %in% names(curr))
+
+prev1 <- prev %>%
+  rename(RBDperMil_prev = RBDperMil) %>%
+  group_by(ALId) %>%
+  summarise(RBDperMil_prev = median(RBDperMil_prev, na.rm = TRUE), .groups = "drop")
+
+curr1 <- curr %>%
+  rename(RBDperMil_curr = RBDperMil) %>%
+  group_by(ALId) %>%
+  summarise(RBDperMil_curr = median(RBDperMil_curr, na.rm = TRUE), .groups = "drop")
+
+# ---- inner join on ALId, keep positive finite rows only ----
+cmp <- inner_join(prev1, curr1, by = "ALId") %>%
+  dplyr::filter(is.finite(RBDperMil_prev), is.finite(RBDperMil_curr),
+         RBDperMil_prev > 0,        RBDperMil_curr > 0)
+
+# ---- correlations ----
+spearman <- suppressWarnings(cor.test(cmp$RBDperMil_prev, cmp$RBDperMil_curr, method = "spearman"))
+
+
+# ---- plot: log-log, nice ticks, y=x + LM fit ----
+# assume `cmp` already built with one row per ALId: RBDperMil_prev, RBDperMil_curr
+
+
+# 1) Spearman label text + safe in-bounds placement (no coord_cartesian)
+sp <- suppressWarnings(cor.test(cmp$RBDperMil_prev, cmp$RBDperMil_curr, method = "spearman"))
+p_str  <- if (sp$p.value < 2.2e-16) "p < 2.2e-16" else sprintf("p = %.2g", sp$p.value)
+lab_txt <- sprintf("Spearman \u03C1 = %.3f, %s", unname(sp$estimate), p_str)
+
+
+
+xr <- range(cmp$RBDperMil_prev,  na.rm = TRUE)
+yr <- range(cmp$RBDperMil_curr,  na.rm = TRUE)
+x_lab <- xr[1] * 1.2         # lower-left, inside the data range
+y_lab <- yr[2] / 1.8
+
+# 2) Rebuild plot: log scales, NO coord_cartesian, add a bit of expansion
+p_corr <- ggplot(cmp, aes(x = RBDperMil_prev, y = RBDperMil_curr)) +
+  theme_bw() +
+  geom_point(shape = 21, size = 3, stroke = 0.7,
+             color = "#0533ff", fill = "#D4AF37") +
+  geom_abline(slope = 1, intercept = 0, linetype = 2) +
+  scale_x_log10(
+    breaks = c(1, 1e2, 1e3, 1e4, 1e5),
+    labels = scales::label_number(accuracy = 1, big.mark = ","),
+    expand = expansion(mult = c(0.05, 0.08))
+  ) +
+  scale_y_log10(
+    breaks = c(1, 1e2, 1e3, 1e4, 1e5),
+    labels = scales::label_number(accuracy = 1, big.mark = ","),
+    expand = expansion(mult = c(0.05, 0.08))
+  ) +
+  labs(x = "Previous RBD+ per 10^6 B cells",
+       y = "Current RBD+ per 10^6 B cells",
+       title = "RBD per-million: previous vs current (by ALId)") +
+  annotate("text", x = x_lab, y = y_lab, label = lab_txt, size = 4.6, hjust = 0)
+
+# 3) Save (unchanged)
+ggsave(file.path(plot_dir, "RBD_prev_vs_current_correlation.png"),
+       p_corr, width = 6.5, height = 5.2, dpi = 300)
+ggsave(file.path(plot_dir, "RBD_prev_vs_current_correlation.pdf"),
+       p_corr, width = 6.5, height = 5.2)
+
+
+
+# quick console summary
+cat("N matched ALIds:", nrow(cmp), "\n")
+print(spearman)
+print(pearson)
+
+
+```
+
+
+# RBD+ vs AIM++ frequency correlation calculations and plots
+
+```{r RBD+ vs AIM++ frequency correlation calculations and plots}
+# ============================================================
+# Cold-runnable: Spearman correlations (RBD+ vs CD4 AIM++)
+# DS and TC together, per timePoint (T1/T2/T3)
+# Outputs: tables + PDFs
+# ============================================================
+
+# ---------------------------
+# 0) Libraries
+# ---------------------------
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(readr)
+  library(stringr)
+  library(tibble)
+  library(ggplot2)
+})
+
+# ---------------------------
+# 1) Paths + output dir
+# ---------------------------
+baseDir <- "/Users/rgomez/Khor_covidvax_response_IMPACD"
+out_dir <- file.path(baseDir, "results_RG_2025_05", "Flow", "T_and_B_cell_Frequencies")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Inputs
+cd4ro_rdata <- file.path(baseDir, "data", "counts", "flow", "CD4RO+.Rdata")
+rbd_path    <- file.path(out_dir, "RBDplus_perMil_bySample_T1T2T3_TCvsDS.csv")  # expected location/name
+
+# Stop loudly if inputs missing
+if (!file.exists(cd4ro_rdata)) stop("Missing file: ", cd4ro_rdata)
+if (!file.exists(rbd_path)) {
+  stop(
+    "Missing RBD table at: ", rbd_path, "\n",
+    "Put the CSV there (with that exact filename), or edit `rbd_path` to point to your CSV."
+  )
+}
+
+# ---------------------------
+# 2) Colors (your scheme)
+# ---------------------------
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+# ---------------------------
+# 3) Load CD4RO+ flow matrices and fix missing khorLabId mapping
+# ---------------------------
+load(cd4ro_rdata)  # expects object named "matrices"
+if (!exists("matrices")) stop("CD4RO+.Rdata did not create object `matrices` as expected.")
+
+CD4RO_Tcells <- matrices
+rm(matrices)
+
+# mapping for 5 DS subjects missing khorLabId
+anno <- tibble::tribble(
+  ~ALId,  ~khorLabId,
+  "AL044","KhorLab494540",
+  "AL065","KhorLab352160",
+  "AL069","KhorLab168236",
+  "AL149","KhorLab1648946",
+  "AL158","KhorLab1101727"
+)
+
+design <- CD4RO_Tcells$design %>%
+  mutate(ALId = dplyr::coalesce(ALId, str_extract(fcsName, "AL\\d{3,6}")))
+
+design_upd <- design %>%
+  left_join(anno, by = "ALId", suffix = c("", ".new")) %>%
+  mutate(khorLabId = if_else(is.na(khorLabId) & !is.na(khorLabId.new),
+                             khorLabId.new, khorLabId)) %>%
+  select(-khorLabId.new)
+
+CD4RO_Tcells$design <- design_upd
+
+# ---------------------------
+# 4) Recreate normalized AIM++ donor frequencies (Spike − DMSO)
+# ---------------------------
+obj    <- CD4RO_Tcells
+nodes  <- obj$nodes
+pp_mat <- obj$pctParent
+design <- obj$design
+
+# target subsets: compartment == antigen_specific AND terminal_node == CD4_AIM++
+nodes_target <- nodes %>%
+  filter(compartment == "antigen_specific",
+         terminal_node == "CD4_AIM++")
+
+if (nrow(nodes_target) == 0) {
+  stop("No rows in nodes match compartment == 'antigen_specific' and terminal_node == 'CD4_AIM++'.")
+}
+
+subsets_keep <- unique(nodes_target$subset)
+
+# pctParent long
+pp_long <- pp_mat[rownames(pp_mat) %in% subsets_keep, , drop = FALSE] %>%
+  as.data.frame() %>%
+  rownames_to_column("subset") %>%
+  pivot_longer(-subset, names_to = "fcsName", values_to = "pctParent")
+
+clean_fcs <- function(x) {
+  x <- as.character(x)
+  x <- trimws(x)
+  sub("\\.fcs$", "", x, ignore.case = TRUE)
+}
+
+pp_long2 <- pp_long %>% mutate(fcsKey = clean_fcs(fcsName))
+design2  <- design  %>% mutate(fcsKey = clean_fcs(fcsName))
+
+needed <- c("fcsKey","ALId","khorLabId","patientType","conditionLong","timePoint")
+missing_needed <- setdiff(needed, names(design2))
+if (length(missing_needed) > 0) {
+  stop("design is missing required columns: ", paste(missing_needed, collapse = ", "))
+}
+
+df <- pp_long2 %>%
+  inner_join(design2 %>% select(all_of(needed)), by = "fcsKey") %>%
+  filter(conditionLong %in% c("DMSO","spike"),
+         timePoint %in% c("T1","T2","T3"),
+         patientType %in% c("Down Syndrome","Down syndrome","Typical control","Control")) %>%
+  mutate(
+    studyGroup = if_else(grepl("^Down", patientType, ignore.case = TRUE), "DS", "TC"),
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3")),
+    studyGroup = factor(studyGroup, levels = c("TC","DS"))
+  )
+
+# Spike − DMSO per donor × timePoint × subset
+dm <- df %>%
+  filter(conditionLong == "DMSO") %>%
+  group_by(khorLabId, timePoint, subset) %>%
+  summarise(dm_val = median(pctParent, na.rm = TRUE), .groups = "drop")
+
+sp <- df %>%
+  filter(conditionLong == "spike") %>%
+  select(khorLabId, timePoint, subset, studyGroup, ALId, pctParent)
+
+normalized_counts_AIM <- sp %>%
+  left_join(dm, by = c("khorLabId","timePoint","subset")) %>%
+  filter(!is.na(dm_val)) %>%
+  mutate(
+    AIMpp_norm = pctParent - dm_val
+  )
+
+# Auto-scale to fraction if it looks like percent values
+y_lab <- "AIM++ normalized frequency (Spike − DMSO)"
+if (max(abs(normalized_counts_AIM$AIMpp_norm), na.rm = TRUE) > 1) {
+  normalized_counts_AIM <- normalized_counts_AIM %>%
+    mutate(AIMpp_norm = AIMpp_norm / 100)
+  y_lab <- paste0(y_lab, " (fraction)")
+}
+
+# Donor-level AIM++ (median across AIM++ subsets, as discussed)
+aim_donor <- normalized_counts_AIM %>%
+  group_by(khorLabId, timePoint, studyGroup) %>%
+  summarise(
+    AIMpp_norm = median(AIMpp_norm, na.rm = TRUE),
+    n_subsets  = n_distinct(subset),
+    .groups = "drop"
+  )
+
+write_csv(aim_donor, file.path(out_dir, "AIMpp_normalized_donorLevel_medianAcrossSubsets.csv"))
+
+# ---------------------------
+# 5) Read and prepare RBD table (donor-level)
+# ---------------------------
+rbd_raw <- read_csv(rbd_path, show_col_types = FALSE)
+
+needed_rbd <- c("ALId","timePoint","studyGroup","RBDperMil")
+missing_rbd <- setdiff(needed_rbd, names(rbd_raw))
+if (length(missing_rbd) > 0) {
+  stop("RBD table missing required columns: ", paste(missing_rbd, collapse = ", "))
+}
+
+# map ALId -> khorLabId using design_upd
+id_map <- design_upd %>%
+  select(ALId, khorLabId) %>%
+  distinct()
+
+# QC: ensure 1 ALId -> 1 khorLabId
+map_qc <- id_map %>%
+  group_by(ALId) %>%
+  summarise(n_khor = n_distinct(khorLabId), .groups = "drop")
+
+if (any(map_qc$n_khor > 1)) {
+  stop("Mapping QC failed: at least one ALId maps to >1 khorLabId. Fix id_map before joining.")
+}
+
+rbd_mapped <- rbd_raw %>%
+  left_join(id_map, by = "ALId") %>%
+  mutate(
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3")),
+    studyGroup = factor(studyGroup, levels = c("TC","DS"))
+  )
+
+unmapped <- rbd_mapped %>% filter(is.na(khorLabId)) %>% distinct(ALId)
+if (nrow(unmapped) > 0) {
+  warning("Some RBD rows have ALId with no khorLabId mapping; writing RBD_unmapped_ALId.csv")
+  write_csv(unmapped, file.path(out_dir, "RBD_unmapped_ALId.csv"))
+}
+
+# donor-level RBD (median per donor/timePoint/group)
+rbd_donor <- rbd_mapped %>%
+  filter(!is.na(khorLabId)) %>%
+  group_by(khorLabId, timePoint, studyGroup) %>%
+  summarise(
+    RBDperMil = median(RBDperMil, na.rm = TRUE),
+    n_rows    = n(),
+    .groups = "drop"
+  )
+
+write_csv(rbd_mapped, file.path(out_dir, "RBD_raw_mapped_to_khorLabId.csv"))
+write_csv(rbd_donor,  file.path(out_dir, "RBDperMil_donorLevel.csv"))
+
+# ---------------------------
+# 6) Join + compute Spearman per timePoint × studyGroup
+# ---------------------------
+joined <- rbd_donor %>%
+  inner_join(aim_donor, by = c("khorLabId","timePoint","studyGroup")) %>%
+  filter(!is.na(RBDperMil), !is.na(AIMpp_norm))
+
+write_csv(joined, file.path(out_dir, "JOINED_RBDperMil_vs_AIMppNorm_donorLevel.csv"))
+
+spearman_stats <- joined %>%
+  group_by(timePoint, studyGroup) %>%
+  summarise(
+    n = n(),
+    rho = suppressWarnings(cor(RBDperMil, AIMpp_norm, method = "spearman", use = "complete.obs")),
+    p_value = suppressWarnings(cor.test(RBDperMil, AIMpp_norm, method = "spearman", exact = FALSE)$p.value),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    p_adj_BH = p.adjust(p_value, method = "BH"),
+    label = paste0("rho=", sprintf("%.2f", rho), "\n",
+                   "p=", format.pval(p_value, digits = 2, eps = 1e-3), "\n",
+                   "n=", n)
+  )
+
+write_csv(spearman_stats, file.path(out_dir, "SPEARMAN_RBDperMil_vs_AIMppNorm_byTimePoint_byGroup.csv"))
+
+# ---------------------------
+# 7) Plot: one PDF per timePoint (DS + TC together)
+#     - points: thin black outline, fill by group color (shape 21)
+#     - line: geom_smooth(method="lm", se=FALSE) colored by group
+# ---------------------------
+make_tp_plot <- function(tp) {
+  df_tp <- joined %>% filter(timePoint == tp)
+
+  xr <- range(df_tp$RBDperMil, na.rm = TRUE)
+  yr <- range(df_tp$AIMpp_norm, na.rm = TRUE)
+
+  ann <- spearman_stats %>%
+    filter(timePoint == tp) %>%
+    mutate(
+      # place TC label left-ish, DS label right-ish to reduce overlap
+      x = if_else(studyGroup == "TC", xr[1] + 0.03*diff(xr), xr[2] - 0.30*diff(xr)),
+      y = yr[2] - 0.05*diff(yr)
+    )
+
+  ggplot(df_tp, aes(x = RBDperMil, y = AIMpp_norm)) +
+    geom_point(aes(fill = studyGroup),
+               shape = 21, size = 3, stroke = 0.4, color = "black") +
+    geom_smooth(aes(color = studyGroup),
+                method = "lm", se = FALSE, linewidth = 0.8) +
+    geom_text(data = ann,
+              aes(x = x, y = y, label = label, color = studyGroup),
+              hjust = 0, vjust = 1, size = 3.6, show.legend = FALSE) +
+    scale_fill_manual(values = pal, drop = FALSE) +
+    scale_color_manual(values = pal, drop = FALSE) +
+    theme_bw() +
+    theme(panel.grid = element_blank()) +
+    labs(
+      title = paste0("RBD+ vs AIM++ — ", tp, " (Spearman within group; lm line shown)"),
+      x = "RBD+ per million (RBDperMil)",
+      y = y_lab
+    )
+}
+
+p_T1 <- make_tp_plot("T1")
+p_T2 <- make_tp_plot("T2")
+p_T3 <- make_tp_plot("T3")
+
+ggsave(file.path(out_dir, "Spearman_RBDperMil_vs_AIMppNorm_T1_DS+TC.pdf"), p_T1, width = 6.5, height = 5.0, units = "in")
+ggsave(file.path(out_dir, "Spearman_RBDperMil_vs_AIMppNorm_T2_DS+TC.pdf"), p_T2, width = 6.5, height = 5.0, units = "in")
+ggsave(file.path(out_dir, "Spearman_RBDperMil_vs_AIMppNorm_T3_DS+TC.pdf"), p_T3, width = 6.5, height = 5.0, units = "in")
+
+message("Done. Tables + plots written to: ", out_dir)
+
+
+```
+
+# %FCRL5+ vs Age / ImmuneAge (two models)
+
+```{r %FCRL5+ vs Age / ImmuneAge (two models)}
+# ============================================================
+# Cold-runnable: %FCRL5+ vs Age / ImmuneAge (two models)
+# Faceted by timePoint (T1/T2/T3); DS+TC on same plot
+# Correlations: Spearman within (timePoint × studyGroup)
+# Lines: lm for visualization only
+# Exports: ALL tables + PNG/PDF to one directory
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(dplyr); library(tidyr); library(readr); library(stringr); library(tibble)
+  library(ggplot2)
+})
+
+# ---------------------------
+# 0) User-set paths
+# ---------------------------
+baseDir <- "/Users/rgomez/Khor_covidvax_response_IMPACD"
+
+# Output dir (ONLY place we write anything)
+out_dir <- file.path(baseDir, "results_RG_2025_05", "Age", "CyTOF", "vs_FCRL5")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Flow object input
+bcell_rdata <- file.path(baseDir, "data", "counts", "flow", "Bcells_non-PB.Rdata")
+
+# Mapping tables you cited (used only if needed)
+map_T2_path <- file.path(
+  baseDir,
+  "results_RG_2025_05", "Age", "CyTOF", "T2_titre_linearRegression",
+  "CHECK_T2_titre_mapping_Chronological_model.csv"
+)
+
+map_T3_path <- file.path(
+  baseDir,
+  "results_RG_2025_05", "Age", "CyTOF", "T3_titre_linearRegression",
+  "log2titre_age_predAge_sampleName_korLabId.csv"
+)
+
+# Bridge table: maps xpb testId <-> AL sampleName <-> timePoints <-> khorLabId
+bridge_path <- file.path(
+  baseDir,
+  "results_RG_2025_05", "Age", "CyTOF", "vs_FCRL5",
+  "testId_sampleName_timePoints_khorLabId.csv"
+)
+
+
+# Immune-age tables (EDIT if your local locations differ)
+# (These are the 4 files you said are attached: 2025_Unfiltered + Unfiltered_6_cluster; DS + controls)
+u2025_ctrl_path <- file.path(out_dir, "2025_Unfiltered_controls_PC1_Age_ControlAge_DiffAge.csv")
+u2025_ds_path   <- file.path(out_dir, "2025_Unfiltered_ds_PC1_Age_ControlAge_DiffAge.csv")
+
+c6_ctrl_path    <- file.path(out_dir, "Unfiltered_6_cluster_controls_PC1_Age_ControlAge_DiffAge.csv")
+c6_ds_path      <- file.path(out_dir, "Unfiltered_6_cluster_ds_PC1_Age_ControlAge_DiffAge.csv")
+
+# ---------------------------
+# 1) Parameters + palette
+# ---------------------------
+subset_     <- "FCRL5+"
+MIN_PARENT <- 10  # require ≥10 parent events
+
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+# ---------------------------
+# 2) Input existence checks (stop loudly)
+# ---------------------------
+if (!file.exists(bcell_rdata)) stop("Missing B cell Rdata: ", bcell_rdata)
+
+missing_age_files <- c(
+  u2025_ctrl_path, u2025_ds_path, c6_ctrl_path, c6_ds_path
+)[!file.exists(c(u2025_ctrl_path, u2025_ds_path, c6_ctrl_path, c6_ds_path))]
+if (length(missing_age_files) > 0) {
+  stop(
+    "Missing one or more immune-age CSVs at expected locations.\n",
+    "Put the 4 CSVs into:\n  ", out_dir, "\n",
+    "Expected filenames:\n",
+    "  2025_Unfiltered_controls_PC1_Age_ControlAge_DiffAge.csv\n",
+    "  2025_Unfiltered_ds_PC1_Age_ControlAge_DiffAge.csv\n",
+    "  Unfiltered_6_cluster_controls_PC1_Age_ControlAge_DiffAge.csv\n",
+    "  Unfiltered_6_cluster_ds_PC1_Age_ControlAge_DiffAge.csv\n",
+    "Missing:\n  ", paste(missing_age_files, collapse = "\n  ")
+  )
+}
+
+# Mapping tables are optional (only used if direct join fails), but we will warn if absent.
+if (!file.exists(map_T3_path)) warning("T3 mapping table not found (used only if needed): ", map_T3_path)
+if (!file.exists(map_T2_path)) warning("T2 mapping table not found (used only if needed): ", map_T2_path)
+if (!file.exists(bridge_path)) stop("Missing bridge table: ", bridge_path)
+
+# ---------------------------
+# 3) Load B cell object
+# ---------------------------
+load(bcell_rdata)  # loads 'matrices'
+if (!exists("matrices")) stop("Bcells_non-PB.Rdata did not create object `matrices` as expected.")
+
+nonPB_Bcells <- matrices
+rm(matrices)
+
+pp     <- nonPB_Bcells$pctParent
+pc     <- nonPB_Bcells$parentCounts
+nodes  <- nonPB_Bcells$nodes
+design <- nonPB_Bcells$design %>% mutate(sampleName = trimws(as.character(sampleName)))
+
+stopifnot(nrow(pc) == nrow(pp), identical(colnames(pc), colnames(pp)))
+stopifnot(nrow(pp) == nrow(nodes))
+stopifnot(all(colnames(pp) %in% design$sampleName))
+
+design <- design %>%
+  mutate(
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3")),
+    studyGroup = if_else(patientType == "Down Syndrome", "DS", "TC"),
+    studyGroup = factor(studyGroup, levels = c("TC","DS"))
+  )
+
+# ---------------------------
+# 4) Extract %FCRL5+ for a compartment (antigen-specific and global)
+# ---------------------------
+get_df <- function(compartment_label) {
+  key <- paste0(compartment_label, "/", subset_)
+  idx <- which(trimws(nodes$subset) == key)
+
+  if (length(idx) != 1L) {
+    comp_from_sub <- sub("/.*$", "", nodes$subset)
+    name_from_sub <- sub("^[^/]+/", "", nodes$subset)
+    idx <- which(trimws(comp_from_sub) == compartment_label &
+                   trimws(name_from_sub) == subset_)
+  }
+
+  if (length(idx) != 1L) {
+    stop(sprintf(
+      "Expected exactly 1 row for subset key '%s'; found %s.\nMatches ending '/%s': %s",
+      key, length(idx), subset_,
+      paste0(unique(nodes$subset[grepl(paste0("/", subset_, "$"), nodes$subset)]), collapse = " | ")
+    ))
+  }
+
+  tibble(
+    sampleName  = colnames(pp),
+    pctParent   = as.numeric(pp[idx, ]),
+    weights     = as.numeric(pc[idx, ]),
+    compartment = compartment_label
+  ) %>%
+    left_join(design, by = "sampleName") %>%
+    filter(!is.na(timePoint), timePoint %in% c("T1","T2","T3"), weights >= MIN_PARENT)
+}
+
+df_antigen <- get_df("antigen-specific")
+df_global  <- get_df("global")
+
+write_csv(df_antigen, file.path(out_dir, "FCRL5_antigen_specific_raw_long.csv"))
+write_csv(df_global,  file.path(out_dir, "FCRL5_global_raw_long.csv"))
+
+# ---------------------------
+# 5) Read immune-age tables AND map to khorLabId via bridge (Route A)
+#   immune-age CSVs: sampleName (contains xpb...), Age, ControlAge
+#   bridge: testId (xpb...), khorLabId
+# ---------------------------
+
+bridge <- read_csv(bridge_path, show_col_types = FALSE)
+
+req_bridge <- c("testId","khorLabId")
+miss_bridge <- setdiff(req_bridge, names(bridge))
+if (length(miss_bridge) > 0) stop("Bridge table missing columns: ", paste(miss_bridge, collapse = ", "))
+
+bridge_key <- bridge %>%
+  transmute(
+    testId    = as.character(testId),
+    khorLabId = as.character(khorLabId)
+  ) %>%
+  distinct(testId, .keep_all = TRUE)
+
+# helper: extract xpb######## from immune-age sampleName
+extract_testId <- function(x) stringr::str_extract(as.character(x), "xpb\\d+")
+
+read_immune_tbl <- function(path, model_tag) {
+  x <- read_csv(path, show_col_types = FALSE)
+
+  req <- c("sampleName","Age","ControlAge")
+  miss <- setdiff(req, names(x))
+  if (length(miss) > 0) stop("Missing required columns in ", path, ": ", paste(miss, collapse = ", "))
+
+  out <- x %>%
+    transmute(
+      sampleName_raw = as.character(sampleName),
+      testId     = extract_testId(sampleName_raw),
+      Age        = as.numeric(Age),
+      ControlAge = as.numeric(ControlAge),
+      model      = model_tag
+    )
+
+  # hard stop if extraction fails
+  if (any(is.na(out$testId))) {
+    bad <- out %>% filter(is.na(testId)) %>% distinct(sampleName_raw) %>% head(25)
+    write_csv(bad, file.path(out_dir, paste0("QC_", model_tag, "_sampleName_missing_xpb_testId_examples.csv")))
+    stop("Some immune-age sampleName values did not contain xpb########. See QC file in out_dir.")
+  }
+
+  out <- out %>%
+    left_join(bridge_key, by = "testId")
+
+  # export unmapped testIds (should be empty if everything matches)
+  unmapped <- out %>% filter(is.na(khorLabId)) %>% distinct(sampleName_raw, testId)
+  write_csv(unmapped, file.path(out_dir, paste0("QC_", model_tag, "_unmapped_testIds.csv")))
+
+  out
+}
+
+collapse_to_khor <- function(df, model_tag) {
+  # audit duplicates per khorLabId
+  dups <- df %>% filter(!is.na(khorLabId)) %>% count(khorLabId) %>% filter(n > 1)
+  write_csv(dups, file.path(out_dir, paste0("QC_", model_tag, "_duplicate_khorLabId_counts.csv")))
+
+  df %>%
+    filter(!is.na(khorLabId)) %>%
+    group_by(khorLabId) %>%
+    summarise(
+      Age        = dplyr::first(na.omit(Age)),
+      ControlAge = dplyr::first(na.omit(ControlAge)),
+      .groups = "drop"
+    )
+}
+
+# ---- 2025 Unfiltered model donor table ----
+u2025_raw <- bind_rows(
+  read_immune_tbl(u2025_ctrl_path, "ImmuneAge_2025Unfiltered"),
+  read_immune_tbl(u2025_ds_path,   "ImmuneAge_2025Unfiltered")
+)
+u2025_khor <- collapse_to_khor(u2025_raw, "ImmuneAge_2025Unfiltered")
+write_csv(u2025_khor, file.path(out_dir, "ImmuneAge_2025Unfiltered_byKhorLabId.csv"))
+
+# ---- Cluster6 Unfiltered model donor table ----
+c6_raw <- bind_rows(
+  read_immune_tbl(c6_ctrl_path, "ImmuneAge_Cluster6Unfiltered"),
+  read_immune_tbl(c6_ds_path,   "ImmuneAge_Cluster6Unfiltered")
+)
+c6_khor <- collapse_to_khor(c6_raw, "ImmuneAge_Cluster6Unfiltered")
+write_csv(c6_khor, file.path(out_dir, "ImmuneAge_Cluster6Unfiltered_byKhorLabId.csv"))
+
+# Chronological age table (Route A): use Age from the same donor table (u2025_khor)
+chrono_khor <- u2025_khor %>% select(khorLabId, Age)
+write_csv(chrono_khor, file.path(out_dir, "ChronologicalAge_byKhorLabId.csv"))
+
+
+# ---------------------------
+# 6) Core: build plotting df (Route A: join by khorLabId)
+# ---------------------------
+prep_model_df <- function(df_fcrl5, age_khor_tbl, x_var, model_tag) {
+  req_f <- c("khorLabId","timePoint","pctParent","studyGroup","compartment")
+  miss_f <- setdiff(req_f, names(df_fcrl5))
+  if (length(miss_f) > 0) stop("df_fcrl5 missing columns: ", paste(miss_f, collapse = ", "))
+
+  if (!("khorLabId" %in% names(age_khor_tbl))) stop("age_khor_tbl missing khorLabId")
+  if (!x_var %in% c("Age","ControlAge")) stop("x_var must be 'Age' or 'ControlAge'")
+
+  joined <- df_fcrl5 %>%
+    mutate(khorLabId = trimws(as.character(khorLabId))) %>%
+    inner_join(age_khor_tbl %>% mutate(khorLabId = trimws(as.character(khorLabId))),
+               by = "khorLabId") %>%
+    mutate(
+      x = .data[[x_var]],
+      model = model_tag,
+      x_var = x_var
+    )
+
+  # audit: timePoint coverage after join
+  write_csv(joined %>% count(timePoint),
+            file.path(out_dir, paste0("QC_", model_tag, "_", unique(joined$compartment), "_x=", x_var, "_timePoint_counts.csv")))
+
+  # Export joined table for audit
+  out_name <- paste0("JOINED_", model_tag, "_", unique(joined$compartment), "_x=", x_var, "_BY_KHORLABID.csv")
+  write_csv(joined, file.path(out_dir, out_name))
+
+  joined
+}
+
+
+
+# ---------------------------
+# 8) Stats + plotting (Spearman within timePoint × studyGroup)
+# ---------------------------
+spearman_stats <- function(df) {
+  df %>%
+    group_by(model, compartment, x_var, timePoint, studyGroup) %>%
+    summarise(
+      n = sum(is.finite(x) & is.finite(pctParent)),
+      rho = suppressWarnings(cor(x, pctParent, method = "spearman", use = "complete.obs")),
+      p_value = suppressWarnings(cor.test(x, pctParent, method = "spearman", exact = FALSE)$p.value),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      label = paste0("rho=", sprintf("%.2f", rho), "\n",
+                     "p=", format.pval(p_value, digits = 2, eps = 1e-3), "\n",
+                     "n=", n)
+    )
+}
+
+make_facet_plot <- function(df, stats_df, title_text, x_lab) {
+  # label placement per facet using per-facet ranges
+  ranges <- df %>%
+    group_by(timePoint) %>%
+    summarise(
+      x_min = min(x, na.rm = TRUE),
+      x_max = max(x, na.rm = TRUE),
+      y_min = min(pctParent, na.rm = TRUE),
+      y_max = max(pctParent, na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  ann <- stats_df %>%
+    left_join(ranges, by = "timePoint") %>%
+    mutate(
+      x_pos = if_else(studyGroup == "TC", x_min + 0.03*(x_max - x_min), x_max - 0.30*(x_max - x_min)),
+      y_pos = y_max - 0.05*(y_max - y_min)
+    )
+
+  ggplot(df, aes(x = x, y = pctParent)) +
+    geom_point(aes(fill = studyGroup),
+               shape = 21, size = 3, stroke = 0.4, color = "black") +
+    geom_smooth(aes(color = studyGroup),
+                method = "lm", se = FALSE, linewidth = 0.8) +
+    geom_text(data = ann,
+              aes(x = x_pos, y = y_pos, label = label, color = studyGroup),
+              hjust = 0, vjust = 1, size = 3.6, show.legend = FALSE) +
+    scale_fill_manual(values = pal, drop = FALSE) +
+    scale_color_manual(values = pal, drop = FALSE) +
+    facet_wrap(~ timePoint, nrow = 1, drop = FALSE) +
+    theme_bw() +
+    theme(panel.grid = element_blank()) +
+    labs(title = title_text, x = x_lab, y = "% FCRL5+")
+}
+
+# ---------------------------
+# 9) Build datasets for each model × compartment
+# ---------------------------
+
+
+dfA_chrono <- prep_model_df(df_antigen, chrono_khor, "Age",       "ChronologicalAge")
+dfG_chrono <- prep_model_df(df_global,  chrono_khor, "Age",       "ChronologicalAge")
+
+dfA_u2025  <- prep_model_df(df_antigen, u2025_khor,  "ControlAge","ImmuneAge_2025Unfiltered")
+dfG_u2025  <- prep_model_df(df_global,  u2025_khor,  "ControlAge","ImmuneAge_2025Unfiltered")
+
+dfA_c6     <- prep_model_df(df_antigen, c6_khor,     "ControlAge","ImmuneAge_Cluster6Unfiltered")
+dfG_c6     <- prep_model_df(df_global,  c6_khor,     "ControlAge","ImmuneAge_Cluster6Unfiltered")
+
+
+all_df <- bind_rows(dfA_chrono, dfG_chrono, dfA_u2025, dfG_u2025, dfA_c6, dfG_c6)
+
+# Export master table
+write_csv(all_df, file.path(out_dir, "MASTER_FCRL5_with_Age_or_ControlAge_allModels_allCompartments.csv"))
+
+# ---------------------------
+# 10) Compute and export stats
+# ---------------------------
+stats_all <- spearman_stats(all_df)
+write_csv(stats_all, file.path(out_dir, "SPEARMAN_FCRL5_vs_Age_or_ImmuneAge_byModel_byCompartment_byTimePoint_byGroup.csv"))
+
+# ---------------------------
+# 11) Plot + save (one PDF + PNG per model per compartment; 3 facets inside)
+# ---------------------------
+plot_and_save <- function(model_tag, compartment_tag, x_var, x_lab) {
+  df_sub <- all_df %>% filter(model == model_tag, compartment == compartment_tag, x_var == x_var)
+  st_sub <- stats_all %>% filter(model == model_tag, compartment == compartment_tag, x_var == x_var)
+
+  if (nrow(df_sub) == 0) stop("No data for model=", model_tag, " compartment=", compartment_tag, " x_var=", x_var)
+
+  ttl <- paste0("%FCRL5+ vs ", x_var, " — ", model_tag, " — ", compartment_tag, " (Spearman within group; lm line shown)")
+  p <- make_facet_plot(df_sub, st_sub, ttl, x_lab)
+
+  safe_comp <- gsub("[^A-Za-z0-9]+", "_", compartment_tag)
+  fname_base <- paste0("FCRL5_vs_", x_var, "_", model_tag, "_", safe_comp, "_facets_T1T2T3")
+
+  ggsave(file.path(out_dir, paste0(fname_base, ".pdf")), p, width = 13, height = 5, units = "in")
+  ggsave(file.path(out_dir, paste0(fname_base, ".png")), p, width = 13, height = 5, units = "in", dpi = 300)
+}
+
+# Chronological age (uses Age)
+plot_and_save("ChronologicalAge", "antigen-specific", "Age", "Chronological age (Age)")
+plot_and_save("ChronologicalAge", "global",          "Age", "Chronological age (Age)")
+
+# ImmuneAge 2025 unfiltered (uses ControlAge)
+plot_and_save("ImmuneAge_2025Unfiltered", "antigen-specific", "ControlAge", "Immune age (ControlAge) — 2025 unfiltered model")
+plot_and_save("ImmuneAge_2025Unfiltered", "global",          "ControlAge", "Immune age (ControlAge) — 2025 unfiltered model")
+
+# ImmuneAge cluster6 unfiltered (uses ControlAge)
+plot_and_save("ImmuneAge_Cluster6Unfiltered", "antigen-specific", "ControlAge", "Immune age (ControlAge) — cluster6 unfiltered model")
+plot_and_save("ImmuneAge_Cluster6Unfiltered", "global",          "ControlAge", "Immune age (ControlAge) — cluster6 unfiltered model")
+
+message("Done. All tables + plots exported to: ", out_dir)
+
+
+
+```

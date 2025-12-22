@@ -1,0 +1,326 @@
+---
+title: "Flowjo_vs_R_counts_troubleshooting_RG_2025_09"
+output: html_document
+date: "2025-09-15"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Setup: pick targets and a few samples
+
+```{r set up}
+library(dplyr)
+library(tidyr)
+library(flowWorkspace)
+library(flowCore)
+library(stringr)
+
+targets <- c(
+  "/Live_Stringent/LYM/Barcode/CXCR3+",
+  "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/PB/Q1: IgD_BUV615- , CD27_APCR700+"
+)
+
+# pick 3–5 representative samples with large deltas from your merged table
+# (fallback: just pick first 5 non-IC samples present in both worlds)
+cand <- merged_pop_counts %>%
+  filter(population %in% targets, !is.na(countAmber), !is.na(countR)) %>%
+  group_by(fcsName) %>%
+  summarise(delta=sum(abs(countR-countAmber)), .groups="drop") %>%
+  arrange(desc(delta)) %>%
+  slice_head(n=5) %>% pull(fcsName)
+
+samples_to_check <- unique(cand)
+samples_to_check
+
+```
+
+## Count check
+
+Three-way count check: Amber vs FlowJo-in-R vs Rebuilt-in-R
+
+```{r count check}
+# counts from FlowJo-imported GatingSet
+cf_flowjo <- gs_pop_get_count_fast(gs_flowJo, format="long") %>%
+  select(fcsName=name, population=Population, count_flowjoR=Count) %>%
+  filter(population %in% targets, fcsName %in% samples_to_check)
+
+# counts from your rebuilt GatingSets
+cf_rebuilt <- pop_counts %>%
+  select(fcsName=name, population=Population, count_rebuilt=Count) %>%
+  filter(population %in% targets, fcsName %in% samples_to_check)
+
+# Amber counts (already long)
+cf_amber <- merged_pop_counts %>%
+  select(fcsName, population, countAmber) %>%
+  filter(population %in% targets, fcsName %in% samples_to_check)
+
+cmp <- cf_amber %>%
+  left_join(cf_flowjo, by=c("fcsName","population")) %>%
+  left_join(cf_rebuilt, by=c("fcsName","population")) %>%
+  mutate(
+    d_flowjo_vs_amber = count_flowjoR - countAmber,
+    d_rebuilt_vs_amber = count_rebuilt - countAmber,
+    d_rebuilt_vs_flowjo = count_rebuilt - count_flowjoR
+  ) %>%
+  arrange(population, fcsName)
+
+cmp
+
+# Interpretation:
+
+# If d_flowjo_vs_amber ≈ 0 but d_rebuilt_vs_amber ≠ 0 → the break happens in the rebuild (our transforms/comp/boolean/parents).
+
+# If both differ from Amber, the issue starts at the FlowJo import (rarer, but we’ll know).
+```
+
+## Parent path sanity check
+
+Are we gating under the same parents? A wrong parent silently changes counts. Print parents for each target in both worlds.
+
+```{r parent check}
+parent_of <- function(gs, path) {
+  gh <- gs[[1]]  # any sample; parent relationship is structural
+  id <- gh_get_node_id(gh, path)
+  pid <- gh_pop_get_parent(gh, id)
+  gs_get_pop_paths(gs, path = "auto")[pid]
+}
+
+data.frame(
+  world=c("FlowJo","Rebuilt"),
+  CXCR3_parent = c(parent_of(gs_flowJo, targets[1]),
+                   parent_of(gs[[ unique(design$group)[1] ]][[ unique(design$batch)[1] ]], targets[1])),
+  Q1_parent = c(parent_of(gs_flowJo, targets[2]),
+                parent_of(gs[[ unique(design$group)[1] ]][[ unique(design$batch)[1] ]], targets[2]))
+)
+
+
+# Interpretation:
+
+# You want identical parents (for CXCR3+: /Live_Stringent/LYM/Barcode; for Q1: that long PB path). 
+# If not identical, fix where you gs_pop_add() those nodes.
+
+```
+
+
+## Boolean PB sanity
+
+is PB = !PB+ behaving like we think? Quick algebra check inside your rebuilt set: PB + PB+ = B cells and PB ∩ PB+ = ∅.
+
+```{r Boolean PB check}
+check_pb_identity <- function(gs_reb, sample_name) {
+  gh <- gs_reb[[sample_name]]
+  # paths
+  p_bcells <- "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells"
+  p_pbplus <- paste0(p_bcells, "/PB+")
+  p_pb     <- paste0(p_bcells, "/PB")
+
+  s <- gh_pop_get_stats(gh, path = c(p_bcells, p_pbplus, p_pb), stat_type = "count") %>%
+       select(pop, count) %>% pivot_wider(names_from=pop, values_from=count)
+
+  s$lhs <- s[[p_pbplus]] + s[[p_pb]]
+  s$rhs <- s[[p_bcells]]
+  s$diff <- s$lhs - s$rhs
+  s
+}
+
+pb_checks <- lapply(samples_to_check, function(sn) check_pb_identity(
+  gs[[ design$group[match(sn, design$fcsName)] ]][[ design$batch[match(sn, design$fcsName)] ]],
+  sn))
+names(pb_checks) <- samples_to_check
+pb_checks
+
+
+
+# Interpretation:
+
+# If diff != 0 for any sample, your boolean is not referencing the intended sibling PB+ (path ambiguity). 
+# In that case, rebuild PB using an absolute path reference:
+# Safer boolean: reference PB+ by absolute path
+pbplus_abs <- "/Live_Stringent/LYM/Barcode/CD19+ dump-/B cells/PB+"
+PBgate_abs <- booleanFilter(paste0("!+", pbplus_abs), filterId = "PB")  # "+/path" forces absolute
+
+```
+
+
+## Compensation & per-sample transforms
+
+Your rebuild never compensated the data, and it reuses control transforms across all samples. FlowJo gates live in compensated, logicle space; gating on uncompensated data will shift everything—especially CXCR3.
+
+Patch the transform loop to: (a) compensate per sample, (b) use that sample’s FlowJo transforms, (c) avoid truncation while testing.
+
+```{r Compensation & transform check}
+# Build per-sample transform and comp maps from FlowJo
+fj_samples <- sampleNames(gs_flowJo)
+trans_map <- setNames(vector("list", length(fj_samples)), fj_samples)
+comp_map  <- setNames(vector("list", length(fj_samples)), fj_samples)
+
+for (i in seq_along(fj_samples)) {
+  gh <- gs_flowJo[[i]]
+  trans_map[[fj_samples[i]]] <- transformList(from = names(gh_get_transformations(gh)),
+                                              tfun = gh_get_transformations(gh))
+  # try to get SPILL from FCS if not discoverable via ws
+  # (assumes your FCS filenames match sampleNames + ".fcs"; adjust if needed)
+  ffile <- file.path(fcsDir, "all_bcell_fcs", paste0(fj_samples[i], ".fcs"))
+  if (file.exists(ffile)) {
+    spill <- tryCatch(keyword(read.FCS(ffile, truncate_max_range = FALSE))[["SPILL"]],
+                      error=function(e) NULL)
+    comp_map[[fj_samples[i]]] <- spill
+  } else {
+    comp_map[[fj_samples[i]]] <- NULL
+  }
+}
+
+# Re-transform a *subset* of samples for A/B testing (don’t blow up your whole run yet)
+design$use_diag <- design$fcsName %in% samples_to_check
+fcs_transformed_directory_diag <- file.path(fcsDir, "transformed_flow_data", "B_cell_panel_diag")
+
+dir.create(fcs_transformed_directory_diag, showWarnings = FALSE, recursive = TRUE)
+design$transformedFcs_diag <- ifelse(design$use_diag,
+                                     file.path(fcs_transformed_directory_diag, design$fcsName),
+                                     NA_character_)
+
+for (iRow in which(design$use_diag)) {
+  sn <- design$sampleName[iRow]
+  ff <- read.FCS(design$fcsFiles[iRow], truncate_max_range = FALSE)
+
+  # compensate if we have a matrix (prefer FlowJo’s; fallback to FCS SPILL we just read)
+  comp_mat <- comp_map[[sn]]
+  if (!is.null(comp_mat)) {
+    ff <- compensate(ff, compensation(comp_mat))
+  }
+
+  # per-sample FlowJo transforms
+  tf <- trans_map[[sn]]
+  if (!is.null(tf)) {
+    ff <- flowCore::transform(ff, tf)
+  }
+
+  write.FCS(ff, file = design$transformedFcs_diag[iRow])
+}
+
+
+# now, rebuild a tiny diagnostic GatingSet just for those samples:
+
+gs_diag <- list()
+for (g in unique(design$group)) gs_diag[[g]] <- list()
+
+for (group_ in unique(design$group)) {
+  for (batch_ in unique(design$batch)) {
+    samples_ <- design %>% filter(group==group_, batch==batch_, use_diag)
+    if (nrow(samples_) == 0) next
+    fs <- read.flowSet(samples_$transformedFcs_diag, truncate_max_range = FALSE)
+    gs_diag[[group_]][[batch_]] <- GatingSet(fs)
+
+    # Re-add the same gate chain you already use (root→LYM→Barcode, level-1 nodes, PB+/PB, quadrants)
+    parent_node <- "root"
+    for (i in which(nodelist %in% c("Live_Stringent","LYM","Barcode"))) {
+      gs_pop_add(gs_diag[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = parent_node)
+      parent_node <- paste(parent_node, gates[[group_]][[batch_]][[i]]@filterId, sep = "/")
+    }
+    # level-1 nodes under Barcode
+    level1_nodes <- nodelist[c(5,6,15:length(nodelist))]
+    for (i in which(nodelist %in% level1_nodes)) {
+      gs_pop_add(gs_diag[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = parent_node)
+    }
+
+    # PB+/PB using absolute boolean, then Q1–Q4 under PB
+    gate_ids <- which(nodelist %in% c("CD19+ dump-", "B cells", "PB"))
+    names(gate_ids) <- c("CD19+ dump-","B cells","PB")
+    pbplus <- gates[[group_]][[batch_]][[gate_ids["PB"]]]; pbplus@filterId <- "PB+"
+    gs_pop_add(gs_diag[[group_]][[batch_]], gates[[group_]][[batch_]][[gate_ids["CD19+ dump-"]]], parent = parent_node)
+    pn2 <- paste(parent_node, "CD19+ dump-", sep = "/")
+    gs_pop_add(gs_diag[[group_]][[batch_]], gates[[group_]][[batch_]][[gate_ids["B cells"]]], parent = pn2)
+    pn3 <- paste(pn2, "B cells", sep = "/")
+    gs_pop_add(gs_diag[[group_]][[batch_]], pbplus, parent = pn3)
+
+    pbplus_abs <- paste0(pn3, "/PB+")
+    PBgate_abs <- booleanFilter(paste0("!+", pbplus_abs), filterId="PB")
+    gs_pop_add(gs_diag[[group_]][[batch_]], PBgate_abs, parent = pn3)
+
+    pn_pb <- paste(pn3, "PB", sep = "/")
+    q_ids <- which(nodelist %in% c(
+      "Q1: IgD_BUV615- , CD27_APCR700+",
+      "Q2: IgD_BUV615+ , CD27_APCR700+",
+      "Q3: IgD_BUV615+ , CD27_APCR700-",
+      "Q4: IgD_BUV615- , CD27_APCR700-"
+    ))
+    for (i in q_ids) gs_pop_add(gs_diag[[group_]][[batch_]], gates[[group_]][[batch_]][[i]], parent = pn_pb)
+
+    recompute(gs_diag[[group_]][[batch_]])
+  }
+}
+
+# Pull counts for targets from gs_diag
+diag_counts <- do.call(rbind, lapply(gs_diag, function(x) do.call(rbind, lapply(x, function(gsX) {
+  gs_pop_get_count_fast(gsX, format="long")
+})))) %>%
+  select(fcsName=name, population=Population, count_diag=Count) %>%
+  filter(population %in% targets, fcsName %in% samples_to_check)
+
+cmp_diag <- cmp %>%
+  left_join(diag_counts, by=c("fcsName","population")) %>%
+  mutate(
+    d_diag_vs_amber = count_diag - countAmber,
+    d_diag_vs_rebuilt = count_diag - count_rebuilt
+  )
+
+cmp_diag
+
+# Interpretation:
+
+# What you want to see: count_diag now hugs Amber (and FlowJo-R). 
+# If it does, the villains were missing compensation and/or per-sample transform reuse (CXCR3 should be a good tell here).
+
+```
+
+## Truncation A/B
+
+If you still see a gap, test the truncate_max_range knob on your worst sample.
+
+```{r Truncation check}
+sn <- samples_to_check[1]
+ff_a <- read.FCS(design$fcsFiles[match(sn, design$fcsName)], truncate_max_range=TRUE)
+ff_b <- read.FCS(design$fcsFiles[match(sn, design$fcsName)], truncate_max_range=FALSE)
+range(ff_a@exprs[,"CXCR3"])  # compare channel range tails
+range(ff_b@exprs[,"CXCR3"])
+
+
+# Interpretation:
+
+# If tails differ, gates sitting near high-end edges can “lose” events with truncation. 
+# Keep it FALSE for transformed/compensated files unless you have a strong reason.
+```
+
+## Event-level diff (only if needed)
+
+Still not perfect? Pull the actual event indices from FlowJo-R vs your rebuilt/diag and see what’s leaking.
+
+```{r Event differences check}
+event_diff <- function(gsA, gsB, sn, path) {
+  ia <- gh_pop_get_indices(gsA[[sn]], path)
+  ib <- gh_pop_get_indices(gsB[[sn]], path)
+  list(
+    nA=length(ia), nB=length(ib),
+    inter=length(intersect(ia, ib)),
+    jaccard = length(intersect(ia, ib)) / length(union(ia, ib)),
+    A_not_B = length(setdiff(ia, ib)),
+    B_not_A = length(setdiff(ib, ia))
+  )
+}
+
+# Compare FlowJo vs DIAG (comp+per-sample transforms, no trunc)
+gA <- gs_flowJo
+# grab the diag GatingSet that contains sn
+gB <- gs_diag[[ design$group[match(samples_to_check[1], design$fcsName)] ]][[ design$batch[match(samples_to_check[1], design$fcsName)] ]]
+
+lapply(targets, function(p) event_diff(gA, gB, samples_to_check[1], p))
+
+
+
+# Interpretation:
+
+# If Jaccard ~1.0, we’re golden. If not, check parent mismatch again or gate geometry drift.
+```
+

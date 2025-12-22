@@ -1,0 +1,1457 @@
+---
+title: "6_cluster_2025Model_T2T3_AbTitre_linearRegression"
+output: html_document
+date: "2025-12-16"
+---
+# Unfiltered_6_cluster_STM: ImmuneAge (ControlAge) vs Ab titre
+# Timepoints: T2 and T3 (separate analyses + outputs)
+```{r Unfiltered_6_cluster_STM: ImmuneAge (ControlAge) vs Ab titre, include=FALSE}
+# ============================================================
+# Unfiltered_6_cluster_STM: ImmuneAge (ControlAge) vs Ab titre
+# Timepoints: T2 and T3 (separate analyses + outputs)
+# Join key: khorLabId
+# Models (within Group): log2_titre ~ ControlAge
+# Reports: R^2, slope p-value, RMSE (per group) + plots + tables
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(stringr)
+  library(ggplot2); library(broom)
+})
+
+# -------------------- INPUTS --------------------
+# Cluster-6 immune-age predictions (T1 clock outputs)
+cl6_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/Clock/PCA/controls_PC1_Age_ControlAge_DiffAge.csv"
+cl6_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/Clock/PCA/ds_PC1_Age_ControlAge_DiffAge.csv"
+
+# Design mapping to get khorLabId + Group (authoritative sample annotation)
+cleaned_rdata <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/supervised_signatures_MASTER_CLEANED.Rdata"
+
+# T2 titres (DESIGN table chosen)
+t2_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T2_titre_linearRegression/CHECK_T2_titre_mapping_Chronological_model.csv"
+
+# T3 titres table (already log2 and has khorLabId)
+t3_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T3_titre_linearRegression/log2titre_age_predAge_sampleName_korLabId.csv"
+
+# Outputs
+out_dir_t2 <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/ImmuneAgevT2"
+out_dir_t3 <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/ImmuneAgevT3"
+dir.create(out_dir_t2, recursive = TRUE, showWarnings = FALSE)
+dir.create(out_dir_t3, recursive = TRUE, showWarnings = FALSE)
+
+pal_grp <- c(TC = "#0533ff", DS = "#ff2600")
+
+# -------------------- HELPERS --------------------
+scalar_num <- function(x) suppressWarnings(as.numeric(x[1]))
+
+fmt_num <- function(x, digits = 2) {
+  v <- scalar_num(x)
+  if (is.na(v)) return("NA")
+  sprintf(paste0("%.", digits, "f"), v)
+}
+
+fmt_pval <- function(x) {
+  v <- scalar_num(x)
+  if (is.na(v)) return("NA")
+  v <- max(0, min(1, v))
+  if (v < 1e-4) return(formatC(v, format = "e", digits = 2))
+  sprintf("%.3f", v)
+}
+
+# vector-safe p-value formatter (DO NOT scalarize)
+fmt_p_vec <- function(p) {
+  vapply(p, function(v) {
+    v <- suppressWarnings(as.numeric(v))
+    if (!is.finite(v)) return("NA")
+    v <- max(0, min(1, v))
+    if (v < 1e-4) return(formatC(v, format="e", digits=2))
+    sprintf("%.3f", v)
+  }, character(1))
+}
+
+rmse_fun <- function(resid) sqrt(mean(resid^2, na.rm = TRUE))
+
+# Fit within each group: log2_titre ~ ControlAge
+fit_lm_by_group <- function(df, xvar, model_label) {
+  df %>%
+    filter(Group %in% c("TC","DS")) %>%
+    group_by(Group) %>%
+    group_modify(~{
+      d <- .x %>% filter(is.finite(.data[[xvar]]), is.finite(log2_titre))
+      n <- nrow(d)
+      if (n < 3) {
+        return(tibble(
+          n = n, model = model_label, xvar = xvar,
+          r2 = NA_real_, adj_r2 = NA_real_, rmse = NA_real_,
+          intercept = NA_real_, intercept_p = NA_real_,
+          slope = NA_real_, slope_p = NA_real_
+        ))
+      }
+      fit <- lm(reformulate(xvar, response = "log2_titre"), data = d)
+      gl  <- broom::glance(fit)
+      td  <- broom::tidy(fit)
+      b0  <- td %>% filter(term == "(Intercept)")
+      b1  <- td %>% filter(term == xvar)
+      res <- residuals(fit)
+
+      tibble(
+        n = n, model = model_label, xvar = xvar,
+        r2 = gl$r.squared, adj_r2 = gl$adj.r.squared,
+        rmse = rmse_fun(res),
+        intercept = b0$estimate, intercept_p = b0$p.value,
+        slope     = b1$estimate, slope_p     = b1$p.value
+      )
+    }) %>%
+    ungroup()
+}
+
+subtitle_from_stats <- function(stats_tab) {
+  tc <- stats_tab %>% filter(Group == "TC")
+  ds <- stats_tab %>% filter(Group == "DS")
+
+  sprintf(
+    "Within-group LM: log2_titre ~ ControlAge | TC: R^2=%s, RMSE=%s, p(slope)=%s    DS: R^2=%s, RMSE=%s, p(slope)=%s",
+    fmt_num(tc$r2), fmt_num(tc$rmse), fmt_pval(tc$slope_p),
+    fmt_num(ds$r2), fmt_num(ds$rmse), fmt_pval(ds$slope_p)
+  )
+}
+
+plot_scatter <- function(df, stats_tab, title_txt, out_dir, stem) {
+  subt <- subtitle_from_stats(stats_tab)
+
+  p <- ggplot(df %>% filter(Group %in% c("TC","DS"))) +
+    geom_point(aes(x = ControlAge, y = log2_titre, fill = Group),
+               shape = 21, size = 3, alpha = 0.9, color = "black", stroke = 0.35) +
+    geom_smooth(aes(x = ControlAge, y = log2_titre, color = Group),
+                method = "lm", se = TRUE, linewidth = 0.7, show.legend = FALSE) +
+    scale_fill_manual(values = pal_grp, name = NULL) +
+    scale_color_manual(values = pal_grp, guide = "none") +
+    labs(title = title_txt, subtitle = subt,
+         x = "Immune age (ControlAge; years)",
+         y = "Ab titre (log2)") +
+    theme_classic(base_size = 12) +
+    theme(
+      plot.title.position = "plot",
+      legend.position = "right",
+      legend.background = element_blank(),
+      legend.key = element_rect(fill = NA, color = NA),
+      plot.subtitle = element_text(size = 9),
+      axis.title   = element_text(size = 14),
+      axis.text    = element_text(size = 13)
+    ) +
+    guides(fill = guide_legend(override.aes = list(shape = 21, color = "black", stroke = 0.35)))
+
+  ggsave(file.path(out_dir, paste0(stem, ".pdf")), p, width = 7.6, height = 5.6, device = cairo_pdf)
+  ggsave(file.path(out_dir, paste0(stem, ".png")), p, width = 7.6, height = 5.6, dpi = 300)
+}
+
+# -------------------- LOAD DESIGN (khorLabId mapping) --------------------
+e <- new.env(parent = emptyenv())
+load(cleaned_rdata, envir = e)
+if (!exists("design_good", envir = e, inherits = FALSE)) stop("design_good not found in CLEANED Rdata: ", cleaned_rdata)
+
+design <- get("design_good", envir = e) %>%
+  mutate(across(where(is.character), trimws)) %>%
+  transmute(
+    sampleName = as.character(sampleName),
+    khorLabId  = as.character(khorLabId),
+    patientType = as.character(patientType),
+    Group = case_when(
+      patientType == "Control" ~ "TC",
+      patientType == "Down Syndrome" ~ "DS",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(Group), !is.na(khorLabId), !is.na(sampleName)) %>%
+  distinct()
+
+# -------------------- LOAD CLUSTER-6 PREDICTED IMMUNE AGE --------------------
+read_pred <- function(fp, group_label) {
+  read_csv(fp, show_col_types = FALSE) %>%
+    mutate(across(where(is.character), trimws)) %>%
+    select(sampleName, Age, ControlAge) %>%
+    mutate(Group = group_label)
+}
+
+pred_tc <- read_pred(cl6_tc_fp, "TC")
+pred_ds <- read_pred(cl6_ds_fp, "DS")
+pred_all <- bind_rows(pred_tc, pred_ds) %>%
+  left_join(design, by = c("sampleName","Group")) %>%
+  filter(!is.na(khorLabId)) %>%
+  distinct(sampleName, Group, Age, ControlAge, khorLabId)
+
+# sanity: khorLabId should map to exactly one ControlAge per group
+dup_pred <- pred_all %>% count(Group, khorLabId) %>% filter(n > 1)
+if (nrow(dup_pred) > 0) {
+  stop("Multiple predicted-immune-age rows for the same khorLabId within a group. First few:\n",
+       paste0(apply(head(dup_pred, 10), 1, paste, collapse=" | "), collapse="\n"))
+}
+
+# participant-level immune age lookup (by khorLabId + Group)
+pred_by_khor <- pred_all %>% select(khorLabId, Group, ControlAge)
+
+# ============================================================
+# ANALYSIS 1: Cluster-6 ImmuneAge predicts T2 log2 titre
+# ============================================================
+t2_raw <- read_csv(t2_fp, show_col_types = FALSE) %>%
+  mutate(across(where(is.character), trimws))
+
+# derive Group safely
+if ("Group" %in% names(t2_raw)) {
+  t2_raw <- t2_raw %>% mutate(Group = as.character(Group))
+} else if ("group" %in% names(t2_raw)) {
+  t2_raw <- t2_raw %>% mutate(Group = as.character(.data[["group"]]))
+} else if ("patientType" %in% names(t2_raw)) {
+  t2_raw <- t2_raw %>%
+    mutate(
+      Group = case_when(
+        patientType == "Control" ~ "TC",
+        patientType == "Down Syndrome" ~ "DS",
+        TRUE ~ NA_character_
+      )
+    )
+} else if ("patient_type" %in% names(t2_raw)) {
+  t2_raw <- t2_raw %>%
+    mutate(
+      Group = case_when(
+        .data[["patient_type"]] == "Control" ~ "TC",
+        .data[["patient_type"]] == "Down Syndrome" ~ "DS",
+        TRUE ~ NA_character_
+      )
+    )
+} else {
+  stop("T2 table has no Group/group/patientType column. Columns are: ",
+       paste(names(t2_raw), collapse = ", "))
+}
+
+t2 <- t2_raw %>%
+  transmute(
+    Group = as.character(Group),
+    sampleName = if ("sampleName" %in% names(t2_raw)) as.character(sampleName) else NA_character_,
+    khorLabId = as.character(khorLabId),
+    log2_titre = suppressWarnings(as.numeric(log2_titre))
+  ) %>%
+  filter(Group %in% c("TC","DS"), !is.na(khorLabId), is.finite(log2_titre)) %>%
+  distinct()
+
+
+# sanity: one T2 titre per khorLabId per group
+dup_t2 <- t2 %>% count(Group, khorLabId) %>% filter(n > 1)
+if (nrow(dup_t2) > 0) {
+  stop("Multiple T2 titre rows for the same khorLabId within a group. First few:\n",
+       paste0(apply(head(dup_t2, 10), 1, paste, collapse=" | "), collapse="\n"))
+}
+
+df_t2 <- pred_by_khor %>%
+  left_join(t2, by = c("khorLabId","Group")) %>%
+  filter(is.finite(ControlAge), is.finite(log2_titre))
+
+# export joined analysis dataset
+write_csv(df_t2, file.path(out_dir_t2, "DATA_cluster6_ControlAge_joined_to_T2_log2titre.csv"))
+
+# fit + export stats
+stats_t2 <- fit_lm_by_group(df_t2, xvar = "ControlAge", model_label = "T2: log2_titre ~ ControlAge (within Group)")
+write_csv(stats_t2, file.path(out_dir_t2, "STATS_cluster6_ControlAge_vs_T2_log2titre_byGroup.csv"))
+
+# plot
+plot_scatter(
+  df = df_t2,
+  stats_tab = stats_t2,
+  title_txt = "Unfiltered_6_cluster_STM: Immune age (ControlAge) vs T2 Ab titre (log2)",
+  out_dir = out_dir_t2,
+  stem = "PLOT_cluster6_ControlAge_vs_T2_log2titre"
+)
+
+message("T2 analysis complete -> ", out_dir_t2)
+
+# ============================================================
+# ANALYSIS 2: Cluster-6 ImmuneAge predicts T3 log2 titre
+# ============================================================
+t3_raw <- read_csv(t3_fp, show_col_types = FALSE) %>%
+  mutate(across(where(is.character), trimws))
+
+# derive Group safely
+if ("Group" %in% names(t3_raw)) {
+  t3_raw <- t3_raw %>% mutate(Group = as.character(Group))
+} else if ("group" %in% names(t3_raw)) {
+  t3_raw <- t3_raw %>% mutate(Group = as.character(.data[["group"]]))
+} else if ("patientType" %in% names(t3_raw)) {
+  t3_raw <- t3_raw %>%
+    mutate(
+      Group = case_when(
+        patientType == "Control" ~ "TC",
+        patientType == "Down Syndrome" ~ "DS",
+        TRUE ~ NA_character_
+      )
+    )
+} else if ("patient_type" %in% names(t3_raw)) {
+  t3_raw <- t3_raw %>%
+    mutate(
+      Group = case_when(
+        .data[["patient_type"]] == "Control" ~ "TC",
+        .data[["patient_type"]] == "Down Syndrome" ~ "DS",
+        TRUE ~ NA_character_
+      )
+    )
+} else {
+  stop("T3 table has no Group/group/patientType column. Columns are: ",
+       paste(names(t3_raw), collapse = ", "))
+}
+
+t3 <- t3_raw %>%
+  transmute(
+    Group = as.character(Group),
+    khorLabId = as.character(khorLabId),
+    log2_titre = suppressWarnings(as.numeric(log2_titre))
+  ) %>%
+  filter(Group %in% c("TC","DS"), !is.na(khorLabId), is.finite(log2_titre)) %>%
+  distinct()
+
+
+# sanity: one T3 titre per khorLabId per group
+dup_t3 <- t3 %>% count(Group, khorLabId) %>% filter(n > 1)
+if (nrow(dup_t3) > 0) {
+  stop("Multiple T3 titre rows for the same khorLabId within a group. First few:\n",
+       paste0(apply(head(dup_t3, 10), 1, paste, collapse=" | "), collapse="\n"))
+}
+
+df_t3 <- pred_by_khor %>%
+  left_join(t3, by = c("khorLabId","Group")) %>%
+  filter(is.finite(ControlAge), is.finite(log2_titre))
+
+# export joined analysis dataset
+write_csv(df_t3, file.path(out_dir_t3, "DATA_cluster6_ControlAge_joined_to_T3_log2titre.csv"))
+
+# fit + export stats
+stats_t3 <- fit_lm_by_group(df_t3, xvar = "ControlAge", model_label = "T3: log2_titre ~ ControlAge (within Group)")
+write_csv(stats_t3, file.path(out_dir_t3, "STATS_cluster6_ControlAge_vs_T3_log2titre_byGroup.csv"))
+
+# plot
+plot_scatter(
+  df = df_t3,
+  stats_tab = stats_t3,
+  title_txt = "Unfiltered_6_cluster_STM: Immune age (ControlAge) vs T3 Ab titre (log2)",
+  out_dir = out_dir_t3,
+  stem = "PLOT_cluster6_ControlAge_vs_T3_log2titre"
+)
+
+message("T3 analysis complete -> ", out_dir_t3)
+
+# -------------------- MODEL STATEMENT (printed to console) --------------------
+cat("\nMODELS USED (per timepoint, per group):\n")
+cat("  log2_titre ~ ControlAge\n")
+cat("Metrics reported per group: R^2, slope p-value, RMSE (training RMSE).\n\n")
+
+
+# ============================================================
+# APPEND-ONLY: Residual boxplots (refit TC + DS separately)
+# Model within each group: log2_titre ~ ControlAge
+# Outputs: 1 residual boxplot for T2, 1 for T3 + tables
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(dplyr); library(ggplot2); library(readr); library(broom)
+})
+
+# ---- hard checks so this snippet fails loudly (no silent assumptions) ----
+need_objs <- c("df_t2","df_t3","out_dir_t2","out_dir_t3")
+missing <- need_objs[!vapply(need_objs, exists, logical(1), inherits = TRUE)]
+if (length(missing) > 0) stop("Missing required objects for residual snippet: ", paste(missing, collapse = ", "))
+
+if (!exists("pal_grp", inherits = TRUE)) pal_grp <- c(TC = "#0533ff", DS = "#ff2600")
+
+# ---- helper: fit within group and return residuals + stats ----
+make_residual_boxplot <- function(df_in, out_dir, tp_label) {
+
+  req <- c("Group","ControlAge","log2_titre")
+  miss_cols <- setdiff(req, names(df_in))
+  if (length(miss_cols) > 0) stop(tp_label, ": df is missing required columns: ", paste(miss_cols, collapse = ", "))
+
+  df0 <- df_in %>%
+    mutate(
+      Group = as.character(Group),
+      ControlAge = suppressWarnings(as.numeric(ControlAge)),
+      log2_titre = suppressWarnings(as.numeric(log2_titre))
+    ) %>%
+    filter(Group %in% c("TC","DS"),
+           is.finite(ControlAge),
+           is.finite(log2_titre))
+
+  if (nrow(df0) < 3) stop(tp_label, ": not enough rows after filtering to fit models.")
+
+  fit_one_group <- function(d) {
+    g <- unique(d$Group)
+    if (length(g) != 1) stop("Internal error: fit_one_group got mixed groups.")
+    if (nrow(d) < 3) {
+      return(list(
+        stats = tibble(Group = g, n = nrow(d), r2 = NA_real_, rmse = NA_real_,
+                       slope = NA_real_, slope_p = NA_real_, intercept = NA_real_),
+        resid = d %>% mutate(fitted = NA_real_, residual = NA_real_)
+      ))
+    }
+    fit <- lm(log2_titre ~ ControlAge, data = d)
+    gl  <- broom::glance(fit)
+    td  <- broom::tidy(fit)
+
+    slope_row <- td %>% filter(term == "ControlAge")
+    int_row   <- td %>% filter(term == "(Intercept)")
+
+    fitted <- as.numeric(predict(fit, newdata = d))
+    resid  <- d$log2_titre - fitted
+    rmse   <- sqrt(mean(resid^2, na.rm = TRUE))
+
+    stats <- tibble(
+      Group = g,
+      n = nrow(d),
+      r2 = gl$r.squared,
+      rmse = rmse,
+      slope = slope_row$estimate,
+      slope_p = slope_row$p.value,
+      intercept = int_row$estimate
+    )
+
+    list(
+      stats = stats,
+      resid = d %>% mutate(fitted = fitted, residual = resid)
+    )
+  }
+
+  out_TC <- fit_one_group(df0 %>% filter(Group == "TC"))
+  out_DS <- fit_one_group(df0 %>% filter(Group == "DS"))
+
+  stats_tab <- bind_rows(out_TC$stats, out_DS$stats)
+  resid_tab <- bind_rows(out_TC$resid, out_DS$resid)
+
+  # ---- write tables ----
+  write_csv(stats_tab, file.path(out_dir, paste0("STATS_", tp_label, "_withinGroup_log2titre_vs_ControlAge.csv")))
+  write_csv(resid_tab, file.path(out_dir, paste0("RESIDUALS_", tp_label, "_perSubject_withinGroup.csv")))
+
+  # ---- plot subtitle (R2, RMSE, p for each group) ----
+  fmt_num <- function(x, dig=2) ifelse(is.finite(x), sprintf(paste0("%.",dig,"f"), x), "NA")
+  fmt_p   <- function(p) {
+    if (!is.finite(p)) return("NA")
+    if (p < 1e-4) return(formatC(p, format="e", digits=2))
+    sprintf("%.3f", p)
+  }
+
+  tc <- stats_tab %>% filter(Group == "TC")
+  ds <- stats_tab %>% filter(Group == "DS")
+
+  subt <- paste0(
+    "Within-group LM: log2_titre ~ ControlAge | ",
+    "TC: R^2=", fmt_num(tc$r2), ", RMSE=", fmt_num(tc$rmse), ", p=", fmt_p(tc$slope_p),
+    "    ",
+    "DS: R^2=", fmt_num(ds$r2), ", RMSE=", fmt_num(ds$rmse), ", p=", fmt_p(ds$slope_p)
+  )
+
+  # ---- residual boxplot ----
+  p <- ggplot(resid_tab, aes(x = Group, y = residual, fill = Group)) +
+    geom_hline(yintercept = 0, linetype = 2, color = "grey60") +
+    geom_boxplot(width = 0.55, outlier.shape = NA, color = "black", alpha = 0.75, linewidth = 0.6) +
+    geom_point(position = position_jitter(width = 0.10),
+               size = 3, shape = 21, stroke = 0.35, alpha = 0.85, color = "black") +
+    scale_fill_manual(values = pal_grp, guide = "none") +
+    labs(
+      title = paste0(tp_label, ": Residuals from within-group fits (log2_titre ~ ControlAge)"),
+      subtitle = subt,
+      x = NULL,
+      y = "Residual (observed − fitted)"
+    ) +
+    theme_classic(base_size = 12) +
+    theme(plot.title.position = "plot",
+          plot.subtitle = element_text(size = 9),
+          axis.title = element_text(size = 12),
+          axis.text = element_text(size = 12))
+
+  ggsave(file.path(out_dir, paste0("PLOT_RESIDUALS_", tp_label, "_withinGroup_ControlAge.pdf")),
+         p, width = 7.0, height = 5.2, device = cairo_pdf)
+  ggsave(file.path(out_dir, paste0("PLOT_RESIDUALS_", tp_label, "_withinGroup_ControlAge.png")),
+         p, width = 7.0, height = 5.2, dpi = 300)
+
+  invisible(list(stats = stats_tab, residuals = resid_tab))
+}
+
+# ---- run once for T2 and once for T3 ----
+make_residual_boxplot(df_t2, out_dir_t2, "T2")
+make_residual_boxplot(df_t3, out_dir_t3, "T3")
+
+message("Residual plots + tables written to: ", out_dir_t2, " and ", out_dir_t3)
+
+```
+
+
+# Compare ImmuneAge predictions: Unfiltered_6_cluster_STM vs 2025 model
+```{r Compare ImmuneAge predictions: Unfiltered_6_cluster_STM vs 2025 model, include=FALSE}
+# ============================================================
+# Snippet 2 (cold runnable)
+# Compare ImmuneAge predictions: Unfiltered_6_cluster_STM vs 2025 model (Clock_0.75_unfiltered)
+# Join key: khorLabId (within Group)
+# Outputs: merged data + correlation stats + plots
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(ggplot2); library(broom)
+})
+
+# -------------------- INPUTS --------------------
+# Cluster-6 model predicted ages
+cl6_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/Clock/PCA/controls_PC1_Age_ControlAge_DiffAge.csv"
+cl6_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/Clock/PCA/ds_PC1_Age_ControlAge_DiffAge.csv"
+
+# 2025 model predicted ages (UNFILTERED)
+unf_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered/controls_PC1_Age_ControlAge_DiffAge.csv"
+unf_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered/ds_PC1_Age_ControlAge_DiffAge.csv"
+
+# Design mapping: sampleName -> khorLabId and patientType -> Group
+cleaned_rdata <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/supervised_signatures_MASTER_CLEANED.Rdata"
+
+# Outputs
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/6_cluster_v_2025Model"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+pal_grp <- c(TC = "#0533ff", DS = "#ff2600")
+
+# -------------------- LOAD DESIGN --------------------
+e <- new.env(parent = emptyenv())
+load(cleaned_rdata, envir = e)
+if (!exists("design_good", envir = e, inherits = FALSE)) stop("design_good not found in CLEANED Rdata: ", cleaned_rdata)
+
+design <- get("design_good", envir = e) %>%
+  mutate(across(where(is.character), trimws)) %>%
+  transmute(
+    sampleName  = as.character(sampleName),
+    khorLabId   = as.character(khorLabId),
+    patientType = as.character(patientType),
+    Group = case_when(
+      patientType == "Control" ~ "TC",
+      patientType == "Down Syndrome" ~ "DS",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(sampleName), !is.na(khorLabId), !is.na(Group)) %>%
+  distinct()
+
+# -------------------- HELPERS --------------------
+read_pred <- function(fp, group_label, model_tag) {
+  df <- read_csv(fp, show_col_types = FALSE) %>%
+    mutate(across(where(is.character), trimws))
+
+  # hard requirements
+  need <- c("sampleName", "ControlAge", "Age")
+  miss <- setdiff(need, names(df))
+  if (length(miss) > 0) stop("Missing columns in ", model_tag, " file: ", fp, " | Missing: ", paste(miss, collapse=", "))
+
+  df %>%
+    transmute(
+      sampleName = as.character(sampleName),
+      Age = suppressWarnings(as.numeric(Age)),
+      ControlAge = suppressWarnings(as.numeric(ControlAge)),
+      Group = group_label,
+      Model = model_tag
+    )
+}
+
+attach_khor_and_collapse <- function(df_pred, model_tag) {
+  x <- df_pred %>%
+    left_join(design, by = c("sampleName","Group")) %>%
+    filter(!is.na(khorLabId), is.finite(ControlAge)) %>%
+    select(khorLabId, Group, sampleName, Age, ControlAge) %>%
+    distinct()
+
+  # enforce 1 row per (khorLabId, Group) per model
+  dup <- x %>% count(Group, khorLabId) %>% filter(n > 1)
+  if (nrow(dup) > 0) {
+    stop("Duplicate khorLabId mappings in ", model_tag, " after joining design (Group-specific). ",
+         "First few khorLabId: ", paste(head(dup$khorLabId, 10), collapse = ", "))
+  }
+
+  x %>% mutate(Model = model_tag)
+}
+
+cor_stats <- function(df, group_label) {
+  d <- df %>% filter(Group == group_label) %>%
+    filter(is.finite(ControlAge_cl6), is.finite(ControlAge_2025))
+
+  n <- nrow(d)
+  if (n < 3) {
+    return(tibble(
+      Group = group_label, n = n,
+      pearson_r = NA_real_, pearson_p = NA_real_,
+      spearman_rho = NA_real_, spearman_p = NA_real_,
+      lm_r2 = NA_real_, lm_rmse = NA_real_, lm_slope = NA_real_, lm_slope_p = NA_real_
+    ))
+  }
+
+  ct_p <- suppressWarnings(cor.test(d$ControlAge_cl6, d$ControlAge_2025, method = "pearson"))
+  ct_s <- suppressWarnings(cor.test(d$ControlAge_cl6, d$ControlAge_2025, method = "spearman", exact = FALSE))
+
+  fit <- lm(ControlAge_2025 ~ ControlAge_cl6, data = d)
+  gl <- broom::glance(fit)
+  td <- broom::tidy(fit)
+  b1 <- td %>% filter(term == "ControlAge_cl6")
+  rmse <- sqrt(mean(residuals(fit)^2))
+
+  tibble(
+    Group = group_label, n = n,
+    pearson_r = unname(ct_p$estimate), pearson_p = unname(ct_p$p.value),
+    spearman_rho = unname(ct_s$estimate), spearman_p = unname(ct_s$p.value),
+    lm_r2 = gl$r.squared, lm_rmse = rmse,
+    lm_slope = b1$estimate, lm_slope_p = b1$p.value
+  )
+}
+
+.scalar <- function(x) suppressWarnings(as.numeric(x[1]))
+
+fmt_p <- function(p) {
+  v <- .scalar(p)
+  if (!is.finite(v)) return("NA")
+  v <- max(0, min(1, v))
+  if (v < 1e-4) return(formatC(v, format="e", digits=2))
+  sprintf("%.3f", v)
+}
+
+fmt_num <- function(x, d = 2) {
+  v <- .scalar(x)
+  if (!is.finite(v)) return("NA")
+  sprintf(paste0("%.", d, "f"), v)
+}
+
+
+# -------------------- LOAD PREDICTIONS --------------------
+# Cluster-6
+cl6_tc <- read_pred(cl6_tc_fp, "TC", "cluster6")
+cl6_ds <- read_pred(cl6_ds_fp, "DS", "cluster6")
+cl6_all <- bind_rows(cl6_tc, cl6_ds)
+cl6_khor <- attach_khor_and_collapse(cl6_all, "cluster6") %>%
+  rename(ControlAge_cl6 = ControlAge, Age_cl6 = Age)
+
+# 2025 model
+unf_tc <- read_pred(unf_tc_fp, "TC", "model2025")
+unf_ds <- read_pred(unf_ds_fp, "DS", "model2025")
+unf_all <- bind_rows(unf_tc, unf_ds)
+unf_khor <- attach_khor_and_collapse(unf_all, "model2025") %>%
+  rename(ControlAge_2025 = ControlAge, Age_2025 = Age)
+
+# -------------------- MERGE (khorLabId + Group) --------------------
+merged <- cl6_khor %>%
+  select(khorLabId, Group, sampleName_cl6 = sampleName, Age_cl6, ControlAge_cl6) %>%
+  inner_join(
+    unf_khor %>% select(khorLabId, Group, sampleName_2025 = sampleName, Age_2025, ControlAge_2025),
+    by = c("khorLabId","Group")
+  )
+
+write_csv(merged, file.path(out_dir, "DATA_cluster6_vs_2025_ControlAge_joined_by_khorLabId.csv"))
+
+# -------------------- STATS --------------------
+stats_tab <- bind_rows(
+  cor_stats(merged, "TC"),
+  cor_stats(merged, "DS")
+)
+
+write_csv(stats_tab, file.path(out_dir, "STATS_cluster6_vs_2025_correlations_byGroup.csv"))
+
+# -------------------- PLOT (facet by group) --------------------
+# build facet labels with stats
+ann <- stats_tab %>%
+  mutate(
+    label = paste0(
+      "n=", n,
+      " | Pearson r=", fmt_num(pearson_r), " (p=", fmt_p(pearson_p), ")",
+      " | Spearman ρ=", fmt_num(spearman_rho), " (p=", fmt_p(spearman_p), ")",
+      "\nLM: R^2=", fmt_num(lm_r2), ", RMSE=", fmt_num(lm_rmse), ", slope p=", fmt_p(lm_slope_p)
+    )
+  ) %>%
+  select(Group, label)
+
+p <- ggplot(merged, aes(x = ControlAge_cl6, y = ControlAge_2025)) +
+  geom_point(aes(fill = Group), shape = 21, size = 3, alpha = 0.9, color = "black", stroke = 0.35) +
+  geom_smooth(aes(color = Group), method = "lm", se = TRUE, linewidth = 0.7, show.legend = FALSE) +
+  scale_fill_manual(values = pal_grp, name = NULL) +
+  scale_color_manual(values = pal_grp, guide = "none") +
+  facet_wrap(~Group, ncol = 2) +
+  labs(
+    title = "ImmuneAge concordance: Unfiltered cluster-6 vs 2025 model",
+    subtitle = "Each point is one participant (khorLabId) within group; 2025 model regressed on cluster-6 for display.",
+    x = "Cluster-6 immune age (ControlAge; years)",
+    y = "2025 immune age (ControlAge; years)"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(plot.title.position = "plot",
+        strip.text = element_text(size = 12),
+        legend.position = "right",
+        legend.background = element_blank(),
+        legend.key = element_rect(fill = NA, color = NA),
+        plot.subtitle = element_text(size = 10)) +
+  guides(fill = guide_legend(override.aes = list(shape = 21, color = "black", stroke = 0.35))) +
+  geom_text(
+    data = ann,
+    aes(x = -Inf, y = Inf, label = label),
+    inherit.aes = FALSE,
+    hjust = -0.05, vjust = 1.10, size = 3.2
+  ) +
+  coord_cartesian(clip = "off")
+
+ggsave(file.path(out_dir, "PLOT_cluster6_vs_2025_ControlAge_scatter_faceted.pdf"),
+       p, width = 10.5, height = 5.6, device = cairo_pdf)
+ggsave(file.path(out_dir, "PLOT_cluster6_vs_2025_ControlAge_scatter_faceted.png"),
+       p, width = 10.5, height = 5.6, dpi = 300)
+
+message("Wrote merged data, stats, and plots to: ", out_dir)
+
+
+```
+
+# Compare prediction of T2/T3 Ab titre by ImmuneAge:
+#   - cluster6 ControlAge vs 2025 ControlAge
+```{r UCompare prediction of T2/T3 Ab titre by ImmuneAge, include=FALSE}
+# ============================================================
+# Snippet 3 (cold runnable)
+# Compare prediction of T2/T3 Ab titre by ImmuneAge:
+#   - cluster6 ControlAge vs 2025 ControlAge
+# Within-group (TC, DS). Join key: khorLabId.
+# Head-to-head comparison via paired absolute errors (Wilcoxon signed-rank),
+# plus R^2 and RMSE per model.
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(ggplot2); library(broom)
+})
+
+# -------------------- INPUTS --------------------
+# Cluster-6 predicted immune ages
+cl6_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/Clock/PCA/controls_PC1_Age_ControlAge_DiffAge.csv"
+cl6_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/Clock/PCA/ds_PC1_Age_ControlAge_DiffAge.csv"
+
+# 2025 model predicted immune ages (UNFILTERED)
+unf_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered/controls_PC1_Age_ControlAge_DiffAge.csv"
+unf_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered/ds_PC1_Age_ControlAge_DiffAge.csv"
+
+# Design mapping
+cleaned_rdata <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/supervised_signatures_MASTER_CLEANED.Rdata"
+
+# Titres
+t2_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T2_titre_linearRegression/CHECK_T2_titre_mapping_Chronological_model.csv"
+t3_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T3_titre_linearRegression/log2titre_age_predAge_sampleName_korLabId.csv"
+
+# Outputs
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/6_cluster_v_2025Model"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+pal_grp <- c(TC = "#0533ff", DS = "#ff2600")
+
+# -------------------- LOAD DESIGN --------------------
+e <- new.env(parent = emptyenv())
+load(cleaned_rdata, envir = e)
+if (!exists("design_good", envir = e, inherits = FALSE)) stop("design_good not found in CLEANED Rdata: ", cleaned_rdata)
+
+design <- get("design_good", envir = e) %>%
+  mutate(across(where(is.character), trimws)) %>%
+  transmute(
+    sampleName  = as.character(sampleName),
+    khorLabId   = as.character(khorLabId),
+    patientType = as.character(patientType),
+    Group = case_when(
+      patientType == "Control" ~ "TC",
+      patientType == "Down Syndrome" ~ "DS",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(sampleName), !is.na(khorLabId), !is.na(Group)) %>%
+  distinct()
+
+# -------------------- HELPERS --------------------
+read_pred <- function(fp, group_label) {
+  read_csv(fp, show_col_types = FALSE) %>%
+    mutate(across(where(is.character), trimws)) %>%
+    transmute(sampleName = as.character(sampleName),
+              ControlAge = suppressWarnings(as.numeric(ControlAge)),
+              Group = group_label)
+}
+
+collapse_by_khor <- function(df_pred, model_name) {
+  x <- df_pred %>%
+    left_join(design, by = c("sampleName","Group")) %>%
+    filter(!is.na(khorLabId), is.finite(ControlAge)) %>%
+    select(khorLabId, Group, ControlAge) %>%
+    distinct()
+
+  dup <- x %>% count(Group, khorLabId) %>% filter(n > 1)
+  if (nrow(dup) > 0) {
+    stop("Duplicate khorLabId entries after mapping (", model_name, "). First few: ",
+         paste(head(dup$khorLabId, 10), collapse = ", "))
+  }
+
+  x %>% rename(!!paste0("ImmuneAge_", model_name) := ControlAge)
+}
+
+fit_stats <- function(df, xcol, group_label, tp) {
+  d <- df %>% filter(Group == group_label) %>% filter(is.finite(.data[[xcol]]), is.finite(log2_titre))
+  n <- nrow(d)
+  if (n < 3) {
+    return(tibble(timepoint = tp, Group = group_label, model = xcol, n = n,
+                  r2 = NA_real_, rmse = NA_real_, slope = NA_real_, slope_p = NA_real_))
+  }
+  fit <- lm(reformulate(xcol, response = "log2_titre"), data = d)
+  gl <- broom::glance(fit)
+  td <- broom::tidy(fit)
+  b1 <- td %>% filter(term == xcol)
+  rmse <- sqrt(mean(residuals(fit)^2))
+  tibble(timepoint = tp, Group = group_label, model = xcol, n = n,
+         r2 = gl$r.squared, rmse = rmse,
+         slope = b1$estimate, slope_p = b1$p.value)
+}
+
+pred_errors <- function(df, xcol, group_label, tp) {
+  d <- df %>% filter(Group == group_label) %>% filter(is.finite(.data[[xcol]]), is.finite(log2_titre))
+  n <- nrow(d)
+  if (n < 3) return(tibble())
+  fit <- lm(reformulate(xcol, response = "log2_titre"), data = d)
+  d %>%
+    mutate(timepoint = tp,
+           model = xcol,
+           fitted = as.numeric(predict(fit, newdata = d)),
+           residual = log2_titre - fitted,
+           abs_error = abs(residual)) %>%
+    select(timepoint, Group, khorLabId, model, log2_titre, fitted, residual, abs_error)
+}
+
+paired_error_test <- function(err_df, tp, group_label, m1, m2) {
+  d <- err_df %>% filter(timepoint == tp, Group == group_label) %>%
+    select(khorLabId, model, abs_error) %>%
+    pivot_wider(names_from = model, values_from = abs_error)
+
+  if (!all(c(m1, m2) %in% names(d))) {
+    return(tibble(timepoint = tp, Group = group_label,
+                  test = "paired Wilcoxon signed-rank on abs error",
+                  n = 0, median_delta = NA_real_, p_value = NA_real_))
+  }
+
+  d2 <- d %>% filter(is.finite(.data[[m1]]), is.finite(.data[[m2]]))
+  if (nrow(d2) < 3) {
+    return(tibble(timepoint = tp, Group = group_label,
+                  test = "paired Wilcoxon signed-rank on abs error",
+                  n = nrow(d2), median_delta = NA_real_, p_value = NA_real_))
+  }
+
+  delta <- d2[[m1]] - d2[[m2]]  # positive => m1 worse (higher error)
+  wt <- suppressWarnings(wilcox.test(d2[[m1]], d2[[m2]], paired = TRUE, exact = FALSE))
+  tibble(timepoint = tp, Group = group_label,
+         test = "paired Wilcoxon signed-rank on abs error",
+         n = nrow(d2),
+         median_delta = median(delta, na.rm = TRUE),
+         p_value = wt$p.value)
+}
+
+.scalar <- function(x) suppressWarnings(as.numeric(x[1]))
+fmt_p <- function(p) {
+  v <- .scalar(p)
+  if (!is.finite(v)) return("NA")
+  v <- max(0, min(1, v))
+  if (v < 1e-4) return(formatC(v, format="e", digits=2))
+  sprintf("%.3f", v)
+}
+fmt_num <- function(x, d=2) {
+  v <- .scalar(x)
+  if (!is.finite(v)) return("NA")
+  sprintf(paste0("%.", d, "f"), v)
+}
+
+# -------------------- LOAD IMMUNE AGES --------------------
+cl6_all <- bind_rows(
+  read_pred(cl6_tc_fp, "TC"),
+  read_pred(cl6_ds_fp, "DS")
+)
+unf_all <- bind_rows(
+  read_pred(unf_tc_fp, "TC"),
+  read_pred(unf_ds_fp, "DS")
+)
+
+cl6_k <- collapse_by_khor(cl6_all, "cluster6")
+unf_k <- collapse_by_khor(unf_all, "model2025")
+
+immune_join <- inner_join(cl6_k, unf_k, by = c("khorLabId","Group"))
+
+# -------------------- LOAD TITRES --------------------
+t2 <- read_csv(t2_fp, show_col_types = FALSE) %>%
+  mutate(across(where(is.character), trimws)) %>%
+  transmute(Group = as.character(Group),
+            khorLabId = as.character(khorLabId),
+            log2_titre = suppressWarnings(as.numeric(log2_titre))) %>%
+  filter(Group %in% c("TC","DS"), !is.na(khorLabId), is.finite(log2_titre)) %>%
+  distinct()
+
+t3_raw <- read_csv(t3_fp, show_col_types = FALSE) %>%
+  mutate(across(where(is.character), trimws))
+
+# robust group column
+if ("Group" %in% names(t3_raw)) {
+  t3_raw <- t3_raw %>% mutate(Group = as.character(Group))
+} else if ("group" %in% names(t3_raw)) {
+  t3_raw <- t3_raw %>% mutate(Group = as.character(.data[["group"]]))
+} else {
+  stop("T3 table missing Group column. Columns: ", paste(names(t3_raw), collapse=", "))
+}
+
+t3 <- t3_raw %>%
+  transmute(Group = as.character(Group),
+            khorLabId = as.character(khorLabId),
+            log2_titre = suppressWarnings(as.numeric(log2_titre))) %>%
+  filter(Group %in% c("TC","DS"), !is.na(khorLabId), is.finite(log2_titre)) %>%
+  distinct()
+
+# -------------------- JOIN TO TITRES --------------------
+df_t2 <- immune_join %>% inner_join(t2, by = c("khorLabId","Group"))
+df_t3 <- immune_join %>% inner_join(t3, by = c("khorLabId","Group"))
+
+write_csv(df_t2, file.path(out_dir, "DATA_joined_cluster6_2025_T2.csv"))
+write_csv(df_t3, file.path(out_dir, "DATA_joined_cluster6_2025_T3.csv"))
+
+# -------------------- FIT STATS --------------------
+models <- c("ImmuneAge_cluster6", "ImmuneAge_model2025")
+
+stats_t2 <- bind_rows(
+  fit_stats(df_t2, models[1], "TC", "T2"),
+  fit_stats(df_t2, models[2], "TC", "T2"),
+  fit_stats(df_t2, models[1], "DS", "T2"),
+  fit_stats(df_t2, models[2], "DS", "T2")
+)
+
+stats_t3 <- bind_rows(
+  fit_stats(df_t3, models[1], "TC", "T3"),
+  fit_stats(df_t3, models[2], "TC", "T3"),
+  fit_stats(df_t3, models[1], "DS", "T3"),
+  fit_stats(df_t3, models[2], "DS", "T3")
+)
+
+stats_all <- bind_rows(stats_t2, stats_t3)
+write_csv(stats_all, file.path(out_dir, "STATS_models_cluster6_vs_2025_predict_titres.csv"))
+
+# -------------------- PER-SUBJECT ERRORS --------------------
+err_all <- bind_rows(
+  pred_errors(df_t2, models[1], "TC", "T2"),
+  pred_errors(df_t2, models[2], "TC", "T2"),
+  pred_errors(df_t2, models[1], "DS", "T2"),
+  pred_errors(df_t2, models[2], "DS", "T2"),
+  pred_errors(df_t3, models[1], "TC", "T3"),
+  pred_errors(df_t3, models[2], "TC", "T3"),
+  pred_errors(df_t3, models[1], "DS", "T3"),
+  pred_errors(df_t3, models[2], "DS", "T3")
+)
+write_csv(err_all, file.path(out_dir, "PER_SUBJECT_predictions_and_errors.csv"))
+
+# -------------------- PAIRED ERROR COMPARISON --------------------
+tests <- bind_rows(
+  paired_error_test(err_all, "T2", "TC", models[1], models[2]),
+  paired_error_test(err_all, "T2", "DS", models[1], models[2]),
+  paired_error_test(err_all, "T3", "TC", models[1], models[2]),
+  paired_error_test(err_all, "T3", "DS", models[1], models[2])
+)
+write_csv(tests, file.path(out_dir, "PAIRED_absError_cluster6_minus_2025_signedrank.csv"))
+
+# -------------------- PLOTS: overlay both model lines, facet by Group --------------------
+plot_compare <- function(df, tp) {
+  d_long <- df %>%
+    pivot_longer(cols = all_of(models), names_to = "model", values_to = "ImmuneAge") %>%
+    mutate(model = recode(model,
+                          ImmuneAge_cluster6 = "Cluster-6 ImmuneAge",
+                          ImmuneAge_model2025 = "2025 ImmuneAge"))
+
+  # annotation per Group from stats + paired test
+  stat_sub <- stats_all %>% filter(timepoint == tp) %>%
+    mutate(model = recode(model,
+                          ImmuneAge_cluster6 = "Cluster-6 ImmuneAge",
+                          ImmuneAge_model2025 = "2025 ImmuneAge")) %>%
+    group_by(timepoint, Group) %>%
+    summarise(
+      label = paste0(model, ": R^2=", fmt_num(r2), ", RMSE=", fmt_num(rmse), ", p=", fmt_p(slope_p),
+                     collapse = "   |   "),
+      .groups = "drop"
+    )
+
+  test_sub <- tests %>% filter(timepoint == tp) %>%
+    mutate(label2 = paste0("Paired |e| test: median Δ(|e|) = ",
+                           fmt_num(median_delta), " (cluster6−2025), p=", fmt_p(p_value))) %>%
+    select(timepoint, Group, label2)
+
+  ann <- stat_sub %>% left_join(test_sub, by = c("timepoint","Group")) %>%
+    mutate(label = paste0(label, "\n", label2))
+
+  p <- ggplot(d_long, aes(x = ImmuneAge, y = log2_titre)) +
+    geom_point(aes(fill = Group), shape = 21, size = 3, alpha = 0.85, color = "black", stroke = 0.35) +
+    geom_smooth(aes(color = model), method = "lm", se = TRUE, linewidth = 0.8) +
+    facet_wrap(~Group, ncol = 2) +
+    scale_fill_manual(values = pal_grp, name = NULL) +
+    labs(
+      title = paste0(tp, ": ImmuneAge prediction of Ab titre — Cluster-6 vs 2025 model"),
+      subtitle = "Within-group fits: log2_titre ~ ImmuneAge; compare RMSE/R^2 and paired absolute errors (same subjects).",
+      x = "ImmuneAge (years)",
+      y = paste0(tp, " Ab titre (log2)")
+    ) +
+    theme_classic(base_size = 12) +
+    theme(plot.title.position = "plot",
+          legend.position = "right",
+          legend.background = element_blank(),
+          legend.key = element_rect(fill = NA, color = NA),
+          strip.text = element_text(size = 12),
+          plot.subtitle = element_text(size = 10)) +
+    geom_text(
+      data = ann,
+      aes(x = -Inf, y = Inf, label = label),
+      inherit.aes = FALSE,
+      hjust = -0.05, vjust = 1.10, size = 3.0
+    ) +
+    coord_cartesian(clip = "off")
+
+  p
+}
+
+p2 <- plot_compare(df_t2, "T2")
+ggsave(file.path(out_dir, "PLOT_compare_cluster6_vs_2025_predict_T2.pdf"), p2, width = 12, height = 6, device = cairo_pdf)
+ggsave(file.path(out_dir, "PLOT_compare_cluster6_vs_2025_predict_T2.png"), p2, width = 12, height = 6, dpi = 300)
+
+p3 <- plot_compare(df_t3, "T3")
+ggsave(file.path(out_dir, "PLOT_compare_cluster6_vs_2025_predict_T3.pdf"), p3, width = 12, height = 6, device = cairo_pdf)
+ggsave(file.path(out_dir, "PLOT_compare_cluster6_vs_2025_predict_T3.png"), p3, width = 12, height = 6, dpi = 300)
+
+message("Snippet 3 complete. Wrote comparison outputs to: ", out_dir)
+cat("\nMethod note: Model comparison is based on RMSE/R^2 within-group and paired Wilcoxon signed-rank test on |errors| across the same subjects.\n")
+
+
+```
+
+
+
+# Compare titre prediction by 3 predictors:
+#   (1) Cluster-6 ImmuneAge, (2) 2025 ImmuneAge, (3) Chronological age
+
+```{r Chrono vs 2025 model vs Unfiltered_6_cluster_STM: ImmuneAge (ControlAge) vs Ab titre, include=FALSE}
+
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(ggplot2); library(broom); library(stringr)
+})
+
+# -------------------- INPUTS --------------------
+cl6_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/Clock/PCA/controls_PC1_Age_ControlAge_DiffAge.csv"
+cl6_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/Clock/PCA/ds_PC1_Age_ControlAge_DiffAge.csv"
+
+unf_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered/controls_PC1_Age_ControlAge_DiffAge.csv"
+unf_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered/ds_PC1_Age_ControlAge_DiffAge.csv"
+
+cleaned_rdata <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/supervised_signatures_MASTER_CLEANED.Rdata"
+
+t2_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T2_titre_linearRegression/CHECK_T2_titre_mapping_Chronological_model.csv"
+t3_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T3_titre_linearRegression/log2titre_age_predAge_sampleName_korLabId.csv"
+
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/6_cluster_v_2025Model"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+pal_grp <- c(TC = "#0533ff", DS = "#ff2600")
+pal_model <- c(
+  `Cluster-6 ImmuneAge` = "#00BFC4",
+  `2025 ImmuneAge`      = "#F8766D",
+  `Chronological age (TC-fit)` = "#7A7A7A"
+)
+
+# -------------------- FORMATTERS --------------------
+.scalar <- function(x) suppressWarnings(as.numeric(x[1]))
+fmt_p <- function(p) {
+  v <- .scalar(p)
+  if (!is.finite(v)) return("NA")
+  v <- max(0, min(1, v))
+  if (v < 1e-4) return(formatC(v, format="e", digits=2))
+  sprintf("%.3f", v)
+}
+fmt_num <- function(x, d=2) {
+  v <- .scalar(x)
+  if (!is.finite(v)) return("NA")
+  sprintf(paste0("%.", d, "f"), v)
+}
+
+# vector-safe p-value formatter (DO NOT scalarize)
+fmt_p_vec <- function(p) {
+  vapply(p, function(v) {
+    v <- suppressWarnings(as.numeric(v))
+    if (!is.finite(v)) return("NA")
+    v <- max(0, min(1, v))
+    if (v < 1e-4) return(formatC(v, format="e", digits=2))
+    sprintf("%.3f", v)
+  }, character(1))
+}
+
+# -------------------- LOAD DESIGN (sampleName -> khorLabId, Group) --------------------
+e <- new.env(parent = emptyenv())
+load(cleaned_rdata, envir = e)
+if (!exists("design_good", envir = e, inherits = FALSE)) stop("design_good not found in CLEANED Rdata: ", cleaned_rdata)
+
+design <- get("design_good", envir = e) %>%
+  mutate(across(where(is.character), trimws)) %>%
+  transmute(
+    sampleName  = as.character(sampleName),
+    khorLabId   = as.character(khorLabId),
+    patientType = as.character(patientType),
+    Group = case_when(
+      patientType == "Control" ~ "TC",
+      patientType == "Down Syndrome" ~ "DS",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(sampleName), !is.na(khorLabId), !is.na(Group)) %>%
+  distinct()
+
+# -------------------- HELPERS --------------------
+read_pred <- function(fp, group_label) {
+  df <- read_csv(fp, show_col_types = FALSE) %>% mutate(across(where(is.character), trimws))
+  need <- c("sampleName","ControlAge")
+  miss <- setdiff(need, names(df))
+  if (length(miss) > 0) stop("Missing columns in predicted-age file: ", fp, " | Missing: ", paste(miss, collapse=", "))
+  df %>%
+    transmute(sampleName = as.character(sampleName),
+              ControlAge = suppressWarnings(as.numeric(ControlAge)),
+              Group = group_label)
+}
+
+collapse_by_khor <- function(df_pred, model_name) {
+  x <- df_pred %>%
+    left_join(design, by = c("sampleName","Group")) %>%
+    filter(!is.na(khorLabId), is.finite(ControlAge)) %>%
+    select(khorLabId, Group, ControlAge) %>%
+    distinct()
+
+  dup <- x %>% count(Group, khorLabId) %>% filter(n > 1)
+  if (nrow(dup) > 0) {
+    stop("Duplicate khorLabId entries after mapping (", model_name, "). First few: ",
+         paste(head(dup$khorLabId, 10), collapse = ", "))
+  }
+  x %>% rename(!!paste0("ImmuneAge_", model_name) := ControlAge)
+}
+
+fit_stats <- function(fit, xcol) {
+  gl <- broom::glance(fit)
+  td <- broom::tidy(fit)
+  b1 <- td %>% filter(term == xcol)
+  tibble(
+    r2 = gl$r.squared,
+    rmse = sqrt(mean(residuals(fit)^2)),
+    slope_p = b1$p.value
+  )
+}
+
+fit_tc_only <- function(df, xcol) {
+  d <- df %>% filter(Group == "TC") %>% filter(is.finite(.data[[xcol]]), is.finite(log2_titre))
+  if (nrow(d) < 3) stop("Chrono TC-fit failed: n_TC < 3.")
+  lm(reformulate(xcol, response="log2_titre"), data = d)
+}
+
+chrono_grid <- function(df, fit_chr, xcol = "ChronoAge") {
+  xr <- range(df[[xcol]], na.rm = TRUE)
+  grid <- tibble(ChronoAge = seq(xr[1], xr[2], length.out = 200))
+  pr <- predict(fit_chr, newdata = grid, se.fit = TRUE)
+  grid %>%
+    mutate(
+      fit = as.numeric(pr$fit),
+      se  = as.numeric(pr$se.fit),
+      lo  = fit - 1.96 * se,
+      hi  = fit + 1.96 * se,
+      model = "Chronological age (TC-fit)"
+    )
+}
+
+resid_within_group <- function(df, xcol, model_label, tp_label) {
+  out <- list()
+  for (g in c("TC","DS")) {
+    d <- df %>% filter(Group == g) %>% filter(is.finite(.data[[xcol]]), is.finite(log2_titre))
+    if (nrow(d) < 3) next
+    fit <- lm(reformulate(xcol, response="log2_titre"), data = d)
+    fitted <- as.numeric(predict(fit, newdata = d))
+    out[[g]] <- d %>%
+      transmute(timepoint = tp_label, Group, model = model_label,
+                khorLabId, residual = log2_titre - fitted)
+  }
+  bind_rows(out)
+}
+
+resid_vs_tc_line <- function(df, fit_tc, xcol, model_label, tp_label) {
+  d <- df %>% filter(is.finite(.data[[xcol]]), is.finite(log2_titre))
+  fitted <- as.numeric(predict(fit_tc, newdata = d))
+  d %>%
+    transmute(timepoint = tp_label, Group, model = model_label,
+              khorLabId, residual = log2_titre - fitted)
+}
+
+# mw_stats <- function(resid_df, tp_label) {
+#   resid_df %>%
+#     filter(timepoint == tp_label, Group %in% c("TC","DS"), is.finite(residual)) %>%
+#     group_by(model) %>%
+#     summarise(
+#       mw_p = tryCatch(wilcox.test(residual ~ Group)$p.value, error = function(e) NA_real_),
+#       delta_median_DS_minus_TC = median(residual[Group=="DS"], na.rm=TRUE) - median(residual[Group=="TC"], na.rm=TRUE),
+#       .groups = "drop"
+#     )
+# }
+mw_stats <- function(resid_df, tp_label) {
+  resid_df %>%
+    filter(timepoint == tp_label, Group %in% c("TC","DS"), is.finite(residual)) %>%
+    group_by(model) %>%
+    group_modify(~{
+      d <- .x
+      ds <- d$residual[d$Group == "DS"]
+      tc <- d$residual[d$Group == "TC"]
+
+      if (length(ds) < 2 || length(tc) < 2) {
+        return(tibble(mw_p = NA_real_, delta_median_DS_minus_TC = NA_real_))
+      }
+
+      p <- suppressWarnings(wilcox.test(ds, tc, exact = FALSE)$p.value)
+      tibble(
+        mw_p = p,
+        delta_median_DS_minus_TC = median(ds, na.rm = TRUE) - median(tc, na.rm = TRUE)
+      )
+    }) %>%
+    ungroup()
+}
+
+# -------------------- LOAD IMMUNE AGES --------------------
+cl6_all <- bind_rows(read_pred(cl6_tc_fp, "TC"), read_pred(cl6_ds_fp, "DS"))
+unf_all <- bind_rows(read_pred(unf_tc_fp, "TC"), read_pred(unf_ds_fp, "DS"))
+
+cl6_k <- collapse_by_khor(cl6_all, "cluster6")
+unf_k <- collapse_by_khor(unf_all, "model2025")
+
+immune_join <- inner_join(cl6_k, unf_k, by = c("khorLabId","Group"))
+
+# -------------------- LOAD TITRES --------------------
+t2 <- read_csv(t2_fp, show_col_types = FALSE) %>%
+  mutate(across(where(is.character), trimws)) %>%
+  transmute(Group = as.character(Group),
+            khorLabId = as.character(khorLabId),
+            ChronoAge = suppressWarnings(as.numeric(Age)),
+            log2_titre = suppressWarnings(as.numeric(log2_titre))) %>%
+  filter(Group %in% c("TC","DS"), !is.na(khorLabId), is.finite(log2_titre), is.finite(ChronoAge)) %>%
+  distinct()
+
+t3_raw <- read_csv(t3_fp, show_col_types = FALSE) %>%
+  mutate(across(where(is.character), trimws))
+
+if ("Group" %in% names(t3_raw)) {
+  t3_raw <- t3_raw %>% mutate(Group = as.character(Group))
+} else if ("group" %in% names(t3_raw)) {
+  t3_raw <- t3_raw %>% mutate(Group = as.character(.data[["group"]]))
+} else {
+  stop("T3 table missing Group column. Columns: ", paste(names(t3_raw), collapse=", "))
+}
+
+t3 <- t3_raw %>%
+  transmute(Group = as.character(Group),
+            khorLabId = as.character(khorLabId),
+            ChronoAge = suppressWarnings(as.numeric(Age)),
+            log2_titre = suppressWarnings(as.numeric(log2_titre))) %>%
+  filter(Group %in% c("TC","DS"), !is.na(khorLabId), is.finite(log2_titre), is.finite(ChronoAge)) %>%
+  distinct()
+
+# -------------------- JOIN TO TITRES --------------------
+df_t2 <- immune_join %>% inner_join(t2, by = c("khorLabId","Group"))
+df_t3 <- immune_join %>% inner_join(t3, by = c("khorLabId","Group"))
+
+write_csv(df_t2, file.path(out_dir, "DATA_joined_cluster6_2025_CHRONO_T2.csv"))
+write_csv(df_t3, file.path(out_dir, "DATA_joined_cluster6_2025_CHRONO_T3.csv"))
+
+# ============================================================
+# PLOTTING + RESIDUALS (Chrono is ALWAYS TC-fit only)
+# ============================================================
+run_tp <- function(df_in, tp_label) {
+
+  df <- df_in %>%
+    mutate(
+      Group = as.character(Group),
+      log2_titre = suppressWarnings(as.numeric(log2_titre)),
+      ImmuneAge_cluster6 = suppressWarnings(as.numeric(ImmuneAge_cluster6)),
+      ImmuneAge_model2025 = suppressWarnings(as.numeric(ImmuneAge_model2025)),
+      ChronoAge = suppressWarnings(as.numeric(ChronoAge))
+    ) %>%
+    filter(Group %in% c("TC","DS"),
+           is.finite(log2_titre),
+           is.finite(ImmuneAge_cluster6),
+           is.finite(ImmuneAge_model2025),
+           is.finite(ChronoAge))
+
+  # --- fits for ImmuneAge models (within-group) ---
+  fit_c6_TC <- lm(log2_titre ~ ImmuneAge_cluster6, data = df %>% filter(Group=="TC"))
+  fit_c6_DS <- lm(log2_titre ~ ImmuneAge_cluster6, data = df %>% filter(Group=="DS"))
+  fit_25_TC <- lm(log2_titre ~ ImmuneAge_model2025, data = df %>% filter(Group=="TC"))
+  fit_25_DS <- lm(log2_titre ~ ImmuneAge_model2025, data = df %>% filter(Group=="DS"))
+
+  s_c6_TC <- fit_stats(fit_c6_TC, "ImmuneAge_cluster6")
+  s_c6_DS <- fit_stats(fit_c6_DS, "ImmuneAge_cluster6")
+  s_25_TC <- fit_stats(fit_25_TC, "ImmuneAge_model2025")
+  s_25_DS <- fit_stats(fit_25_DS, "ImmuneAge_model2025")
+
+  # --- chrono fit (TC only) ---
+  fit_chr_TC <- fit_tc_only(df, "ChronoAge")
+  s_chr_TC <- fit_stats(fit_chr_TC, "ChronoAge")
+  grid_chr <- chrono_grid(df, fit_chr_TC, xcol="ChronoAge") %>%
+    bind_rows(chrono_grid(df, fit_chr_TC, xcol="ChronoAge")) %>%
+    mutate(Group = rep(c("DS","TC"), each = 200))
+
+  # --- annotations per facet (DS, TC) ---
+  # ann <- tibble(
+  #   Group = c("DS","TC"),
+  #   label = c(
+  #     paste0(
+  #       "Cluster-6: R^2=", fmt_num(s_c6_DS$r2), ", RMSE=", fmt_num(s_c6_DS$rmse), ", p=", fmt_p(s_c6_DS$slope_p),
+  #       "   |   2025: R^2=", fmt_num(s_25_DS$r2), ", RMSE=", fmt_num(s_25_DS$rmse), ", p=", fmt_p(s_25_DS$slope_p),
+  #       "   |   Chrono(TC-fit): R^2=", fmt_num(s_chr_TC$r2), ", RMSE=", fmt_num(s_chr_TC$rmse), ", p=", fmt_p(s_chr_TC$slope_p)
+  #     ),
+  #     paste0(
+  #       "Cluster-6: R^2=", fmt_num(s_c6_TC$r2), ", RMSE=", fmt_num(s_c6_TC$rmse), ", p=", fmt_p(s_c6_TC$slope_p),
+  #       "   |   2025: R^2=", fmt_num(s_25_TC$r2), ", RMSE=", fmt_num(s_25_TC$rmse), ", p=", fmt_p(s_25_TC$slope_p),
+  #       "   |   Chrono(TC-fit): R^2=", fmt_num(s_chr_TC$r2), ", RMSE=", fmt_num(s_chr_TC$rmse), ", p=", fmt_p(s_chr_TC$slope_p)
+  #     )
+  #   )
+  # )
+ann <- tibble(
+  Group = c("DS","TC"),
+  label = c(
+    paste0(
+      "Cluster-6: R^2=", fmt_num(s_c6_DS$r2), ", RMSE=", fmt_num(s_c6_DS$rmse), ", p=", fmt_p(s_c6_DS$slope_p), "\n",
+      "2025:     R^2=", fmt_num(s_25_DS$r2), ", RMSE=", fmt_num(s_25_DS$rmse), ", p=", fmt_p(s_25_DS$slope_p), "\n",
+      "Chrono (TC-fit): R^2=", fmt_num(s_chr_TC$r2), ", RMSE=", fmt_num(s_chr_TC$rmse), ", p=", fmt_p(s_chr_TC$slope_p)
+    ),
+    paste0(
+      "Cluster-6: R^2=", fmt_num(s_c6_TC$r2), ", RMSE=", fmt_num(s_c6_TC$rmse), ", p=", fmt_p(s_c6_TC$slope_p), "\n",
+      "2025:     R^2=", fmt_num(s_25_TC$r2), ", RMSE=", fmt_num(s_25_TC$rmse), ", p=", fmt_p(s_25_TC$slope_p), "\n",
+      "Chrono (TC-fit): R^2=", fmt_num(s_chr_TC$r2), ", RMSE=", fmt_num(s_chr_TC$rmse), ", p=", fmt_p(s_chr_TC$slope_p)
+    )
+  )
+)
+
+  # --- long points (3 models) ---
+  long <- df %>%
+    transmute(
+      Group, log2_titre,
+      `Cluster-6 ImmuneAge` = ImmuneAge_cluster6,
+      `2025 ImmuneAge`      = ImmuneAge_model2025,
+      `Chronological age (TC-fit)` = ChronoAge
+    ) %>%
+    pivot_longer(cols = c(`Cluster-6 ImmuneAge`, `2025 ImmuneAge`, `Chronological age (TC-fit)`),
+                 names_to = "model", values_to = "x")
+
+  # --- scatter plot (facet by Group, overlay 3 lines) ---
+  p_scatter <- ggplot(long, aes(x = x, y = log2_titre)) +
+    geom_point(aes(fill = Group), shape = 21, size = 3, alpha = 0.70, # <-- change point opacity on scatter plot
+               color = "black", stroke = 0.25) +
+    geom_smooth(
+      data = long %>% filter(model %in% c("Cluster-6 ImmuneAge","2025 ImmuneAge")),
+      aes(color = model),
+      method = "lm", se = TRUE, linewidth = 0.85, alpha = 0.12
+    ) +
+    geom_ribbon(data = grid_chr, aes(x = ChronoAge, ymin = lo, ymax = hi),
+                inherit.aes = FALSE, alpha = 0.12) +
+    geom_line(data = grid_chr, aes(x = ChronoAge, y = fit, color = model),
+              inherit.aes = FALSE, linewidth = 0.95) +
+    facet_wrap(~Group, ncol = 2) +
+    scale_fill_manual(values = pal_grp, name = NULL) +
+    scale_color_manual(values = pal_model, name = "model") +
+    labs(
+      title = paste0(tp_label, ": Ab titre prediction — Cluster-6 vs 2025 vs Chronological age"),
+      subtitle = "ImmuneAge fits within-group; Chronological age fit to TC only and shown in both panels.",
+      x = "Predictor (years)",
+      y = paste0(tp_label, " Ab titre (log2)")
+    ) +
+    theme_classic(base_size = 12) +
+    theme(plot.title.position = "plot",
+          strip.text = element_text(size = 12),
+          legend.position = "right",
+          legend.background = element_blank(),
+          legend.key = element_rect(fill = NA, color = NA),
+          plot.subtitle = element_text(size = 10)) +
+    # geom_text(data = ann, aes(x = -Inf, y = Inf, label = label),
+    #           inherit.aes = FALSE, hjust = -0.05, vjust = 1.10, size = 3.1) +
+    # coord_cartesian(clip = "off")
+    geom_text(
+  data = ann,
+  aes(x = -Inf, y = Inf, label = label),
+  inherit.aes = FALSE,
+  hjust = -0.02, vjust = 1.05,
+  size = 3.1,
+  lineheight = 0.95
+) +
+coord_cartesian(clip = "off") +
+theme(plot.margin = margin(t = 18, r = 18, b = 10, l = 10))
+
+
+  ggsave(file.path(out_dir, paste0("PLOT_", tp_label, "_overlay_models_facetedByGroup.pdf")),
+         p_scatter, width = 12, height = 6, device = cairo_pdf)
+  ggsave(file.path(out_dir, paste0("PLOT_", tp_label, "_overlay_models_facetedByGroup.png")),
+         p_scatter, width = 12, height = 6, dpi = 300)
+
+  # --- residuals ---
+  res_c6 <- resid_within_group(df, "ImmuneAge_cluster6", "Cluster-6 ImmuneAge", tp_label)
+  res_25 <- resid_within_group(df, "ImmuneAge_model2025", "2025 ImmuneAge", tp_label)
+  res_chr <- resid_vs_tc_line(df, fit_chr_TC, "ChronoAge", "Chronological age (TC-fit)", tp_label)
+
+  resid_all <- bind_rows(res_c6, res_25, res_chr)
+  write_csv(resid_all, file.path(out_dir, paste0("RESIDUALS_", tp_label, "_perSubject_all3models.csv")))
+
+  mw <- mw_stats(resid_all, tp_label)
+ message(capture.output(print(mw)) |> paste(collapse="\n"))
+
+
+  write_csv(mw, file.path(out_dir, paste0("RESIDUALS_", tp_label, "_MW_DSvsTC_byModel.csv")))
+
+  ann_r <- mw %>%
+  mutate(
+    p_str = fmt_p_vec(mw_p),
+    d_str = sprintf("%+.2f", delta_median_DS_minus_TC),
+    label = paste0("Mann–Whitney p=", p_str, " | median Δ (DS−TC)=", d_str)
+  )
+
+
+  y_max <- resid_all %>% group_by(model) %>% summarise(y = max(residual, na.rm=TRUE), .groups="drop")
+  y_min <- min(resid_all$residual, na.rm=TRUE)
+  y_rng <- max(y_max$y, na.rm=TRUE) - y_min
+  ann_r <- ann_r %>% left_join(y_max, by="model") %>% mutate(x=1.5, y = y + 0.10*y_rng)
+
+  p_res <- ggplot(resid_all, aes(x = Group, y = residual, fill = Group)) +
+    geom_hline(yintercept = 0, linetype = 2, color = "grey60") +
+    geom_boxplot(width = 0.55, outlier.shape = NA, color = "black", alpha = 0.75, linewidth = 0.6) +
+    geom_point(position = position_jitter(width = 0.10),
+               size = 2.8, shape = 21, stroke = 0.35, alpha = 0.85, color = "black") +
+    scale_fill_manual(values = pal_grp, guide = "none") +
+    facet_wrap(~model, ncol = 3) +
+    geom_text(data = ann_r, aes(x = x, y = y, label = label),
+              inherit.aes = FALSE, size = 3.2) +
+    labs(
+      title = paste0(tp_label, ": Residuals by model"),
+      subtitle = "Cluster-6/2025 residuals from within-group fits; Chrono residuals vs TC chrono line.",
+      x = NULL, y = "Residual (observed − fitted)"
+    ) +
+    theme_classic(base_size = 12) +
+    theme(plot.title.position = "plot",
+          strip.text = element_text(size = 11),
+          plot.subtitle = element_text(size = 10)) +
+    coord_cartesian(clip = "off")
+
+  ggsave(file.path(out_dir, paste0("PLOT_", tp_label, "_residuals_boxplots_all3models.pdf")),
+         p_res, width = 13, height = 5.2, device = cairo_pdf)
+  ggsave(file.path(out_dir, paste0("PLOT_", tp_label, "_residuals_boxplots_all3models.png")),
+         p_res, width = 13, height = 5.2, dpi = 300)
+
+  invisible(TRUE)
+}
+
+run_tp(df_t2, "T2")
+run_tp(df_t3, "T3")
+
+message("Done. Wrote updated overlay + residual plots to: ", out_dir)
+
+
+
+```
+
+
+# Timepoints: T2 and T3 (separate analyses + outputs)
+```{r Unfiltered_6_cluster_STM: ImmuneAge (ControlAge) vs Ab titre, include=FALSE}
+
+
+```
+

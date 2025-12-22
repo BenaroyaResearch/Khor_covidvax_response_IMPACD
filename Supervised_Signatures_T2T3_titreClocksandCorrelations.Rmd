@@ -1,0 +1,2356 @@
+---
+title: "Supervised_Signatures_T2T3_titreClocksandCorrelations"
+output: html_document
+date: "2025-12-17"
+---
+
+#Supervised signatures (T1 pctParent) -> correlate vs T2/T3 titres
+# Policy: keep subset if TC Spearman p < 0.05 with n >= 8
+# Then: TC-anchored z -> PCA(TC) -> fit log2_titre ~ PC1 (TC) -> project DS
+# QC: tables + per-subset plots + master small-multiples + volcano (BH-FDR) per group
+
+```{r 00_setup, message=FALSE, warning=FALSE}
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(tibble)
+  library(stringr); library(ggplot2); library(patchwork)
+})
+
+# ---- Inputs ----
+master_rdata <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/supervised_signatures_MASTER_CLEANED.Rdata"
+
+t2_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T2_titre_linearRegression/CHECK_T2_titre_mapping_Chronological_model.csv"
+t3_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T3_titre_linearRegression/log2titre_age_predAge_sampleName_korLabId.csv"
+
+# ---- Output base ----
+out_base <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Supervised_Signatures"
+dir.create(out_base, recursive = TRUE, showWarnings = FALSE)
+
+# ---- Signature sets (as in signatures_good$name) ----
+sig_sets_raw <- c("A/w Pneumovax", "FluVax", "Flu 1", "Flu2", "Flu3")
+
+# ---- Policy ----
+alpha_corr <- 0.05
+min_n <- 8
+
+# ---- Debug knobs (run ONE at a time first) ----
+debug_set <- "FluVax"   # change this as needed
+debug_tp  <- "T2"       # "T2" or "T3"
+
+```
+
+## Chunk 1 — Helpers (no regex for token parsing; safe filename sanitizer)
+
+```{r 01_helpers, message=FALSE, warning=FALSE}
+sanitize_folder <- function(x) gsub("/", "_", x, fixed = TRUE)
+
+sanitize_filename <- function(x) {
+  # keep only A-Z a-z 0-9 _ - . and spaces; convert other chars to _
+  x <- as.character(x)
+  x <- gsub("/", "_", x, fixed = TRUE)
+  chars <- strsplit(x, "", fixed = TRUE)[[1]]
+  ok <- vapply(chars, function(ch) {
+    ch %in% c("_","-","."," ") || (ch >= "0" && ch <= "9") || (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z")
+  }, logical(1))
+  chars[!ok] <- "_"
+  x2 <- paste(chars, collapse = "")
+  x2 <- str_squish(x2)
+  x2
+}
+
+# Strip .fcs and anything after, without regex (case-insensitive)
+norm_sample_token <- function(x) {
+  x <- str_squish(as.character(x))
+  xl <- tolower(x)
+  key <- ".fcs"
+  pos <- regexpr(key, xl, fixed = TRUE)  # fixed substring match
+  if (!is.na(pos[1]) && pos[1] > 0) {
+    x <- substr(x, 1, pos[1] - 1)
+  }
+  str_squish(x)
+}
+
+spearman_stats <- function(x, y, min_n = 8) {
+  ok <- is.finite(x) & is.finite(y)
+  n <- sum(ok)
+  if (n < min_n) return(list(n = n, rho = NA_real_, p = NA_real_))
+  ct <- suppressWarnings(cor.test(x[ok], y[ok], method = "spearman", exact = FALSE))
+  list(n = n, rho = unname(ct$estimate), p = unname(ct$p.value))
+}
+
+stop_with_report <- function(title, df) {
+  msg <- paste0("\n", title, "\n", paste(rep("=", nchar(title)), collapse=""), "\n",
+                paste(capture.output(print(df, n = min(nrow(df), 200))), collapse = "\n"),
+                "\n")
+  stop(msg, call. = FALSE)
+}
+
+safe_ggsave <- function(filename, plot, width, height, dpi = 300) {
+  ext <- tolower(tools::file_ext(filename))
+  if (ext == "pdf" && capabilities("cairo")) {
+    ggsave(filename, plot, width = width, height = height, device = cairo_pdf)
+  } else if (ext == "pdf") {
+    ggsave(filename, plot, width = width, height = height)
+  } else {
+    ggsave(filename, plot, width = width, height = height, dpi = dpi)
+  }
+}
+```
+
+## Chunk 2 — Load MASTER CLEANED + basic checks
+
+```{r 02_load_master, message=FALSE, warning=FALSE}
+if (!file.exists(master_rdata)) stop("Missing MASTER CLEANED Rdata: ", master_rdata)
+
+e <- new.env(parent = emptyenv())
+load(master_rdata, envir = e)
+
+need_objs <- c("signatures_good","uniqueSignatures_good","popCounts_good","parentCounts_good",
+               "allPopCounts_good","pctParent_good","design_good","rootPaths_good")
+missing <- need_objs[!vapply(need_objs, function(nm) exists(nm, envir = e), logical(1))]
+if (length(missing) > 0) stop("MASTER CLEANED missing object(s): ", paste(missing, collapse = ", "))
+
+signatures_good <- get("signatures_good", envir = e)
+pctParent_good  <- get("pctParent_good",  envir = e)
+design_good     <- get("design_good",     envir = e)
+
+if (is.null(rownames(pctParent_good))) stop("pctParent_good lacks rownames (expected subset IDs).")
+if (is.null(colnames(pctParent_good))) stop("pctParent_good lacks colnames (expected sample IDs).")
+
+# sanity: your 5 sets exist?
+present_sets <- sort(unique(as.character(signatures_good$name)))
+miss_sets <- setdiff(sig_sets_raw, present_sets)
+if (length(miss_sets) > 0) stop("These signature set names were NOT found in signatures_good$name: ",
+                                paste(miss_sets, collapse = " | "))
+```
+
+## Chunk 3 — Load titres + build **T1-only** mapping (hard-stop on mismatches)
+
+```{r 03_load_titres_and_map_T1, warning=FALSE}
+read_titre <- function(path, tp_label) {
+  if (!file.exists(path)) stop("Missing titre CSV: ", path)
+  df <- readr::read_csv(path, show_col_types = FALSE)
+
+  req <- c("Group","khorLabId","log2_titre")
+  miss <- setdiff(req, names(df))
+  if (length(miss) > 0) stop(tp_label, " titre missing columns: ", paste(miss, collapse = ", "))
+
+  df <- df %>%
+    transmute(
+      Group = as.character(Group),
+      khorLabId = as.character(khorLabId),
+      log2_titre = suppressWarnings(as.numeric(log2_titre))
+    ) %>%
+    filter(!is.na(Group), !is.na(khorLabId))
+
+  badG <- setdiff(unique(df$Group), c("TC","DS"))
+  if (length(badG) > 0) stop(tp_label, " titre has unexpected Group values: ", paste(badG, collapse=" | "))
+  if (any(!is.finite(df$log2_titre))) stop(tp_label, " titre has non-finite log2_titre values; fix first.")
+
+  dup <- df %>% count(khorLabId) %>% filter(n > 1)
+  if (nrow(dup) > 0) stop_with_report(paste0(tp_label, ": duplicate khorLabId rows in titre table"), dup)
+  df
+}
+
+titre_T2 <- read_titre(t2_csv, "T2")
+titre_T3 <- read_titre(t3_csv, "T3")
+
+# Pick which titre table to use in downstream chunks
+titre_df <- if (debug_tp == "T2") titre_T2 else titre_T3
+tp_label <- debug_tp
+
+# Build T1 design mapping: design_good -> pctParent_good columns
+# if (!("timePoint" %in% names(design_good))) stop("design_good missing timePoint.")
+# if (!("khorLabId" %in% names(design_good))) stop("design_good missing khorLabId.")
+# 
+# id_col <- if ("fcsName" %in% names(design_good)) "fcsName" else if ("sampleName" %in% names(design_good)) "sampleName" else NA_character_
+# if (is.na(id_col)) stop("design_good missing both fcsName and sampleName; need one to map columns.")
+# 
+# D_t1 <- design_good %>%
+#   mutate(timePoint = as.character(timePoint),
+#          khorLabId = as.character(khorLabId)) %>%
+#   filter(timePoint == "T1") %>%
+#   mutate(design_token = norm_sample_token(.data[[id_col]]))
+# 
+# if (nrow(D_t1) == 0) stop("No T1 rows found in design_good.")
+# 
+# col_lookup <- tibble(pct_col = colnames(pctParent_good),
+#                      pct_token = vapply(colnames(pctParent_good), norm_sample_token, character(1)))
+# 
+# D_t1 <- D_t1 %>% left_join(col_lookup, by = c("design_token" = "pct_token"))
+# 
+# unmapped_design <- D_t1 %>% filter(is.na(pct_col)) %>%
+#   transmute(khorLabId, timePoint, design_token)
+# if (nrow(unmapped_design) > 0) {
+#   stop_with_report("T1 design rows did not map to any pctParent column (token mismatch)", unmapped_design)
+# }
+# 
+# dup_khor <- D_t1 %>% count(khorLabId) %>% filter(n > 1)
+# if (nrow(dup_khor) > 0) {
+#   detail <- D_t1 %>% semi_join(dup_khor, by = "khorLabId") %>%
+#     transmute(khorLabId, design_token, pct_col)
+#   stop_with_report("Multiple T1 samples per khorLabId in design_good (must be 1:1 here)", detail)
+# }
+# 
+# khor_to_col <- D_t1 %>% transmute(khorLabId, pct_col)
+
+# ---- Build T1 design mapping: design_good -> pctParent_good columns ----
+pct_cols_raw <- colnames(pctParent_good)
+pct_tokens   <- vapply(pct_cols_raw, norm_sample_token, character(1))
+
+map_one_token <- function(des_tok) {
+  # 1) exact match
+  idx <- which(pct_tokens == des_tok)
+  if (length(idx) == 1) return(pct_cols_raw[idx])
+
+  # 2) prefix match (handles truncated design tokens like ...606 -> ...6063)
+  idx2 <- which(startsWith(pct_tokens, des_tok))
+  if (length(idx2) == 1) return(pct_cols_raw[idx2])
+
+  # 3) hard stop: none or ambiguous
+  cand <- if (length(idx2) > 0) pct_tokens[idx2] else character(0)
+  stop_with_report(
+    paste0("Token mapping failed for design_token: ", des_tok),
+    tibble(
+      design_token = des_tok,
+      n_prefix_candidates = length(cand),
+      prefix_candidates = if (length(cand) > 0) paste(cand, collapse = " | ") else ""
+    )
+  )
+}
+
+# --- choose the design column used to derive sample tokens ---
+id_col <- if ("fcsName" %in% names(design_good)) {
+  "fcsName"
+} else if ("sampleName" %in% names(design_good)) {
+  "sampleName"
+} else {
+  NA_character_
+}
+if (is.na(id_col)) stop("design_good missing both fcsName and sampleName; need one to map columns.")
+
+# Apply mapping to T1 design rows
+D_t1 <- design_good %>%
+  mutate(timePoint = as.character(timePoint),
+         khorLabId  = as.character(khorLabId)) %>%
+  filter(timePoint == "T1") %>%
+  mutate(design_token = norm_sample_token(.data[[id_col]]))
+
+D_t1$pct_col <- vapply(D_t1$design_token, map_one_token, character(1))
+
+# Enforce 1:1 khorLabId -> T1 sample (required)
+dup_khor <- D_t1 %>% count(khorLabId) %>% filter(n > 1)
+if (nrow(dup_khor) > 0) {
+  detail <- D_t1 %>% semi_join(dup_khor, by = "khorLabId") %>%
+    transmute(khorLabId, design_token, pct_col)
+  stop_with_report("Multiple T1 samples per khorLabId in design_good (must be 1:1 here)", detail)
+}
+
+khor_to_col <- D_t1 %>% transmute(khorLabId, pct_col)
+
+# Sanity: confirm every mapped pct_col is a real pctParent column
+stopifnot(all(khor_to_col$pct_col %in% colnames(pctParent_good)))
+
+# Join titres -> T1 immune columns (hard stop if any missing)
+join_tbl <- titre_df %>% left_join(khor_to_col, by = "khorLabId")
+
+missing_map <- join_tbl %>% filter(is.na(pct_col)) %>% select(Group, khorLabId)
+if (nrow(missing_map) > 0) {
+  stop_with_report(paste0(tp_label, ": titre participants missing mapped T1 immune sample (khorLabId not in T1 design)"),
+                   missing_map)
+}
+
+
+```
+
+
+```{r 03b_debug_token_mismatch, message=FALSE, warning=FALSE}
+# Recreate the unmapped list from the error (works if D_t1 exists)
+# unmapped_design <- D_t1 %>% filter(is.na(pct_col)) %>%
+#   transmute(khorLabId, timePoint, design_token)
+# 
+# cat("ID column used for tokenization:", id_col, "\n")
+# cat("Unmapped rows:", nrow(unmapped_design), "\n\n")
+# 
+# # Show some pctParent tokens so we can see formatting
+# pct_tokens <- vapply(colnames(pctParent_good), norm_sample_token, character(1))
+# cat("Example pctParent tokens:\n")
+# print(head(pct_tokens, 20))
+# 
+# # For each unmapped token: find any pct tokens that START WITH it (suffix problem)
+# find_suffix_hits <- function(tok) {
+#   hits <- pct_tokens[startsWith(pct_tokens, tok)]
+#   hits[seq_len(min(length(hits), 10))]
+# }
+# 
+# suffix_hits <- lapply(unmapped_design$design_token, find_suffix_hits)
+# names(suffix_hits) <- unmapped_design$design_token
+# 
+# cat("\nSuffix-hit check (pct_token startsWith design_token):\n")
+# for (tok in names(suffix_hits)) {
+#   cat("\n", tok, "\n", paste(suffix_hits[[tok]], collapse = " | "), "\n", sep="")
+# }
+# 
+# # If suffix hits are empty, show nearest tokens by edit distance (top 5)
+# top_nearest <- function(tok, k = 5) {
+#   d <- adist(tok, pct_tokens)
+#   ord <- order(d)
+#   tibble(
+#     design_token = tok,
+#     pct_token_candidate = pct_tokens[ord[1:k]],
+#     edit_distance = d[ord[1:k]]
+#   )
+# }
+# 
+# nearest_tbl <- bind_rows(lapply(unmapped_design$design_token, top_nearest))
+# cat("\nNearest candidates by edit distance (top 5 each):\n")
+# print(nearest_tbl, n = min(nrow(nearest_tbl), 200))
+```
+
+
+## Chunk 4 — Build subset list for ONE signature set + compute your QC policy table
+
+```{r 04_policy_table, message=FALSE, warning=FALSE}
+set_name_raw <- debug_set
+
+# output dirs (set + timepoint)
+set_dir <- file.path(out_base, sanitize_folder(set_name_raw), tp_label)
+qc_dir  <- file.path(set_dir, "QC")
+dir.create(qc_dir, recursive = TRUE, showWarnings = FALSE)
+
+# subset list
+sig_rows <- signatures_good %>%
+  mutate(name = as.character(name), subset = as.character(subset)) %>%
+  filter(name == set_name_raw)
+
+if (nrow(sig_rows) == 0) stop("No signatures found for name == ", set_name_raw)
+
+subsets <- unique(sig_rows$subset)
+
+missing_rows <- setdiff(subsets, rownames(pctParent_good))
+if (length(missing_rows) > 0) {
+  stop_with_report("Subset IDs missing from pctParent_good rownames", tibble(missing_subset = missing_rows))
+}
+
+pct_set <- as.matrix(pctParent_good[subsets, , drop = FALSE])
+
+# ensure mapped pct_cols exist
+missing_cols <- setdiff(join_tbl$pct_col, colnames(pct_set))
+if (length(missing_cols) > 0) {
+  stop_with_report("Mapped T1 immune columns not found in pctParent_good", tibble(missing_pct_col = missing_cols))
+}
+
+# split TC/DS columns
+tc_cols <- join_tbl %>% filter(Group == "TC") %>% pull(pct_col) %>% unique()
+ds_cols <- join_tbl %>% filter(Group == "DS") %>% pull(pct_col) %>% unique()
+
+if (length(tc_cols) == 0) stop("No TC samples after mapping for ", set_name_raw, " ", tp_label)
+
+mat_tc <- pct_set[, tc_cols, drop = FALSE]
+mat_ds <- pct_set[, ds_cols, drop = FALSE]
+
+titre_by_col <- join_tbl %>% transmute(pct_col, Group, khorLabId, log2_titre)
+
+# Build policy log with your exact columns
+policy_log <- tibble(
+  subset = character(),
+  n_TC_total = integer(),
+  n_TC_missing = integer(),
+  missing_TC_samples = character(),
+  nTC__used_for_cor = integer(),
+  TC_spearman_rho = numeric(),
+  TC_spearman_p = numeric(),
+  keep_by_corr = logical(),
+  action = character(),
+  nDS__used_for_cor = integer(),
+  DS_spearman_rho = numeric(),
+  DS_spearman_p = numeric()
+)
+
+drop_features   <- character()
+drop_TC_samples <- character()
+
+for (feat in rownames(mat_tc)) {
+  v_tc <- as.numeric(mat_tc[feat, , drop = TRUE]); names(v_tc) <- colnames(mat_tc)
+  miss_samps <- names(v_tc)[!is.finite(v_tc)]
+  n_miss <- length(miss_samps)
+
+  df_tc <- tibble(pct_col = names(v_tc), pct = v_tc) %>%
+    left_join(titre_by_col %>% filter(Group == "TC"), by = "pct_col") %>%
+    filter(is.finite(pct), is.finite(log2_titre))
+
+  st_tc <- spearman_stats(df_tc$pct, df_tc$log2_titre, min_n = min_n)
+  keep_corr <- is.finite(st_tc$p) && (st_tc$p < alpha_corr) && (st_tc$n >= min_n)
+
+  # DS stats too
+  st_ds <- list(n = 0L, rho = NA_real_, p = NA_real_)
+  if (ncol(mat_ds) > 0) {
+    v_ds <- as.numeric(mat_ds[feat, , drop = TRUE]); names(v_ds) <- colnames(mat_ds)
+    df_ds <- tibble(pct_col = names(v_ds), pct = v_ds) %>%
+      left_join(titre_by_col %>% filter(Group == "DS"), by = "pct_col") %>%
+      filter(is.finite(pct), is.finite(log2_titre))
+    st_ds <- spearman_stats(df_ds$pct, df_ds$log2_titre, min_n = min_n)
+  }
+
+  if (!keep_corr) {
+    drop_features <- union(drop_features, feat)
+    act <- "DROP subset (TC Spearman not significant or n<8)"
+  } else {
+    act <- if (n_miss > 0) "KEEP subset; DROP missing TC samples (PCA requirement)" else "KEEP subset"
+    if (n_miss > 0) drop_TC_samples <- union(drop_TC_samples, miss_samps)
+  }
+
+  policy_log <- bind_rows(policy_log, tibble(
+    subset = feat,
+    n_TC_total = ncol(mat_tc),
+    n_TC_missing = n_miss,
+    missing_TC_samples = if (n_miss > 0) paste(miss_samps, collapse = " | ") else "",
+    nTC__used_for_cor = st_tc$n,
+    TC_spearman_rho = st_tc$rho,
+    TC_spearman_p   = st_tc$p,
+    keep_by_corr = keep_corr,
+    action = act,
+    nDS__used_for_cor = st_ds$n,
+    DS_spearman_rho = st_ds$rho,
+    DS_spearman_p   = st_ds$p
+  ))
+}
+
+write_csv(policy_log, file.path(qc_dir, "PI_policy_titre_spearman_TC_only.csv"))
+policy_log %>% arrange(TC_spearman_p) %>% head(10)
+
+```
+
+## Chunk 5 — QC small-multiples: **pctParent (T1)** vs **log2 titre** (ALL subsets)
+
+```{r 05_qc_plots_pctParent, message=FALSE, warning=FALSE}
+pal_group <- c(TC = "#0533ff", DS = "#ff2600")
+
+base_size <- 10
+pt_size   <- 2.8
+pt_stroke <- 0.25
+
+subset_plot_dir <- file.path(qc_dir, "subset_plots_pctParent_vs_log2titre")
+dir.create(subset_plot_dir, showWarnings = FALSE)
+
+plot_one_subset_pct <- function(feat) {
+  d_tc <- tibble(
+    pct_col = colnames(mat_tc),
+    pct = as.numeric(mat_tc[feat, ])
+  ) %>%
+    left_join(titre_by_col %>% filter(Group == "TC"), by = "pct_col") %>%
+    mutate(Group = "TC") %>%
+    filter(is.finite(pct), is.finite(log2_titre))
+
+  d_ds <- tibble()
+  if (ncol(mat_ds) > 0) {
+    d_ds <- tibble(
+      pct_col = colnames(mat_ds),
+      pct = as.numeric(mat_ds[feat, ])
+    ) %>%
+      left_join(titre_by_col %>% filter(Group == "DS"), by = "pct_col") %>%
+      mutate(Group = "DS") %>%
+      filter(is.finite(pct), is.finite(log2_titre))
+  }
+
+  st_tc <- spearman_stats(d_tc$pct, d_tc$log2_titre, min_n = min_n)
+  st_ds <- if (nrow(d_ds) > 0) spearman_stats(d_ds$pct, d_ds$log2_titre, min_n = min_n) else list(n=0L,rho=NA_real_,p=NA_real_)
+
+  d <- bind_rows(d_tc, d_ds)
+
+  x0 <- min(d$log2_titre, na.rm = TRUE)
+  y0 <- max(d$pct, na.rm = TRUE)
+
+  lab_tc <- sprintf("TC: n=%d, \u03c1=%.2f, p=%s",
+                    st_tc$n,
+                    ifelse(is.finite(st_tc$rho), st_tc$rho, NA_real_),
+                    ifelse(is.finite(st_tc$p), format.pval(st_tc$p, digits = 2), "NA"))
+  lab_ds <- sprintf("DS: n=%d, \u03c1=%.2f, p=%s",
+                    st_ds$n,
+                    ifelse(is.finite(st_ds$rho), st_ds$rho, NA_real_),
+                    ifelse(is.finite(st_ds$p), format.pval(st_ds$p, digits = 2), "NA"))
+
+  ggplot(d, aes(x = log2_titre, y = pct)) +
+    geom_point(aes(fill = Group),
+               shape = 21, size = pt_size, stroke = pt_stroke, color = "black") +
+    geom_smooth(data = d_tc, method = "lm", se = TRUE,
+                color = pal_group["TC"], fill = "grey75", alpha = 0.35, linewidth = 0.6) +
+    {if (nrow(d_ds) > 0) geom_smooth(data = d_ds, method = "lm", se = TRUE,
+                                    color = pal_group["DS"], fill = "grey75", alpha = 0.35, linewidth = 0.6)} +
+    scale_fill_manual(values = pal_group) +
+    labs(title = feat, x = "log2 titre", y = "pctParent (T1)") +
+    annotate("text", x = x0, y = y0, hjust = 0, vjust = 1.2, label = lab_tc, size = 3.1) +
+    annotate("text", x = x0, y = y0, hjust = 0, vjust = 2.4, label = lab_ds, size = 3.1) +
+    theme_classic(base_size = base_size) +
+    theme(legend.position = "none",
+          plot.title = element_text(size = 9),
+          axis.title = element_text(size = 9),
+          axis.text  = element_text(size = 8))
+}
+
+feats <- policy_log$subset
+plots <- vector("list", length(feats))
+names(plots) <- feats
+
+for (i in seq_along(feats)) {
+  feat <- feats[i]
+  p <- plot_one_subset_pct(feat)
+  plots[[i]] <- p
+
+  fn <- sanitize_filename(feat)
+  safe_ggsave(file.path(subset_plot_dir, paste0("subset_", fn, ".pdf")), p, 4.3, 3.3)
+  safe_ggsave(file.path(subset_plot_dir, paste0("subset_", fn, ".png")), p, 4.3, 3.3, dpi = 300)
+}
+
+master <- wrap_plots(plots, ncol = 4) +
+  plot_annotation(title = paste0("Per-subset behavior: pctParent (T1) vs log2 titre (", tp_label, ") — ", set_name_raw))
+safe_ggsave(file.path(qc_dir, "ALL_subsets_small_multiples_pctParent_vs_log2titre.pdf"), master, 20, 15)
+safe_ggsave(file.path(qc_dir, "ALL_subsets_small_multiples_pctParent_vs_log2titre.png"), master, 20, 15, dpi = 300)
+
+```
+
+## Chunk 6 — Volcano plots (BH-FDR on y-axis), **one per group**
+
+```{r 06_volcano, message=FALSE, warning=FALSE}
+volc_dir <- file.path(qc_dir, "volcano")
+dir.create(volc_dir, showWarnings = FALSE)
+
+# Aesthetics to match your reference volcano
+pal_dir <- c("↑ with titre" = "#1b9e77", "↓ with titre" = "#d95f02")
+
+
+make_volcano <- function(group_label) {
+  stopifnot(group_label %in% c("TC","DS"))
+
+  V <- policy_log %>%
+    transmute(
+      feature = subset,
+      rho = if (group_label == "TC") TC_spearman_rho else DS_spearman_rho,
+      p   = if (group_label == "TC") TC_spearman_p   else DS_spearman_p
+    ) %>%
+    mutate(
+      neglogP  = -log10(pmax(p, 1e-300)),
+      Direction = if_else(rho >= 0, "↑ with titre", "↓ with titre")
+    ) %>%
+    # critical: drop non-finite rows so NA doesn't leak into legend
+    filter(is.finite(rho), is.finite(neglogP), !is.na(Direction))
+
+  p_vol <- ggplot(V, aes(x = rho, y = neglogP, color = Direction)) +
+    geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
+    geom_vline(xintercept = 0,            linetype = 2, color = "grey65") +
+    geom_point(size = 2.6, alpha = 0.95) +
+    ggrepel::geom_text_repel(
+      aes(label = feature),
+      size = 4,                 # ↑ label font
+      max.overlaps = Inf,
+      show.legend = FALSE,
+      box.padding = 0.45,         # ↑ repel spacing
+      point.padding = 0.25,
+      force = 2.0,
+      force_pull = 0.6,
+      min.segment.length = 0,
+      segment.size = 0.25,
+      seed = 1
+    ) +
+    scale_color_manual(
+      values = pal_dir, name = NULL,
+      na.translate = FALSE,       # removes NA from legend
+      drop = TRUE
+    ) +
+    labs(
+      title = paste0("Volcano: ", group_label, " titre association (pctParent@T1) — ", set_name_raw, " (", tp_label, ")"),
+      subtitle = "x = Spearman rho (pctParent vs log2 titre); y = −log10(raw p); dashed line = p 0.05",
+      x = "Spearman rho",
+      y = expression(-log[10]*"(p)")
+    ) +
+    # theme_classic(base_size = 11) +
+    # theme(plot.title.position = "plot") +
+    # coord_cartesian(clip = "off")
+theme_classic(base_size = 11) +
+  theme(
+    plot.title.position = "plot",
+    legend.text  = element_text(size = 11),
+    legend.title = element_text(size = 11),
+    legend.key.size = grid::unit(0.55, "cm"),
+    legend.spacing.y = grid::unit(0.15, "cm")
+  ) +
+  coord_cartesian(clip = "off")
+  p_vol
+}
+
+# TC volcano
+p_tc <- make_volcano("TC")
+safe_ggsave(file.path(volc_dir, "volcano_TC_rho_vs_neglog10p.pdf"), p_tc, width = 13, height = 8.5)
+safe_ggsave(file.path(volc_dir, "volcano_TC_rho_vs_neglog10p.png"), p_tc, width = 13, height = 8.5, dpi = 300)
+
+# DS volcano (only if DS exists)
+if (ncol(mat_ds) > 0) {
+  p_ds <- make_volcano("DS")
+  safe_ggsave(file.path(volc_dir, "volcano_DS_rho_vs_neglog10p.pdf"), p_ds, width = 13, height = 8.5)
+  safe_ggsave(file.path(volc_dir, "volcano_DS_rho_vs_neglog10p.png"), p_ds, width = 13, height = 8.5, dpi = 300)
+}
+# ---- Export volcano stats table (raw p + BH-FDR for reference) ----
+volc_tbl <- policy_log %>%
+  transmute(
+    subset,
+    TC_rho = TC_spearman_rho,
+    TC_p   = TC_spearman_p,
+    TC_FDR_BH = p.adjust(ifelse(is.finite(TC_spearman_p), TC_spearman_p, NA_real_), method = "BH"),
+    DS_rho = DS_spearman_rho,
+    DS_p   = DS_spearman_p,
+    DS_FDR_BH = p.adjust(ifelse(is.finite(DS_spearman_p), DS_spearman_p, NA_real_), method = "BH"),
+    TC_neglog10p = -log10(pmax(TC_p, 1e-300)),
+    DS_neglog10p = -log10(pmax(DS_p, 1e-300))
+  )
+
+write_csv(volc_tbl, file.path(volc_dir, "volcano_table_TC_DS_rawP_and_BH_FDR.csv"))
+
+
+```
+
+## Chunk 7 — PCA “titre clock” (policy-filtered + drop missing TC samples)
+
+```{r 07_pca_clock, message=FALSE, warning=FALSE}
+keep_feats <- policy_log %>% filter(keep_by_corr) %>% pull(subset)
+
+if (length(keep_feats) == 0) stop("0 subsets retained after TC policy for ", set_name_raw, " ", tp_label)
+
+mat_tc_k <- mat_tc[keep_feats, , drop = FALSE]
+mat_ds_k <- mat_ds[keep_feats, , drop = FALSE]
+
+# Drop TC samples missing in any retained subset (PCA requirement)
+if (length(drop_TC_samples) > 0) {
+  keep_tc_cols <- setdiff(colnames(mat_tc_k), drop_TC_samples)
+  mat_tc_k <- mat_tc_k[, keep_tc_cols, drop = FALSE]
+}
+
+if (any(!is.finite(mat_tc_k))) stop("TC matrix still has non-finite values after missingness drop (unexpected).")
+
+clock_dir <- file.path(set_dir, "TitreClock")
+dir.create(clock_dir, showWarnings = FALSE)
+
+# TC-anchored z
+mu_tc <- apply(mat_tc_k, 1, mean, na.rm = TRUE)
+sd_tc <- apply(mat_tc_k, 1, sd,   na.rm = TRUE)
+
+keep_sd <- which(is.finite(sd_tc) & sd_tc > 0)
+if (length(keep_sd) < nrow(mat_tc_k)) {
+  dropped <- setdiff(rownames(mat_tc_k), rownames(mat_tc_k)[keep_sd])
+  write_csv(tibble(dropped_feature_sd0_or_NA = dropped),
+            file.path(clock_dir, "dropped_features_sd0_or_NA_in_TC.csv"))
+  mat_tc_k <- mat_tc_k[keep_sd, , drop = FALSE]
+  mat_ds_k <- mat_ds_k[rownames(mat_tc_k), , drop = FALSE]
+  mu_tc <- mu_tc[keep_sd]; sd_tc <- sd_tc[keep_sd]
+}
+
+z_tc <- sweep(sweep(mat_tc_k, 1, mu_tc, `-`), 1, sd_tc, `/`)
+z_ds <- if (ncol(mat_ds_k) > 0) sweep(sweep(mat_ds_k, 1, mu_tc, `-`), 1, sd_tc, `/`) else
+  matrix(numeric(), nrow = nrow(z_tc), ncol = 0, dimnames = list(rownames(z_tc), character()))
+if (anyNA(z_ds)) z_ds[is.na(z_ds)] <- 0  # DS impute to TC mean
+
+write_csv(tibble(feature = names(mu_tc), mu_ctrl = mu_tc, sd_ctrl = sd_tc),
+          file.path(clock_dir, "control_means_sds.csv"))
+
+# PCA on TC
+X_tc <- t(z_tc)
+pca_tc <- prcomp(X_tc, center = FALSE, scale. = FALSE)
+pc_tc  <- pca_tc$x
+pc_ds  <- if (ncol(z_ds) > 0) predict(pca_tc, newdata = t(z_ds)) else
+  matrix(numeric(), nrow = 0, ncol = ncol(pc_tc), dimnames = list(character(), colnames(pc_tc)))
+
+# Fit log2_titre ~ PC1 in TC
+titre_tc <- titre_by_col %>% filter(Group == "TC", pct_col %in% rownames(pc_tc))
+df_tc <- tibble(pct_col = rownames(pc_tc), PC1 = pc_tc[, "PC1"]) %>%
+  left_join(titre_tc, by = "pct_col") %>%
+  filter(is.finite(PC1), is.finite(log2_titre))
+
+if (nrow(df_tc) < 3) stop("Not enough TC samples to fit log2_titre ~ PC1 for ", set_name_raw, " ", tp_label)
+
+fit <- lm(log2_titre ~ PC1, data = df_tc)
+capture.output(print(summary(fit)), file = file.path(clock_dir, "titre_clock_fit_summary.txt"))
+
+df_tc$ControlTitre <- predict(fit, newdata = df_tc)
+df_tc$DiffTitre <- df_tc$ControlTitre - df_tc$log2_titre
+
+df_ds <- tibble()
+if (nrow(pc_ds) > 0) {
+  titre_ds <- titre_by_col %>% filter(Group == "DS", pct_col %in% rownames(pc_ds))
+  df_ds <- tibble(pct_col = rownames(pc_ds), PC1 = pc_ds[, "PC1"]) %>%
+    left_join(titre_ds, by = "pct_col") %>%
+    filter(is.finite(PC1), is.finite(log2_titre))
+  if (nrow(df_ds) > 0) {
+    df_ds$ControlTitre <- predict(fit, newdata = df_ds)
+    df_ds$DiffTitre <- df_ds$ControlTitre - df_ds$log2_titre
+  }
+}
+
+write_csv(df_tc, file.path(clock_dir, "tc_PC1_log2Titre_ControlTitre_Diff.csv"))
+if (nrow(df_ds) > 0) write_csv(df_ds, file.path(clock_dir, "ds_PC1_log2Titre_ControlTitre_Diff.csv"))
+
+# =========================
+# TABLE EXPORTS: PCA + model stats
+# =========================
+
+# 1) PCA explained variance (TC PCA)
+expl_var <- tibble(
+  PC = paste0("PC", seq_along(pca_tc$sdev)),
+  sdev = pca_tc$sdev,
+  var_explained = (pca_tc$sdev^2) / sum(pca_tc$sdev^2),
+  cum_var = cumsum(var_explained)
+)
+write_csv(expl_var, file.path(clock_dir, "pca_explained_variance.csv"))
+
+# 2) PCA loadings (rotation)
+write_csv(
+  as_tibble(pca_tc$rotation, rownames = "feature"),
+  file.path(clock_dir, "pca_loadings_rotation.csv")
+)
+
+# 3) PC scores (TC + DS)
+write_csv(
+  as_tibble(pc_tc, rownames = "pct_col"),
+  file.path(clock_dir, "pc_scores_tc.csv")
+)
+if (nrow(pc_ds) > 0) {
+  write_csv(
+    as_tibble(pc_ds, rownames = "pct_col"),
+    file.path(clock_dir, "pc_scores_ds.csv")
+  )
+}
+
+# 4) Regression model stats (TC fit: log2_titre ~ PC1)
+smry <- summary(fit)
+coef_tab <- smry$coefficients
+
+intercept <- unname(coef(fit)[1])
+slope     <- unname(coef(fit)[2])
+slope_se  <- coef_tab["PC1", "Std. Error"]
+slope_t   <- coef_tab["PC1", "t value"]
+slope_p   <- coef_tab["PC1", "Pr(>|t|)"]
+
+rmse <- sqrt(mean(residuals(fit)^2))
+n_tc_fit <- nrow(df_tc)
+
+model_stats <- tibble(
+  set_name = set_name_raw,
+  titre_timepoint = tp_label,
+  n_TC_fit = n_tc_fit,
+  intercept = intercept,
+  slope_PC1 = slope,
+  slope_SE = slope_se,
+  slope_t = slope_t,
+  slope_p = slope_p,
+  r_squared = smry$r.squared,
+  adj_r_squared = smry$adj.r.squared,
+  rmse = rmse,
+  sigma = smry$sigma,
+  f_stat = unname(smry$fstatistic[1]),
+  f_df1  = unname(smry$fstatistic[2]),
+  f_df2  = unname(smry$fstatistic[3]),
+  AIC = AIC(fit),
+  BIC = BIC(fit)
+)
+write_csv(model_stats, file.path(clock_dir, "titre_clock_model_stats_TC.csv"))
+
+# 5) DiffTitre group summary stats (+ Wilcoxon p)
+df_box <- bind_rows(
+  df_tc %>% transmute(Group = "TC", DiffTitre),
+  df_ds %>% transmute(Group = "DS", DiffTitre)
+)
+
+wil_p <- tryCatch(wilcox.test(DiffTitre ~ Group, data = df_box)$p.value, error = function(e) NA_real_)
+
+diff_stats <- df_box %>%
+  group_by(Group) %>%
+  summarise(
+    n = sum(is.finite(DiffTitre)),
+    mean = mean(DiffTitre, na.rm = TRUE),
+    sd = sd(DiffTitre, na.rm = TRUE),
+    median = median(DiffTitre, na.rm = TRUE),
+    IQR = IQR(DiffTitre, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    set_name = set_name_raw,
+    titre_timepoint = tp_label,
+    wilcox_p_TC_vs_DS = wil_p
+  )
+
+write_csv(diff_stats, file.path(clock_dir, "DiffTitre_group_summary_stats.csv"))
+
+# -----------------------
+# Simple plots: force identical axes + annotate R^2 on TC
+# -----------------------
+
+# Common axis ranges across TC and DS for direct comparison
+x_all <- c(df_tc$PC1, if (exists("df_ds") && nrow(df_ds) > 0) df_ds$PC1 else numeric())
+y_all <- c(df_tc$log2_titre, if (exists("df_ds") && nrow(df_ds) > 0) df_ds$log2_titre else numeric())
+
+x_rng <- range(x_all, na.rm = TRUE)
+y_rng <- range(y_all, na.rm = TRUE)
+
+# small padding so points don't sit on the border
+x_pad <- 0.04 * diff(x_rng)
+y_pad <- 0.04 * diff(y_rng)
+
+x_lim <- c(x_rng[1] - x_pad, x_rng[2] + x_pad)
+y_lim <- c(y_rng[1] - y_pad, y_rng[2] + y_pad)
+
+# R^2 for TC model
+r2 <- summary(fit)$r.squared
+r2_lab <- paste0("R² = ", formatC(r2, digits = 3, format = "f"))
+
+# Place annotation in upper-left
+x_anno <- x_lim[1] + 0.02 * diff(x_lim)
+y_anno <- y_lim[2] - 0.02 * diff(y_lim)
+
+p_tc <- ggplot(df_tc, aes(x = PC1, y = log2_titre)) +
+  geom_point(shape = 21, size = 3, stroke = 0.25, color = "black", fill = pal_group["TC"]) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", fill = "grey75", alpha = 0.35) +
+  annotate("text", x = x_anno, y = y_anno, hjust = 0, vjust = 1, label = r2_lab, size = 3.6) +
+  coord_cartesian(xlim = x_lim, ylim = y_lim, clip = "off") +
+  labs(title = paste0("TC: log2 titre vs PC1 (", set_name_raw, ", ", tp_label, ")"),
+       x = "PC1", y = "log2 titre") +
+  theme_classic(base_size = 10) +
+  theme(plot.title.position = "plot")
+
+safe_ggsave(file.path(clock_dir, "panel_TC_PC1_vs_log2Titre.pdf"), p_tc, 5.6, 4.6)
+safe_ggsave(file.path(clock_dir, "panel_TC_PC1_vs_log2Titre.png"), p_tc, 5.6, 4.6, dpi = 300)
+
+if (nrow(df_ds) > 0) {
+  p_ds <- ggplot(df_ds, aes(x = PC1, y = log2_titre)) +
+    geom_point(shape = 21, size = 3, stroke = 0.25, color = "black", fill = pal_group["DS"]) +
+    geom_abline(intercept = coef(fit)[1], slope = coef(fit)[2], color = "black") +
+    coord_cartesian(xlim = x_lim, ylim = y_lim, clip = "off") +
+    labs(title = paste0("DS: log2 titre vs PC1 (TC line) (", set_name_raw, ", ", tp_label, ")"),
+         x = "PC1", y = "log2 titre") +
+    theme_classic(base_size = 10) +
+    theme(plot.title.position = "plot")
+
+  safe_ggsave(file.path(clock_dir, "panel_DS_PC1_vs_log2Titre.pdf"), p_ds, 5.6, 4.6)
+  safe_ggsave(file.path(clock_dir, "panel_DS_PC1_vs_log2Titre.png"), p_ds, 5.6, 4.6, dpi = 300)
+}
+
+# -----------------------
+# Residual plot (DiffTitre) in your box+jitter aesthetic
+# -----------------------
+df_box <- bind_rows(
+  df_tc %>% transmute(Group = "TC", DiffTitre),
+  df_ds %>% transmute(Group = "DS", DiffTitre)
+)
+
+# Style palette (reuse pal_group)
+pal <- pal_group
+
+# Stats + annotation
+pval <- tryCatch(wilcox.test(DiffTitre ~ Group, data = df_box)$p.value, error = function(e) NA_real_)
+p_lab <- if (is.na(pval)) "p = NA" else paste0("Mann–Whitney p = ", format.pval(pval, digits = 2))
+
+med_tc <- median(df_box$DiffTitre[df_box$Group == "TC"], na.rm = TRUE)
+med_ds <- median(df_box$DiffTitre[df_box$Group == "DS"], na.rm = TRUE)
+delta_lab <- paste0("\u0394 median (DS−TC) = ", formatC(med_ds - med_tc, digits = 2, format = "f"))
+
+y_min <- min(df_box$DiffTitre, na.rm = TRUE)
+y_max <- max(df_box$DiffTitre, na.rm = TRUE)
+y_rng <- y_max - y_min
+y_p <- y_max + 0.10 * y_rng
+y_d <- y_max + 0.04 * y_rng
+
+shrink_theme <- theme(
+  axis.title = element_text(size = 14),
+  axis.text  = element_text(size = 12),
+  plot.title = element_text(size = 14)
+)
+
+p_resid <- ggplot(df_box, aes(x = Group, y = DiffTitre, fill = Group)) +
+  geom_boxplot(width = 0.55, alpha = 0.85, outlier.shape = NA, colour = "black") +
+  geom_jitter(width = 0.12, size = 2.2, alpha = 0.85, colour = "black") +
+  scale_fill_manual(values = pal) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "grey40") +
+  annotate("text", x = 1.5, y = y_p, label = p_lab, size = 4) +
+  annotate("text", x = 1.5, y = y_d, label = delta_lab, size = 4) +
+  coord_cartesian(ylim = c(y_min, y_max + 0.14 * y_rng), clip = "off") +
+  labs(
+    title = paste0("ControlTitre − observed titre (DiffTitre) — ", set_name_raw, " (", tp_label, ")"),
+    x = NULL, y = "DiffTitre (log2)"
+  ) +
+  theme_classic(base_size = 14) +
+  theme(legend.position = "none", plot.title.position = "plot") +
+  shrink_theme
+
+safe_ggsave(file.path(clock_dir, "panel_DiffTitre_boxplot.pdf"), p_resid, 7.5, 6.0)
+safe_ggsave(file.path(clock_dir, "panel_DiffTitre_boxplot.png"), p_resid, 7.5, 6.0, dpi = 300)
+
+```
+
+## Chunk 8 — Per-subset **z-score vs log2 titre** small-multiples (TC & DS), stats printed
+
+```{r 08_z_vs_titre_plots, message=FALSE, warning=FALSE}
+zplot_dir <- file.path(clock_dir, "subset_plots_z_vs_log2titre")
+dir.create(zplot_dir, showWarnings = FALSE)
+
+titre_tc_col <- titre_by_col %>% filter(Group == "TC", pct_col %in% colnames(z_tc)) %>% select(pct_col, log2_titre)
+titre_ds_col <- titre_by_col %>% filter(Group == "DS", pct_col %in% colnames(z_ds)) %>% select(pct_col, log2_titre)
+
+plot_one_subset_z <- function(feat) {
+  d_tc <- tibble(pct_col = colnames(z_tc), z = as.numeric(z_tc[feat, ])) %>%
+    left_join(titre_tc_col, by = "pct_col") %>%
+    mutate(Group = "TC") %>%
+    filter(is.finite(z), is.finite(log2_titre))
+
+  d_ds <- tibble()
+  if (ncol(z_ds) > 0) {
+    d_ds <- tibble(pct_col = colnames(z_ds), z = as.numeric(z_ds[feat, ])) %>%
+      left_join(titre_ds_col, by = "pct_col") %>%
+      mutate(Group = "DS") %>%
+      filter(is.finite(z), is.finite(log2_titre))
+  }
+
+  st_tc <- spearman_stats(d_tc$z, d_tc$log2_titre, min_n = min_n)
+  st_ds <- if (nrow(d_ds) > 0) spearman_stats(d_ds$z, d_ds$log2_titre, min_n = min_n) else list(n=0L,rho=NA_real_,p=NA_real_)
+
+  d <- bind_rows(d_tc, d_ds)
+  x0 <- min(d$log2_titre, na.rm = TRUE)
+  y0 <- max(d$z, na.rm = TRUE)
+
+  lab_tc <- sprintf("TC: n=%d, \u03c1=%.2f, p=%s", st_tc$n,
+                    ifelse(is.finite(st_tc$rho), st_tc$rho, NA_real_),
+                    ifelse(is.finite(st_tc$p), format.pval(st_tc$p, digits = 2), "NA"))
+  lab_ds <- sprintf("DS: n=%d, \u03c1=%.2f, p=%s", st_ds$n,
+                    ifelse(is.finite(st_ds$rho), st_ds$rho, NA_real_),
+                    ifelse(is.finite(st_ds$p), format.pval(st_ds$p, digits = 2), "NA"))
+
+  ggplot(d, aes(x = log2_titre, y = z)) +
+    geom_point(aes(fill = Group), shape = 21, size = 2.8, stroke = 0.25, color = "black") +
+    geom_smooth(data = d_tc, method = "lm", se = TRUE,
+                color = pal_group["TC"], fill = "grey75", alpha = 0.35, linewidth = 0.6) +
+    {if (nrow(d_ds) > 0) geom_smooth(data = d_ds, method = "lm", se = TRUE,
+                                    color = pal_group["DS"], fill = "grey75", alpha = 0.35, linewidth = 0.6)} +
+    scale_fill_manual(values = pal_group) +
+    labs(title = feat, x = "log2 titre", y = "z-score (TC-anchored)") +
+    annotate("text", x = x0, y = y0, hjust = 0, vjust = 1.2, label = lab_tc, size = 3.1) +
+    annotate("text", x = x0, y = y0, hjust = 0, vjust = 2.4, label = lab_ds, size = 3.1) +
+    theme_classic(base_size = 10) +
+    theme(legend.position = "none",
+          plot.title = element_text(size = 9),
+          axis.text  = element_text(size = 8))
+}
+
+feats_z <- rownames(z_tc)
+zplots <- vector("list", length(feats_z))
+names(zplots) <- feats_z
+
+for (i in seq_along(feats_z)) {
+  feat <- feats_z[i]
+  p <- plot_one_subset_z(feat)
+  zplots[[i]] <- p
+
+  fn <- sanitize_filename(feat)
+  safe_ggsave(file.path(zplot_dir, paste0("subset_", fn, ".pdf")), p, 4.3, 3.3)
+  safe_ggsave(file.path(zplot_dir, paste0("subset_", fn, ".png")), p, 4.3, 3.3, dpi = 300)
+}
+
+zmaster <- wrap_plots(zplots, ncol = 5) +
+  plot_annotation(title = paste0("Per-subset behavior: z-score vs log2 titre (", tp_label, ") — ", set_name_raw))
+safe_ggsave(file.path(zplot_dir, "ALL_subsets_small_multiples_z_vs_log2titre.pdf"), zmaster, 22, 15)
+safe_ggsave(file.path(zplot_dir, "ALL_subsets_small_multiples_z_vs_log2titre.png"), zmaster, 22, 15, dpi = 250)
+
+```
+
+## keep chunks 0 -3 then loops all of chunks 4 -8 
+```{r 09_loop_all_sets_and_timepoints, message=TRUE, warning=FALSE}
+# ============================================================
+# Loop runner: all supervised signature sets x (T2, T3)
+# Uses already-loaded objects from chunks 00–03:
+#   signatures_good, pctParent_good, design_good
+#   titre_T2, titre_T3, khor_to_col
+#   helpers: sanitize_folder, sanitize_filename, spearman_stats, stop_with_report, safe_ggsave
+# And uses the updated volcano aesthetics + PC1 plot edits already made in your chunks.
+# ============================================================
+
+run_one_set_tp <- function(set_name_raw, titre_df, tp_label) {
+
+  # ---------- output dirs ----------
+  set_dir <- file.path(out_base, sanitize_folder(set_name_raw), tp_label)
+  qc_dir  <- file.path(set_dir, "QC")
+  dir.create(qc_dir, recursive = TRUE, showWarnings = FALSE)
+
+  # ---------- subset list ----------
+  sig_rows <- signatures_good %>%
+    mutate(name = as.character(name), subset = as.character(subset)) %>%
+    filter(name == set_name_raw)
+
+  if (nrow(sig_rows) == 0) {
+    writeLines(paste0("No signatures found for name == '", set_name_raw, "'."), con = file.path(qc_dir, "NO_SIGNATURES_FOUND.txt"))
+    message("SKIP: ", set_name_raw, " (no signatures)")
+    return(invisible(NULL))
+  }
+
+  subsets <- unique(sig_rows$subset)
+
+  missing_rows <- setdiff(subsets, rownames(pctParent_good))
+  if (length(missing_rows) > 0) {
+    stop_with_report(
+      paste0("Subset IDs missing from pctParent_good for set: ", set_name_raw, " (", tp_label, ")"),
+      tibble(missing_subset = missing_rows)
+    )
+  }
+
+  pct_set <- as.matrix(pctParent_good[subsets, , drop = FALSE])
+
+  # ---------- join titres -> T1 immune columns (hard stop on missing) ----------
+  join_tbl <- titre_df %>%
+    left_join(khor_to_col, by = "khorLabId")
+
+  missing_map <- join_tbl %>% filter(is.na(pct_col)) %>% select(Group, khorLabId)
+  if (nrow(missing_map) > 0) {
+    stop_with_report(
+      paste0(tp_label, ": titre participants missing mapped T1 immune sample (khorLabId not in design T1 mapping) for set: ", set_name_raw),
+      missing_map
+    )
+  }
+
+  missing_cols <- setdiff(join_tbl$pct_col, colnames(pct_set))
+  if (length(missing_cols) > 0) {
+    stop_with_report(
+      paste0("Mapped T1 immune columns not found in pctParent_good for set: ", set_name_raw, " (", tp_label, ")"),
+      tibble(missing_pct_col = missing_cols)
+    )
+  }
+
+  tc_cols <- join_tbl %>% filter(Group == "TC") %>% pull(pct_col) %>% unique()
+  ds_cols <- join_tbl %>% filter(Group == "DS") %>% pull(pct_col) %>% unique()
+
+  if (length(tc_cols) == 0) stop("No TC samples after mapping for ", set_name_raw, " ", tp_label)
+
+  mat_tc <- pct_set[, tc_cols, drop = FALSE]
+  mat_ds <- pct_set[, ds_cols, drop = FALSE]
+
+  titre_by_col <- join_tbl %>% transmute(pct_col, Group, khorLabId, log2_titre)
+
+  # ---------- policy table ----------
+  policy_log <- tibble(
+    subset = character(),
+    n_TC_total = integer(),
+    n_TC_missing = integer(),
+    missing_TC_samples = character(),
+    nTC__used_for_cor = integer(),
+    TC_spearman_rho = numeric(),
+    TC_spearman_p = numeric(),
+    keep_by_corr = logical(),
+    action = character(),
+    nDS__used_for_cor = integer(),
+    DS_spearman_rho = numeric(),
+    DS_spearman_p = numeric()
+  )
+
+  drop_features   <- character()
+  drop_TC_samples <- character()
+
+  for (feat in rownames(mat_tc)) {
+    v_tc <- as.numeric(mat_tc[feat, , drop = TRUE]); names(v_tc) <- colnames(mat_tc)
+    miss_samps <- names(v_tc)[!is.finite(v_tc)]
+    n_miss <- length(miss_samps)
+
+    df_tc <- tibble(pct_col = names(v_tc), pct = v_tc) %>%
+      left_join(titre_by_col %>% filter(Group == "TC"), by = "pct_col") %>%
+      filter(is.finite(pct), is.finite(log2_titre))
+
+    st_tc <- spearman_stats(df_tc$pct, df_tc$log2_titre, min_n = min_n)
+    keep_corr <- is.finite(st_tc$p) && (st_tc$p < alpha_corr) && (st_tc$n >= min_n)
+
+    st_ds <- list(n = 0L, rho = NA_real_, p = NA_real_)
+    if (ncol(mat_ds) > 0) {
+      v_ds <- as.numeric(mat_ds[feat, , drop = TRUE]); names(v_ds) <- colnames(mat_ds)
+      df_ds <- tibble(pct_col = names(v_ds), pct = v_ds) %>%
+        left_join(titre_by_col %>% filter(Group == "DS"), by = "pct_col") %>%
+        filter(is.finite(pct), is.finite(log2_titre))
+      st_ds <- spearman_stats(df_ds$pct, df_ds$log2_titre, min_n = min_n)
+    }
+
+    if (!keep_corr) {
+      drop_features <- union(drop_features, feat)
+      act <- "DROP subset (TC Spearman not significant or n<8)"
+    } else {
+      act <- if (n_miss > 0) "KEEP subset; DROP missing TC samples (PCA requirement)" else "KEEP subset"
+      if (n_miss > 0) drop_TC_samples <- union(drop_TC_samples, miss_samps)
+    }
+
+    policy_log <- bind_rows(policy_log, tibble(
+      subset = feat,
+      n_TC_total = ncol(mat_tc),
+      n_TC_missing = n_miss,
+      missing_TC_samples = if (n_miss > 0) paste(miss_samps, collapse = " | ") else "",
+      nTC__used_for_cor = st_tc$n,
+      TC_spearman_rho = st_tc$rho,
+      TC_spearman_p   = st_tc$p,
+      keep_by_corr = keep_corr,
+      action = act,
+      nDS__used_for_cor = st_ds$n,
+      DS_spearman_rho = st_ds$rho,
+      DS_spearman_p   = st_ds$p
+    ))
+  }
+
+  write_csv(policy_log, file.path(qc_dir, "PI_policy_titre_spearman_TC_only.csv"))
+
+  # ---------- QC small-multiples (pctParent vs titre) ----------
+  pal_group <- c(TC = "#0533ff", DS = "#ff2600")
+  base_size <- 10
+  pt_size   <- 2.8
+  pt_stroke <- 0.25
+
+  subset_plot_dir <- file.path(qc_dir, "subset_plots_pctParent_vs_log2titre")
+  dir.create(subset_plot_dir, showWarnings = FALSE)
+
+  plot_one_subset_pct <- function(feat) {
+    d_tc <- tibble(pct_col = colnames(mat_tc), pct = as.numeric(mat_tc[feat, ])) %>%
+      left_join(titre_by_col %>% filter(Group == "TC"), by = "pct_col") %>%
+      mutate(Group = "TC") %>%
+      filter(is.finite(pct), is.finite(log2_titre))
+
+    d_ds <- tibble()
+    if (ncol(mat_ds) > 0) {
+      d_ds <- tibble(pct_col = colnames(mat_ds), pct = as.numeric(mat_ds[feat, ])) %>%
+        left_join(titre_by_col %>% filter(Group == "DS"), by = "pct_col") %>%
+        mutate(Group = "DS") %>%
+        filter(is.finite(pct), is.finite(log2_titre))
+    }
+
+    st_tc <- spearman_stats(d_tc$pct, d_tc$log2_titre, min_n = min_n)
+    st_ds <- if (nrow(d_ds) > 0) spearman_stats(d_ds$pct, d_ds$log2_titre, min_n = min_n) else list(n=0L,rho=NA_real_,p=NA_real_)
+
+    d <- bind_rows(d_tc, d_ds)
+    x0 <- min(d$log2_titre, na.rm = TRUE)
+    y0 <- max(d$pct, na.rm = TRUE)
+
+    lab_tc <- sprintf("TC: n=%d, \u03c1=%.2f, p=%s",
+                      st_tc$n,
+                      ifelse(is.finite(st_tc$rho), st_tc$rho, NA_real_),
+                      ifelse(is.finite(st_tc$p), format.pval(st_tc$p, digits = 2), "NA"))
+    lab_ds <- sprintf("DS: n=%d, \u03c1=%.2f, p=%s",
+                      st_ds$n,
+                      ifelse(is.finite(st_ds$rho), st_ds$rho, NA_real_),
+                      ifelse(is.finite(st_ds$p), format.pval(st_ds$p, digits = 2), "NA"))
+
+    ggplot(d, aes(x = log2_titre, y = pct)) +
+      geom_point(aes(fill = Group), shape = 21, size = pt_size, stroke = pt_stroke, color = "black") +
+      geom_smooth(data = d_tc, method = "lm", se = TRUE, color = pal_group["TC"], fill = "grey75", alpha = 0.35, linewidth = 0.6) +
+      {if (nrow(d_ds) > 0) geom_smooth(data = d_ds, method = "lm", se = TRUE, color = pal_group["DS"], fill = "grey75", alpha = 0.35, linewidth = 0.6)} +
+      scale_fill_manual(values = pal_group) +
+      labs(title = feat, x = "log2 titre", y = "pctParent (T1)") +
+      annotate("text", x = x0, y = y0, hjust = 0, vjust = 1.2, label = lab_tc, size = 3.1) +
+      annotate("text", x = x0, y = y0, hjust = 0, vjust = 2.4, label = lab_ds, size = 3.1) +
+      theme_classic(base_size = base_size) +
+      theme(legend.position = "none",
+            plot.title = element_text(size = 9),
+            axis.title = element_text(size = 9),
+            axis.text  = element_text(size = 8))
+  }
+
+  feats <- policy_log$subset
+  plots <- vector("list", length(feats))
+  for (i in seq_along(feats)) {
+    feat <- feats[i]
+    p <- plot_one_subset_pct(feat)
+    plots[[i]] <- p
+    fn <- sanitize_filename(feat)
+    safe_ggsave(file.path(subset_plot_dir, paste0("subset_", fn, ".pdf")), p, 4.3, 3.3)
+    safe_ggsave(file.path(subset_plot_dir, paste0("subset_", fn, ".png")), p, 4.3, 3.3, dpi = 300)
+  }
+
+  master <- wrap_plots(plots, ncol = 4) +
+    plot_annotation(title = paste0("Per-subset behavior: pctParent (T1) vs log2 titre (", tp_label, ") — ", set_name_raw))
+  safe_ggsave(file.path(qc_dir, "ALL_subsets_small_multiples_pctParent_vs_log2titre.pdf"), master, 20, 15)
+  safe_ggsave(file.path(qc_dir, "ALL_subsets_small_multiples_pctParent_vs_log2titre.png"), master, 20, 15, dpi = 300)
+
+  # ---------- volcano (raw p, your aesthetics) + table export ----------
+  volc_dir <- file.path(qc_dir, "volcano")
+  dir.create(volc_dir, showWarnings = FALSE)
+
+  pal_dir <- c("↑ with titre" = "#1b9e77", "↓ with titre" = "#d95f02")
+
+  make_volcano <- function(group_label) {
+    V <- policy_log %>%
+      transmute(
+        feature = subset,
+        rho = if (group_label == "TC") TC_spearman_rho else DS_spearman_rho,
+        p   = if (group_label == "TC") TC_spearman_p   else DS_spearman_p
+      ) %>%
+      mutate(
+        neglogP  = -log10(pmax(p, 1e-300)),
+        Direction = if_else(rho >= 0, "↑ with titre", "↓ with titre")
+      ) %>%
+      filter(is.finite(rho), is.finite(neglogP), !is.na(Direction))
+
+    ggplot(V, aes(x = rho, y = neglogP, color = Direction)) +
+      geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
+      geom_vline(xintercept = 0,            linetype = 2, color = "grey65") +
+      geom_point(size = 2.6, alpha = 0.95) +
+      ggrepel::geom_text_repel(
+        aes(label = feature),
+        size = 4,
+        max.overlaps = Inf,
+        show.legend = FALSE,
+        box.padding = 0.45,
+        point.padding = 0.25,
+        force = 2.0,
+        force_pull = 0.6,
+        min.segment.length = 0,
+        segment.size = 0.25,
+        seed = 1
+      ) +
+      scale_color_manual(values = pal_dir, name = NULL, na.translate = FALSE, drop = TRUE) +
+      labs(
+        title = paste0("Volcano: ", group_label, " titre association (pctParent@T1) — ", set_name_raw, " (", tp_label, ")"),
+        subtitle = "x = Spearman rho (pctParent vs log2 titre); y = −log10(raw p); dashed line = p 0.05",
+        x = "Spearman rho",
+        y = expression(-log[10]*"(p)")
+      ) +
+      theme_classic(base_size = 11) +
+      theme(
+        plot.title.position = "plot",
+        legend.text  = element_text(size = 11),
+        legend.title = element_text(size = 11),
+        legend.key.size = grid::unit(0.55, "cm"),
+        legend.spacing.y = grid::unit(0.15, "cm")
+      ) +
+      coord_cartesian(clip = "off")
+  }
+
+  p_vol_tc <- make_volcano("TC")
+  safe_ggsave(file.path(volc_dir, "volcano_TC_rho_vs_neglog10p.pdf"), p_vol_tc, 13, 8.5)
+  safe_ggsave(file.path(volc_dir, "volcano_TC_rho_vs_neglog10p.png"), p_vol_tc, 13, 8.5, dpi = 300)
+
+  if (ncol(mat_ds) > 0) {
+    p_vol_ds <- make_volcano("DS")
+    safe_ggsave(file.path(volc_dir, "volcano_DS_rho_vs_neglog10p.pdf"), p_vol_ds, 13, 8.5)
+    safe_ggsave(file.path(volc_dir, "volcano_DS_rho_vs_neglog10p.png"), p_vol_ds, 13, 8.5, dpi = 300)
+  }
+
+  volc_tbl <- policy_log %>%
+    transmute(
+      subset,
+      TC_rho = TC_spearman_rho,
+      TC_p   = TC_spearman_p,
+      TC_FDR_BH = p.adjust(ifelse(is.finite(TC_spearman_p), TC_spearman_p, NA_real_), method = "BH"),
+      DS_rho = DS_spearman_rho,
+      DS_p   = DS_spearman_p,
+      DS_FDR_BH = p.adjust(ifelse(is.finite(DS_spearman_p), DS_spearman_p, NA_real_), method = "BH"),
+      TC_neglog10p = -log10(pmax(TC_p, 1e-300)),
+      DS_neglog10p = -log10(pmax(DS_p, 1e-300))
+    )
+  write_csv(volc_tbl, file.path(volc_dir, "volcano_table_TC_DS_rawP_and_BH_FDR.csv"))
+
+  # ---------- PCA clock + residual + z-plots ----------
+  keep_feats <- policy_log %>% filter(keep_by_corr) %>% pull(subset)
+  if (length(keep_feats) == 0) {
+    writeLines("0 subsets retained after TC policy; PCA skipped.", con = file.path(set_dir, "NO_FEATURES_AFTER_POLICY.txt"))
+    message("DONE (QC only): ", set_name_raw, " ", tp_label)
+    return(invisible(NULL))
+  }
+
+  mat_tc_k <- mat_tc[keep_feats, , drop = FALSE]
+  mat_ds_k <- mat_ds[keep_feats, , drop = FALSE]
+
+  if (length(drop_TC_samples) > 0) {
+    keep_tc_cols <- setdiff(colnames(mat_tc_k), drop_TC_samples)
+    mat_tc_k <- mat_tc_k[, keep_tc_cols, drop = FALSE]
+  }
+  if (any(!is.finite(mat_tc_k))) stop("TC matrix still has non-finite values after missingness drop (unexpected).")
+
+  clock_dir <- file.path(set_dir, "TitreClock")
+  dir.create(clock_dir, showWarnings = FALSE)
+
+  mu_tc <- apply(mat_tc_k, 1, mean, na.rm = TRUE)
+  sd_tc <- apply(mat_tc_k, 1, sd,   na.rm = TRUE)
+
+  keep_sd <- which(is.finite(sd_tc) & sd_tc > 0)
+  if (length(keep_sd) < nrow(mat_tc_k)) {
+    dropped <- setdiff(rownames(mat_tc_k), rownames(mat_tc_k)[keep_sd])
+    write_csv(tibble(dropped_feature_sd0_or_NA = dropped),
+              file.path(clock_dir, "dropped_features_sd0_or_NA_in_TC.csv"))
+    mat_tc_k <- mat_tc_k[keep_sd, , drop = FALSE]
+    mat_ds_k <- mat_ds_k[rownames(mat_tc_k), , drop = FALSE]
+    mu_tc <- mu_tc[keep_sd]; sd_tc <- sd_tc[keep_sd]
+  }
+
+  z_tc <- sweep(sweep(mat_tc_k, 1, mu_tc, `-`), 1, sd_tc, `/`)
+  z_ds <- if (ncol(mat_ds_k) > 0) sweep(sweep(mat_ds_k, 1, mu_tc, `-`), 1, sd_tc, `/`) else
+    matrix(numeric(), nrow = nrow(z_tc), ncol = 0, dimnames = list(rownames(z_tc), character()))
+  if (anyNA(z_ds)) z_ds[is.na(z_ds)] <- 0
+
+  X_tc <- t(z_tc)
+  pca_tc <- prcomp(X_tc, center = FALSE, scale. = FALSE)
+  pc_tc  <- pca_tc$x
+  pc_ds  <- if (ncol(z_ds) > 0) predict(pca_tc, newdata = t(z_ds)) else
+    matrix(numeric(), nrow = 0, ncol = ncol(pc_tc), dimnames = list(character(), colnames(pc_tc)))
+
+  titre_tc <- titre_by_col %>% filter(Group == "TC", pct_col %in% rownames(pc_tc))
+  df_tc <- tibble(pct_col = rownames(pc_tc), PC1 = pc_tc[, "PC1"]) %>%
+    left_join(titre_tc, by = "pct_col") %>%
+    filter(is.finite(PC1), is.finite(log2_titre))
+  if (nrow(df_tc) < 3) stop("Not enough TC samples to fit log2_titre ~ PC1 for ", set_name_raw, " ", tp_label)
+
+  fit <- lm(log2_titre ~ PC1, data = df_tc)
+  df_tc$ControlTitre <- predict(fit, newdata = df_tc)
+  df_tc$DiffTitre <- df_tc$ControlTitre - df_tc$log2_titre
+
+  df_ds <- tibble()
+  if (nrow(pc_ds) > 0) {
+    titre_ds <- titre_by_col %>% filter(Group == "DS", pct_col %in% rownames(pc_ds))
+    df_ds <- tibble(pct_col = rownames(pc_ds), PC1 = pc_ds[, "PC1"]) %>%
+      left_join(titre_ds, by = "pct_col") %>%
+      filter(is.finite(PC1), is.finite(log2_titre))
+    if (nrow(df_ds) > 0) {
+      df_ds$ControlTitre <- predict(fit, newdata = df_ds)
+      df_ds$DiffTitre <- df_ds$ControlTitre - df_ds$log2_titre
+    }
+  }
+# =========================
+# TABLE EXPORTS: PCA + model stats
+# =========================
+
+# 1) PCA explained variance (TC PCA)
+expl_var <- tibble(
+  PC = paste0("PC", seq_along(pca_tc$sdev)),
+  sdev = pca_tc$sdev,
+  var_explained = (pca_tc$sdev^2) / sum(pca_tc$sdev^2),
+  cum_var = cumsum(var_explained)
+)
+write_csv(expl_var, file.path(clock_dir, "pca_explained_variance.csv"))
+
+# 2) PCA loadings (rotation)
+write_csv(
+  as_tibble(pca_tc$rotation, rownames = "feature"),
+  file.path(clock_dir, "pca_loadings_rotation.csv")
+)
+
+# 3) PC scores (TC + DS)
+write_csv(
+  as_tibble(pc_tc, rownames = "pct_col"),
+  file.path(clock_dir, "pc_scores_tc.csv")
+)
+if (nrow(pc_ds) > 0) {
+  write_csv(
+    as_tibble(pc_ds, rownames = "pct_col"),
+    file.path(clock_dir, "pc_scores_ds.csv")
+  )
+}
+
+# 4) Regression model stats (TC fit: log2_titre ~ PC1)
+smry <- summary(fit)
+coef_tab <- smry$coefficients
+
+intercept <- unname(coef(fit)[1])
+slope     <- unname(coef(fit)[2])
+slope_se  <- coef_tab["PC1", "Std. Error"]
+slope_t   <- coef_tab["PC1", "t value"]
+slope_p   <- coef_tab["PC1", "Pr(>|t|)"]
+
+rmse <- sqrt(mean(residuals(fit)^2))
+n_tc_fit <- nrow(df_tc)
+
+model_stats <- tibble(
+  set_name = set_name_raw,
+  titre_timepoint = tp_label,
+  n_TC_fit = n_tc_fit,
+  intercept = intercept,
+  slope_PC1 = slope,
+  slope_SE = slope_se,
+  slope_t = slope_t,
+  slope_p = slope_p,
+  r_squared = smry$r.squared,
+  adj_r_squared = smry$adj.r.squared,
+  rmse = rmse,
+  sigma = smry$sigma,
+  f_stat = unname(smry$fstatistic[1]),
+  f_df1  = unname(smry$fstatistic[2]),
+  f_df2  = unname(smry$fstatistic[3]),
+  AIC = AIC(fit),
+  BIC = BIC(fit)
+)
+write_csv(model_stats, file.path(clock_dir, "titre_clock_model_stats_TC.csv"))
+
+# 5) DiffTitre group summary stats (+ Wilcoxon p)
+df_box <- bind_rows(
+  df_tc %>% transmute(Group = "TC", DiffTitre),
+  df_ds %>% transmute(Group = "DS", DiffTitre)
+)
+
+wil_p <- tryCatch(wilcox.test(DiffTitre ~ Group, data = df_box)$p.value, error = function(e) NA_real_)
+
+diff_stats <- df_box %>%
+  group_by(Group) %>%
+  summarise(
+    n = sum(is.finite(DiffTitre)),
+    mean = mean(DiffTitre, na.rm = TRUE),
+    sd = sd(DiffTitre, na.rm = TRUE),
+    median = median(DiffTitre, na.rm = TRUE),
+    IQR = IQR(DiffTitre, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    set_name = set_name_raw,
+    titre_timepoint = tp_label,
+    wilcox_p_TC_vs_DS = wil_p
+  )
+
+write_csv(diff_stats, file.path(clock_dir, "DiffTitre_group_summary_stats.csv"))
+
+  # common axis limits for TC+DS PC1 plots
+  x_all <- c(df_tc$PC1, if (nrow(df_ds) > 0) df_ds$PC1 else numeric())
+  y_all <- c(df_tc$log2_titre, if (nrow(df_ds) > 0) df_ds$log2_titre else numeric())
+  x_rng <- range(x_all, na.rm = TRUE); y_rng <- range(y_all, na.rm = TRUE)
+  x_pad <- 0.04 * diff(x_rng); y_pad <- 0.04 * diff(y_rng)
+  x_lim <- c(x_rng[1] - x_pad, x_rng[2] + x_pad)
+  y_lim <- c(y_rng[1] - y_pad, y_rng[2] + y_pad)
+
+  r2 <- summary(fit)$r.squared
+  r2_lab <- paste0("R² = ", formatC(r2, digits = 3, format = "f"))
+  x_anno <- x_lim[1] + 0.02 * diff(x_lim)
+  y_anno <- y_lim[2] - 0.02 * diff(y_lim)
+
+  p_tc <- ggplot(df_tc, aes(x = PC1, y = log2_titre)) +
+    geom_point(shape = 21, size = 3, stroke = 0.25, color = "black", fill = pal_group["TC"]) +
+    geom_smooth(method = "lm", se = TRUE, color = "black", fill = "grey75", alpha = 0.35) +
+    annotate("text", x = x_anno, y = y_anno, hjust = 0, vjust = 1, label = r2_lab, size = 3.6) +
+    coord_cartesian(xlim = x_lim, ylim = y_lim, clip = "off") +
+    labs(title = paste0("TC: log2 titre vs PC1 (", set_name_raw, ", ", tp_label, ")"),
+         x = "PC1", y = "log2 titre") +
+    theme_classic(base_size = 10) +
+    theme(plot.title.position = "plot")
+
+  safe_ggsave(file.path(clock_dir, "panel_TC_PC1_vs_log2Titre.pdf"), p_tc, 5.6, 4.6)
+  safe_ggsave(file.path(clock_dir, "panel_TC_PC1_vs_log2Titre.png"), p_tc, 5.6, 4.6, dpi = 300)
+
+  if (nrow(df_ds) > 0) {
+    p_ds <- ggplot(df_ds, aes(x = PC1, y = log2_titre)) +
+      geom_point(shape = 21, size = 3, stroke = 0.25, color = "black", fill = pal_group["DS"]) +
+      geom_abline(intercept = coef(fit)[1], slope = coef(fit)[2], color = "black") +
+      coord_cartesian(xlim = x_lim, ylim = y_lim, clip = "off") +
+      labs(title = paste0("DS: log2 titre vs PC1 (TC line) (", set_name_raw, ", ", tp_label, ")"),
+           x = "PC1", y = "log2 titre") +
+      theme_classic(base_size = 10) +
+      theme(plot.title.position = "plot")
+
+    safe_ggsave(file.path(clock_dir, "panel_DS_PC1_vs_log2Titre.pdf"), p_ds, 5.6, 4.6)
+    safe_ggsave(file.path(clock_dir, "panel_DS_PC1_vs_log2Titre.png"), p_ds, 5.6, 4.6, dpi = 300)
+  }
+
+  # residual / DiffTitre plot in your aesthetic
+  df_box <- bind_rows(
+    df_tc %>% transmute(Group = "TC", DiffTitre),
+    df_ds %>% transmute(Group = "DS", DiffTitre)
+  )
+
+  pval <- tryCatch(wilcox.test(DiffTitre ~ Group, data = df_box)$p.value, error = function(e) NA_real_)
+  p_lab <- if (is.na(pval)) "p = NA" else paste0("Mann–Whitney p = ", format.pval(pval, digits = 2))
+
+  med_tc <- median(df_box$DiffTitre[df_box$Group == "TC"], na.rm = TRUE)
+  med_ds <- median(df_box$DiffTitre[df_box$Group == "DS"], na.rm = TRUE)
+  delta_lab <- paste0("\u0394 median (DS−TC) = ", formatC(med_ds - med_tc, digits = 2, format = "f"))
+
+  y_min <- min(df_box$DiffTitre, na.rm = TRUE)
+  y_max <- max(df_box$DiffTitre, na.rm = TRUE)
+  y_rng2 <- y_max - y_min
+  y_p <- y_max + 0.10 * y_rng2
+  y_d <- y_max + 0.04 * y_rng2
+
+  shrink_theme <- theme(
+    axis.title = element_text(size = 14),
+    axis.text  = element_text(size = 12),
+    plot.title = element_text(size = 14)
+  )
+
+  p_resid <- ggplot(df_box, aes(x = Group, y = DiffTitre, fill = Group)) +
+    geom_boxplot(width = 0.55, alpha = 0.85, outlier.shape = NA, colour = "black") +
+    geom_jitter(width = 0.12, size = 2.2, alpha = 0.85, colour = "black") +
+    scale_fill_manual(values = pal_group) +
+    geom_hline(yintercept = 0, linetype = 2, colour = "grey40") +
+    annotate("text", x = 1.5, y = y_p, label = p_lab, size = 4) +
+    annotate("text", x = 1.5, y = y_d, label = delta_lab, size = 4) +
+    coord_cartesian(ylim = c(y_min, y_max + 0.14 * y_rng2), clip = "off") +
+    labs(title = paste0("ControlTitre − observed titre (DiffTitre) — ", set_name_raw, " (", tp_label, ")"),
+         x = NULL, y = "DiffTitre (log2)") +
+    theme_classic(base_size = 14) +
+    theme(legend.position = "none", plot.title.position = "plot") +
+    shrink_theme
+
+  safe_ggsave(file.path(clock_dir, "panel_DiffTitre_boxplot.pdf"), p_resid, 7.5, 6.0)
+  safe_ggsave(file.path(clock_dir, "panel_DiffTitre_boxplot.png"), p_resid, 7.5, 6.0, dpi = 300)
+
+  # z vs titre per-subset plots (small-multiples) for retained features
+  zplot_dir <- file.path(clock_dir, "subset_plots_z_vs_log2titre")
+  dir.create(zplot_dir, showWarnings = FALSE)
+
+  titre_tc_col <- titre_by_col %>% filter(Group == "TC", pct_col %in% colnames(z_tc)) %>% select(pct_col, log2_titre)
+  titre_ds_col <- titre_by_col %>% filter(Group == "DS", pct_col %in% colnames(z_ds)) %>% select(pct_col, log2_titre)
+
+  plot_one_subset_z <- function(feat) {
+    d_tc <- tibble(pct_col = colnames(z_tc), z = as.numeric(z_tc[feat, ])) %>%
+      left_join(titre_tc_col, by = "pct_col") %>%
+      mutate(Group = "TC") %>%
+      filter(is.finite(z), is.finite(log2_titre))
+
+    d_ds <- tibble()
+    if (ncol(z_ds) > 0) {
+      d_ds <- tibble(pct_col = colnames(z_ds), z = as.numeric(z_ds[feat, ])) %>%
+        left_join(titre_ds_col, by = "pct_col") %>%
+        mutate(Group = "DS") %>%
+        filter(is.finite(z), is.finite(log2_titre))
+    }
+
+    st_tc <- spearman_stats(d_tc$z, d_tc$log2_titre, min_n = min_n)
+    st_ds <- if (nrow(d_ds) > 0) spearman_stats(d_ds$z, d_ds$log2_titre, min_n = min_n) else list(n=0L,rho=NA_real_,p=NA_real_)
+
+    d <- bind_rows(d_tc, d_ds)
+    x0 <- min(d$log2_titre, na.rm = TRUE)
+    y0 <- max(d$z, na.rm = TRUE)
+
+    lab_tc <- sprintf("TC: n=%d, \u03c1=%.2f, p=%s", st_tc$n,
+                      ifelse(is.finite(st_tc$rho), st_tc$rho, NA_real_),
+                      ifelse(is.finite(st_tc$p), format.pval(st_tc$p, digits = 2), "NA"))
+    lab_ds <- sprintf("DS: n=%d, \u03c1=%.2f, p=%s", st_ds$n,
+                      ifelse(is.finite(st_ds$rho), st_ds$rho, NA_real_),
+                      ifelse(is.finite(st_ds$p), format.pval(st_ds$p, digits = 2), "NA"))
+
+    ggplot(d, aes(x = log2_titre, y = z)) +
+      geom_point(aes(fill = Group), shape = 21, size = 2.8, stroke = 0.25, color = "black") +
+      geom_smooth(data = d_tc, method = "lm", se = TRUE, color = pal_group["TC"], fill = "grey75", alpha = 0.35, linewidth = 0.6) +
+      {if (nrow(d_ds) > 0) geom_smooth(data = d_ds, method = "lm", se = TRUE, color = pal_group["DS"], fill = "grey75", alpha = 0.35, linewidth = 0.6)} +
+      scale_fill_manual(values = pal_group) +
+      labs(title = feat, x = "log2 titre", y = "z-score (TC-anchored)") +
+      annotate("text", x = x0, y = y0, hjust = 0, vjust = 1.2, label = lab_tc, size = 3.1) +
+      annotate("text", x = x0, y = y0, hjust = 0, vjust = 2.4, label = lab_ds, size = 3.1) +
+      theme_classic(base_size = 10) +
+      theme(legend.position = "none",
+            plot.title = element_text(size = 9),
+            axis.text  = element_text(size = 8))
+  }
+
+  feats_z <- rownames(z_tc)
+  zplots <- vector("list", length(feats_z))
+  for (i in seq_along(feats_z)) {
+    feat <- feats_z[i]
+    p <- plot_one_subset_z(feat)
+    zplots[[i]] <- p
+    fn <- sanitize_filename(feat)
+    safe_ggsave(file.path(zplot_dir, paste0("subset_", fn, ".pdf")), p, 4.3, 3.3)
+    safe_ggsave(file.path(zplot_dir, paste0("subset_", fn, ".png")), p, 4.3, 3.3, dpi = 300)
+  }
+
+  zmaster <- wrap_plots(zplots, ncol = 5) +
+    plot_annotation(title = paste0("Per-subset behavior: z-score vs log2 titre (", tp_label, ") — ", set_name_raw))
+  safe_ggsave(file.path(zplot_dir, "ALL_subsets_small_multiples_z_vs_log2titre.pdf"), zmaster, 22, 15)
+  safe_ggsave(file.path(zplot_dir, "ALL_subsets_small_multiples_z_vs_log2titre.png"), zmaster, 22, 15, dpi = 250)
+
+  message("DONE: ", set_name_raw, " | ", tp_label)
+  invisible(NULL)
+}
+
+# ---- Run loop ----
+for (nm in sig_sets_raw) {
+  set_name_raw <- nm  # used in titles inside helper code
+  message("\n====================\nRUN: ", nm, " (T2)\n====================")
+  run_one_set_tp(nm, titre_T2, "T2")
+
+  message("\n====================\nRUN: ", nm, " (T3)\n====================")
+  run_one_set_tp(nm, titre_T3, "T3")
+}
+
+message("\nALL DONE. Outputs under: ", out_base)
+```
+
+
+
+
+##T3_combined8_signature_and_titreclock
+```{r T3_combined8_signature_and_titreclock, message=TRUE, warning=FALSE}
+
+# =========================
+# USER SETTINGS
+# =========================
+set_name_raw <- "FluVax"  # only used for labeling outputs; change if you want
+tp_label <- "T3"
+
+# Point this to the *T3* policy table that produced the 8 passing subsets
+# (the one in: .../<set>/<T3>/QC/PI_policy_titre_spearman_TC_only.csv)
+policy_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Supervised_Signatures/FluVax/T3/QC/PI_policy_titre_spearman_TC_only.csv"
+
+# Output folder for the combined signature run
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Supervised_Signatures/COMBINED_FluVax_Flu2_8subsets_T3"
+
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(out_dir, "QC"), showWarnings = FALSE)
+dir.create(file.path(out_dir, "TitreClock"), showWarnings = FALSE)
+
+# Choose how to combine
+combine_mode <- "z_mean"  # "z_mean" (recommended) OR "pct_mean"
+
+alpha_corr <- 0.05
+min_n <- 8
+
+# =========================
+# 1) Load TWO policy tables and extract passing subsets (T3)
+# =========================
+
+policy_csvs <- c(
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Supervised_Signatures/FluVax/T3/QC/PI_policy_titre_spearman_TC_only.csv",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Supervised_Signatures/Flu2/T3/QC/PI_policy_titre_spearman_TC_only.csv"
+)
+
+read_pass_subsets_from_policy <- function(path) {
+  if (!file.exists(path)) stop("Missing policy CSV: ", path)
+
+  pol <- readr::read_csv(path, show_col_types = FALSE)
+  nm <- names(pol)
+
+  if (!("subset" %in% nm)) {
+    stop("Policy CSV missing 'subset': ", path, "\nColumns: ", paste(nm, collapse = " | "))
+  }
+
+  # Keep-flag column can be either 'keep_by_corr' or 'Correlate' (your file uses Correlate)
+  keep_col <- NA_character_
+  if ("keep_by_corr" %in% nm) {
+    keep_col <- "keep_by_corr"
+  } else if ("Correlate" %in% nm) {
+    keep_col <- "Correlate"
+  } else {
+    stop("Policy CSV missing keep flag column (expected 'keep_by_corr' or 'Correlate'): ", path,
+         "\nColumns: ", paste(nm, collapse = " | "))
+  }
+
+  # Convert keep flag safely (handles TRUE/FALSE, T/F, 1/0, and character forms)
+  keep_vec_raw <- pol[[keep_col]]
+  keep_vec_chr <- tolower(trimws(as.character(keep_vec_raw)))
+  keep_vec <- keep_vec_chr %in% c("true","t","1","yes","y")
+
+  pass <- pol %>%
+    transmute(subset = as.character(subset), keep_by_corr = keep_vec) %>%
+    filter(keep_by_corr == TRUE) %>%
+    pull(subset) %>%
+    unique()
+
+  list(
+    path = path,
+    n_pass = length(pass),
+    pass = pass
+  )
+}
+
+# Read both
+reads <- lapply(policy_csvs, read_pass_subsets_from_policy)
+
+# Log provenance (which file contributed which subset)
+prov <- bind_rows(lapply(reads, function(x) tibble(policy_csv = x$path, subset = x$pass)))
+dir.create(file.path(out_dir, "QC"), showWarnings = FALSE)
+write_csv(prov, file.path(out_dir, "QC", "COMBINED_signature_components_with_source.csv"))
+
+# Union of unique subsets across both files
+pass_subsets <- unique(unlist(lapply(reads, `[[`, "pass")))
+
+# Hard stops / sanity checks
+n_expected <- 8L
+if (length(pass_subsets) != n_expected) {
+  # Helpful debugging: counts per file + overlaps
+  counts_tbl <- tibble(
+    policy_csv = vapply(reads, `[[`, character(1), "path"),
+    n_pass = vapply(reads, `[[`, integer(1), "n_pass")
+  )
+
+  # overlaps (if any duplicates between the two lists)
+  overlap <- intersect(reads[[1]]$pass, reads[[2]]$pass)
+
+  stop_with_report(
+    paste0("Expected ", n_expected, " unique passing subsets total across BOTH policy CSVs, found ", length(pass_subsets), "."),
+    bind_rows(
+      tibble(section = "per_file_counts", detail = paste(counts_tbl$policy_csv, counts_tbl$n_pass, sep = " => ")),
+      tibble(section = "overlap_between_files", detail = if (length(overlap) == 0) "(none)" else overlap),
+      tibble(section = "combined_unique_subsets", detail = pass_subsets)
+    )
+  )
+}
+
+# Save the final definition (just the 8 IDs)
+write_csv(tibble(component_subset = pass_subsets),
+          file.path(out_dir, "QC", "COMBINED_signature_components.csv"))
+
+# =========================
+# 2) Build T1 pctParent matrices for those 8 subsets
+# =========================
+missing_rows <- setdiff(pass_subsets, rownames(pctParent_good))
+if (length(missing_rows) > 0) {
+  stop_with_report("Some passing subsets are missing from pctParent_good rownames", tibble(missing_subset = missing_rows))
+}
+
+pct_set <- as.matrix(pctParent_good[pass_subsets, , drop = FALSE])
+
+# Join T3 titres to T1 immune sample columns (hard stop on missing mapping)
+join_tbl <- titre_T3 %>% left_join(khor_to_col, by = "khorLabId")
+missing_map <- join_tbl %>% filter(is.na(pct_col)) %>% select(Group, khorLabId)
+if (nrow(missing_map) > 0) stop_with_report("T3 titre participants missing mapped T1 immune sample (khorLabId not in design T1 mapping)", missing_map)
+
+# Ensure mapped columns exist in pct matrix
+missing_cols <- setdiff(join_tbl$pct_col, colnames(pct_set))
+if (length(missing_cols) > 0) stop_with_report("Mapped pct_col not found in pctParent_good columns", tibble(missing_pct_col = missing_cols))
+
+tc_cols <- join_tbl %>% filter(Group == "TC") %>% pull(pct_col) %>% unique()
+ds_cols <- join_tbl %>% filter(Group == "DS") %>% pull(pct_col) %>% unique()
+
+if (length(tc_cols) == 0) stop("No TC samples after mapping (T3).")
+
+mat_tc <- pct_set[, tc_cols, drop = FALSE]
+mat_ds <- pct_set[, ds_cols, drop = FALSE]
+
+titre_by_col <- join_tbl %>% transmute(pct_col, Group, khorLabId, log2_titre)
+
+# =========================
+# 3) TC missingness rule (same as before): drop TC samples missing in any retained subset
+# =========================
+miss_any_tc <- colnames(mat_tc)[apply(mat_tc, 2, function(v) any(!is.finite(v)))]
+if (length(miss_any_tc) > 0) {
+  write_csv(tibble(dropped_TC_sample_missing_any_component = miss_any_tc),
+            file.path(out_dir, "QC", "dropped_TC_samples_missing_any_component.csv"))
+  mat_tc <- mat_tc[, setdiff(colnames(mat_tc), miss_any_tc), drop = FALSE]
+}
+
+if (ncol(mat_tc) < 3) stop("Too few TC samples after dropping missingness for combined signature.")
+
+# =========================
+# 4) Build the composite signature per sample
+# =========================
+# TC-anchored z per subset
+mu_tc <- apply(mat_tc, 1, mean, na.rm = TRUE)
+sd_tc <- apply(mat_tc, 1, sd,   na.rm = TRUE)
+
+keep_sd <- which(is.finite(sd_tc) & sd_tc > 0)
+if (length(keep_sd) != nrow(mat_tc)) {
+  dropped <- setdiff(rownames(mat_tc), rownames(mat_tc)[keep_sd])
+  stop_with_report("At least one component subset has sd=0/NA in TC; cannot z-score it.", tibble(dropped_component = dropped))
+}
+
+z_tc <- sweep(sweep(mat_tc, 1, mu_tc, `-`), 1, sd_tc, `/`)
+z_ds <- if (ncol(mat_ds) > 0) sweep(sweep(mat_ds, 1, mu_tc, `-`), 1, sd_tc, `/`) else
+  matrix(numeric(), nrow = nrow(z_tc), ncol = 0, dimnames = list(rownames(z_tc), character()))
+
+# DS impute: set any remaining NAs to 0 (TC mean)
+if (anyNA(z_ds)) z_ds[is.na(z_ds)] <- 0
+
+# Composite value per sample
+if (combine_mode == "z_mean") {
+  comp_tc <- colMeans(z_tc, na.rm = TRUE)
+  comp_ds <- if (ncol(z_ds) > 0) colMeans(z_ds, na.rm = TRUE) else numeric(0)
+  comp_label <- "CompositeZ_mean_8subsets"
+} else if (combine_mode == "pct_mean") {
+  comp_tc <- colMeans(mat_tc, na.rm = TRUE)
+  comp_ds <- if (ncol(mat_ds) > 0) colMeans(mat_ds, na.rm = TRUE) else numeric(0)
+  # if using pct mean, we still z it using TC mean/sd of the composite (below)
+  comp_label <- "CompositePct_mean_8subsets"
+} else {
+  stop("combine_mode must be 'z_mean' or 'pct_mean'")
+}
+
+# Make a single-feature frame for downstream TitreClock
+df_tc_feat <- tibble(pct_col = names(comp_tc), PC1 = as.numeric(comp_tc)) %>%
+  left_join(titre_by_col %>% filter(Group == "TC"), by = "pct_col") %>%
+  filter(is.finite(PC1), is.finite(log2_titre))
+
+df_ds_feat <- tibble(pct_col = names(comp_ds), PC1 = as.numeric(comp_ds)) %>%
+  left_join(titre_by_col %>% filter(Group == "DS"), by = "pct_col") %>%
+  filter(is.finite(PC1), is.finite(log2_titre))
+
+# If pct_mean: z-score the composite itself using TC mean/sd so PC1 is comparable to z_mean mode
+if (combine_mode == "pct_mean") {
+  mu_c <- mean(df_tc_feat$PC1, na.rm = TRUE)
+  sd_c <- sd(df_tc_feat$PC1, na.rm = TRUE)
+  if (!is.finite(sd_c) || sd_c <= 0) stop("Composite pct has sd=0/NA in TC; cannot standardize.")
+  df_tc_feat$PC1 <- (df_tc_feat$PC1 - mu_c) / sd_c
+  if (nrow(df_ds_feat) > 0) df_ds_feat$PC1 <- (df_ds_feat$PC1 - mu_c) / sd_c
+  comp_label <- paste0(comp_label, "_TCanchoredZ")
+}
+
+# Save composite per-sample table
+write_csv(df_tc_feat %>% mutate(Group="TC", composite_label=comp_label), file.path(out_dir, "QC", "composite_TC_PC1_and_titre.csv"))
+write_csv(df_ds_feat %>% mutate(Group="DS", composite_label=comp_label), file.path(out_dir, "QC", "composite_DS_PC1_and_titre.csv"))
+
+# =========================
+# 5) TitreClock model on the composite (TC fit), and project DS
+# NOTE: With 1 feature, PCA is unnecessary; PC1 is the composite score.
+# =========================
+if (nrow(df_tc_feat) < 3) stop("Not enough TC samples to fit log2_titre ~ composite PC1.")
+
+fit <- lm(log2_titre ~ PC1, data = df_tc_feat)
+df_tc_feat$ControlTitre <- predict(fit, newdata = df_tc_feat)
+df_tc_feat$DiffTitre <- df_tc_feat$ControlTitre - df_tc_feat$log2_titre
+
+if (nrow(df_ds_feat) > 0) {
+  df_ds_feat$ControlTitre <- predict(fit, newdata = df_ds_feat)
+  df_ds_feat$DiffTitre <- df_ds_feat$ControlTitre - df_ds_feat$log2_titre
+}
+
+# Per-sample outputs
+clock_dir <- file.path(out_dir, "TitreClock")
+write_csv(df_tc_feat, file.path(clock_dir, "tc_compositePC1_log2Titre_ControlTitre_Diff.csv"))
+if (nrow(df_ds_feat) > 0) write_csv(df_ds_feat, file.path(clock_dir, "ds_compositePC1_log2Titre_ControlTitre_Diff.csv"))
+
+# Model stats table
+smry <- summary(fit)
+coef_tab <- smry$coefficients
+rmse <- sqrt(mean(residuals(fit)^2))
+
+model_stats <- tibble(
+  composite_label = comp_label,
+  n_TC_fit = nrow(df_tc_feat),
+  intercept = unname(coef(fit)[1]),
+  slope_PC1 = unname(coef(fit)[2]),
+  slope_SE = coef_tab["PC1","Std. Error"],
+  slope_t  = coef_tab["PC1","t value"],
+  slope_p  = coef_tab["PC1","Pr(>|t|)"],
+  r_squared = smry$r.squared,
+  adj_r_squared = smry$adj.r.squared,
+  rmse = rmse,
+  AIC = AIC(fit),
+  BIC = BIC(fit)
+)
+write_csv(model_stats, file.path(clock_dir, "titre_clock_model_stats_TC_COMPOSITE.csv"))
+
+# DiffTitre group summary table
+df_box <- bind_rows(
+  df_tc_feat %>% transmute(Group="TC", DiffTitre),
+  df_ds_feat %>% transmute(Group="DS", DiffTitre)
+)
+wil_p <- tryCatch(wilcox.test(DiffTitre ~ Group, data = df_box)$p.value, error = function(e) NA_real_)
+
+diff_stats <- df_box %>%
+  group_by(Group) %>%
+  summarise(
+    n = sum(is.finite(DiffTitre)),
+    mean = mean(DiffTitre, na.rm = TRUE),
+    sd = sd(DiffTitre, na.rm = TRUE),
+    median = median(DiffTitre, na.rm = TRUE),
+    IQR = IQR(DiffTitre, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(wilcox_p_TC_vs_DS = wil_p)
+write_csv(diff_stats, file.path(clock_dir, "DiffTitre_group_summary_stats_COMPOSITE.csv"))
+
+# =========================
+# 6) Plots (same-axis TC vs DS; TC shows R^2) + residual box/jitter
+# =========================
+pal_group <- c(TC = "#0533ff", DS = "#ff2600")
+
+# common axis limits
+x_all <- c(df_tc_feat$PC1, if (nrow(df_ds_feat) > 0) df_ds_feat$PC1 else numeric())
+y_all <- c(df_tc_feat$log2_titre, if (nrow(df_ds_feat) > 0) df_ds_feat$log2_titre else numeric())
+x_rng <- range(x_all, na.rm = TRUE); y_rng <- range(y_all, na.rm = TRUE)
+x_pad <- 0.04 * diff(x_rng); y_pad <- 0.04 * diff(y_rng)
+x_lim <- c(x_rng[1] - x_pad, x_rng[2] + x_pad)
+y_lim <- c(y_rng[1] - y_pad, y_rng[2] + y_pad)
+
+r2 <- smry$r.squared
+r2_lab <- paste0("R² = ", formatC(r2, digits = 3, format = "f"))
+x_anno <- x_lim[1] + 0.02 * diff(x_lim)
+y_anno <- y_lim[2] - 0.02 * diff(y_lim)
+
+p_tc <- ggplot(df_tc_feat, aes(x = PC1, y = log2_titre)) +
+  geom_point(shape = 21, size = 3, stroke = 0.25, color = "black", fill = pal_group["TC"]) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", fill = "grey75", alpha = 0.35) +
+  annotate("text", x = x_anno, y = y_anno, hjust = 0, vjust = 1, label = r2_lab, size = 3.6) +
+  coord_cartesian(xlim = x_lim, ylim = y_lim, clip = "off") +
+  labs(title = paste0("TC: log2 titre vs composite PC1 — ", comp_label),
+       x = "Composite PC1", y = "log2 titre") +
+  theme_classic(base_size = 10) +
+  theme(plot.title.position = "plot")
+
+safe_ggsave(file.path(clock_dir, "panel_TC_compositePC1_vs_log2Titre.pdf"), p_tc, 5.6, 4.6)
+safe_ggsave(file.path(clock_dir, "panel_TC_compositePC1_vs_log2Titre.png"), p_tc, 5.6, 4.6, dpi = 300)
+
+if (nrow(df_ds_feat) > 0) {
+  p_ds <- ggplot(df_ds_feat, aes(x = PC1, y = log2_titre)) +
+    geom_point(shape = 21, size = 3, stroke = 0.25, color = "black", fill = pal_group["DS"]) +
+    geom_abline(intercept = coef(fit)[1], slope = coef(fit)[2], color = "black") +
+    coord_cartesian(xlim = x_lim, ylim = y_lim, clip = "off") +
+    labs(title = paste0("DS: log2 titre vs composite PC1 (TC line) — ", comp_label),
+         x = "Composite PC1", y = "log2 titre") +
+    theme_classic(base_size = 10) +
+    theme(plot.title.position = "plot")
+
+  safe_ggsave(file.path(clock_dir, "panel_DS_compositePC1_vs_log2Titre.pdf"), p_ds, 5.6, 4.6)
+  safe_ggsave(file.path(clock_dir, "panel_DS_compositePC1_vs_log2Titre.png"), p_ds, 5.6, 4.6, dpi = 300)
+}
+
+# Residual / DiffTitre box+jitter in your house style
+pval_lab <- if (is.na(wil_p)) "p = NA" else paste0("Mann–Whitney p = ", format.pval(wil_p, digits = 2))
+
+med_tc <- median(df_box$DiffTitre[df_box$Group == "TC"], na.rm = TRUE)
+med_ds <- median(df_box$DiffTitre[df_box$Group == "DS"], na.rm = TRUE)
+delta_lab <- paste0("\u0394 median (DS−TC) = ", formatC(med_ds - med_tc, digits = 2, format = "f"))
+
+y_min <- min(df_box$DiffTitre, na.rm = TRUE)
+y_max <- max(df_box$DiffTitre, na.rm = TRUE)
+y_rng2 <- y_max - y_min
+y_p <- y_max + 0.10 * y_rng2
+y_d <- y_max + 0.04 * y_rng2
+
+shrink_theme <- theme(
+  axis.title = element_text(size = 14),
+  axis.text  = element_text(size = 12),
+  plot.title = element_text(size = 14)
+)
+
+p_resid <- ggplot(df_box, aes(x = Group, y = DiffTitre, fill = Group)) +
+  geom_boxplot(width = 0.55, alpha = 0.85, outlier.shape = NA, colour = "black") +
+  geom_jitter(width = 0.12, size = 2.2, alpha = 0.85, colour = "black") +
+  scale_fill_manual(values = pal_group) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "grey40") +
+  annotate("text", x = 1.5, y = y_p, label = pval_lab, size = 4) +
+  annotate("text", x = 1.5, y = y_d, label = delta_lab, size = 4) +
+  coord_cartesian(ylim = c(y_min, y_max + 0.14 * y_rng2), clip = "off") +
+  labs(title = paste0("ControlTitre − observed titre (DiffTitre) — ", comp_label),
+       x = NULL, y = "DiffTitre (log2)") +
+  theme_classic(base_size = 14) +
+  theme(legend.position = "none", plot.title.position = "plot") +
+  shrink_theme
+
+safe_ggsave(file.path(clock_dir, "panel_DiffTitre_boxplot_COMPOSITE.pdf"), p_resid, 7.5, 6.0)
+safe_ggsave(file.path(clock_dir, "panel_DiffTitre_boxplot_COMPOSITE.png"), p_resid, 7.5, 6.0, dpi = 300)
+
+message("COMPOSITE TitreClock DONE -> ", out_dir)
+
+```
+
+
+
+## T3_combined8_signature_and_titreclock — Volcano plots (BH-FDR on y-axis), **one per group**
+
+```{r T3_volcano_pooled_8subsets_TC_DS, message=FALSE, warning=FALSE}
+
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tibble); library(ggplot2)
+  library(ggrepel); library(stringr)
+})
+
+# ----------------------------
+# INPUTS: the two policy CSVs
+# ----------------------------
+policy_csvs <- c(
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Supervised_Signatures/FluVax/T3/QC/PI_policy_titre_spearman_TC_only.csv",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Supervised_Signatures/Flu2/T3/QC/PI_policy_titre_spearman_TC_only.csv"
+)
+
+# Output dir for these pooled volcanoes
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Supervised_Signatures/COMBINED_FluVax_Flu2_8subsets_T3"
+volc_dir <- file.path(out_dir, "QC", "volcano_pooled_8subsets")
+dir.create(volc_dir, recursive = TRUE, showWarnings = FALSE)
+
+# ----------------------------
+# Helper: read one policy CSV and standardize columns
+# Handles both "Correlate" and "keep_by_corr" keep flags.
+# Handles either "TC_rho/TC_p/DS_rho/DS_p" OR the older "TC_spearman_*" names if present.
+# ----------------------------
+read_policy_std <- function(path) {
+  if (!file.exists(path)) stop("Missing policy CSV: ", path)
+  pol <- readr::read_csv(path, show_col_types = FALSE)
+  nm <- names(pol)
+
+  # subset
+  if (!("subset" %in% nm)) {
+    stop("Policy CSV missing 'subset': ", path, "\nColumns: ", paste(nm, collapse=" | "))
+  }
+
+  # keep flag
+  keep_col <- if ("Correlate" %in% nm) "Correlate" else if ("keep_by_corr" %in% nm) "keep_by_corr" else NA_character_
+  if (is.na(keep_col)) {
+    stop("Policy CSV missing keep flag ('Correlate' or 'keep_by_corr'): ", path, "\nColumns: ", paste(nm, collapse=" | "))
+  }
+
+  # correlation columns (accept either naming scheme)
+  tc_rho_col <- if ("TC_rho" %in% nm) "TC_rho" else if ("TC_spearman_rho" %in% nm) "TC_spearman_rho" else NA_character_
+  tc_p_col   <- if ("TC_p"   %in% nm) "TC_p"   else if ("TC_spearman_p"   %in% nm) "TC_spearman_p"   else NA_character_
+  ds_rho_col <- if ("DS_rho" %in% nm) "DS_rho" else if ("DS_spearman_rho" %in% nm) "DS_spearman_rho" else NA_character_
+  ds_p_col   <- if ("DS_p"   %in% nm) "DS_p"   else if ("DS_spearman_p"   %in% nm) "DS_spearman_p"   else NA_character_
+
+  need <- c(tc_rho_col, tc_p_col, ds_rho_col, ds_p_col)
+  if (any(is.na(need))) {
+    stop("Policy CSV missing one or more rho/p columns for TC/DS: ", path, "\nColumns: ", paste(nm, collapse=" | "))
+  }
+
+  # keep flag -> logical robustly (TRUE/T/F/1/yes)
+  keep_chr <- tolower(trimws(as.character(pol[[keep_col]])))
+  keep_lgl <- keep_chr %in% c("true","t","1","yes","y")
+
+  pol %>%
+    transmute(
+      policy_csv = path,
+      subset = as.character(subset),
+      keep_by_corr = keep_lgl,
+      TC_rho = suppressWarnings(as.numeric(.data[[tc_rho_col]])),
+      TC_p   = suppressWarnings(as.numeric(.data[[tc_p_col]])),
+      DS_rho = suppressWarnings(as.numeric(.data[[ds_rho_col]])),
+      DS_p   = suppressWarnings(as.numeric(.data[[ds_p_col]]))
+    )
+}
+
+# ----------------------------
+# 1) Read + combine both policy tables
+# ----------------------------
+P <- bind_rows(lapply(policy_csvs, read_policy_std))
+
+# provenance export (always useful)
+write_csv(P, file.path(volc_dir, "pooled_policy_rows_with_source.csv"))
+
+# ----------------------------
+# 2) Define the pooled 8 passing subsets
+# ----------------------------
+pass_subsets <- P %>%
+  filter(keep_by_corr == TRUE) %>%
+  pull(subset) %>%
+  unique()
+
+if (length(pass_subsets) != 8) {
+  # Show counts per file so it's instantly obvious what's off
+  counts <- P %>% group_by(policy_csv) %>% summarise(n_pass = sum(keep_by_corr, na.rm = TRUE), .groups="drop")
+  stop(
+    "Expected 8 unique passing subsets across BOTH policy CSVs; found ", length(pass_subsets), ".\n",
+    "Per-file pass counts:\n", paste(capture.output(print(counts)), collapse="\n"), "\n",
+    "Passing subsets:\n", paste(pass_subsets, collapse=" | "), "\n"
+  )
+}
+
+# ----------------------------
+# 3) Collapse to one row per subset (guard against duplicates)
+# If a subset appears in both files, require identical stats (else hard stop).
+# ----------------------------
+dups <- P %>% filter(subset %in% pass_subsets) %>% count(subset) %>% filter(n > 1)
+if (nrow(dups) > 0) {
+  chk <- P %>% filter(subset %in% dups$subset) %>%
+    arrange(subset, policy_csv)
+
+  # if any duplicated subset has conflicting values -> stop
+  conflict <- chk %>%
+    group_by(subset) %>%
+    summarise(
+      n_rows = n(),
+      TC_rho_vals = n_distinct(TC_rho),
+      TC_p_vals   = n_distinct(TC_p),
+      DS_rho_vals = n_distinct(DS_rho),
+      DS_p_vals   = n_distinct(DS_p),
+      .groups="drop"
+    ) %>%
+    filter(TC_rho_vals > 1 | TC_p_vals > 1 | DS_rho_vals > 1 | DS_p_vals > 1)
+
+  if (nrow(conflict) > 0) {
+    write_csv(chk, file.path(volc_dir, "DUPLICATE_SUBSET_CONFLICT_full_rows.csv"))
+    stop("Some passing subsets appear in both policy files with conflicting stats. See: DUPLICATE_SUBSET_CONFLICT_full_rows.csv")
+  }
+}
+
+V_all <- P %>%
+  filter(subset %in% pass_subsets) %>%
+  group_by(subset) %>%
+  summarise(
+    TC_rho = TC_rho[which.max(!is.na(TC_rho))][1],
+    TC_p   = TC_p[which.max(!is.na(TC_p))][1],
+    DS_rho = DS_rho[which.max(!is.na(DS_rho))][1],
+    DS_p   = DS_p[which.max(!is.na(DS_p))][1],
+    .groups="drop"
+  )
+
+# export the pooled volcano stats table (raw p + BH-FDR)
+volc_tbl <- V_all %>%
+  mutate(
+    TC_FDR_BH = p.adjust(ifelse(is.finite(TC_p), TC_p, NA_real_), method = "BH"),
+    DS_FDR_BH = p.adjust(ifelse(is.finite(DS_p), DS_p, NA_real_), method = "BH"),
+    TC_neglog10p = -log10(pmax(TC_p, 1e-300)),
+    DS_neglog10p = -log10(pmax(DS_p, 1e-300))
+  )
+write_csv(volc_tbl, file.path(volc_dir, "volcano_table_pooled8_TC_DS_rawP_and_BH_FDR.csv"))
+
+# ----------------------------
+# 4) Volcano plots (one per group) — your exact aesthetics
+# ----------------------------
+pal_dir <- c("↑ with titre" = "#1b9e77", "↓ with titre" = "#d95f02")
+
+make_volcano <- function(group_label) {
+  stopifnot(group_label %in% c("TC","DS"))
+
+  V <- volc_tbl %>%
+    transmute(
+      feature = subset,
+      rho = if (group_label == "TC") TC_rho else DS_rho,
+      p   = if (group_label == "TC") TC_p   else DS_p
+    ) %>%
+    mutate(
+      FDR_BH  = p.adjust(ifelse(is.finite(p), p, NA_real_), method = "BH"),
+neglogFDR = -log10(pmax(FDR_BH, 1e-300)),
+Direction = if_else(rho >= 0, "↑ with titre", "↓ with titre")
+    ) %>%
+    filter(is.finite(rho), is.finite(neglogFDR), !is.na(Direction))
+
+
+  ggplot(V, aes(x = rho, y = neglogFDR, color = Direction)) +
+    geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
+    geom_vline(xintercept = 0,            linetype = 2, color = "grey65") +
+    geom_point(size = 2.6, alpha = 0.95) +
+    ggrepel::geom_text_repel(
+      aes(label = feature),
+      size = 8,
+      max.overlaps = Inf,
+      show.legend = FALSE,
+      box.padding = 0.45,
+      point.padding = 0.25,
+      force = 2.0,
+      force_pull = 0.6,
+      min.segment.length = 0,
+      segment.size = 0.25,
+      seed = 1
+    ) +
+    scale_color_manual(
+      values = pal_dir, name = NULL,
+      na.translate = FALSE,
+      drop = TRUE
+    ) +
+    labs(
+      title = paste0("Volcano: ", group_label, " titre association (pctParent@T1) — pooled 8 subsets (T3)"),
+      subtitle = "x = Spearman rho (pctParent vs log2 titre); y = −log10(BH-FDR); dashed line = FDR 0.05",
+      x = "Spearman rho",
+      y = expression(-log[10]*"(BH-FDR)")
+
+    ) +
+    theme_classic(base_size = 11) +
+    theme(
+      plot.title.position = "plot",
+      legend.text  = element_text(size = 11),
+      legend.title = element_text(size = 11),
+      legend.key.size = grid::unit(0.55, "cm"),
+      legend.spacing.y = grid::unit(0.15, "cm")
+    ) +
+    coord_cartesian(clip = "off")
+}
+
+p_tc <- make_volcano("TC")
+ggsave(file.path(volc_dir, "volcano_TC_pooled8_rho_vs_neglog10p.pdf"),
+       p_tc, width = 13, height = 8.5, device = cairo_pdf)
+ggsave(file.path(volc_dir, "volcano_TC_pooled8_rho_vs_neglog10p.png"),
+       p_tc, width = 13, height = 8.5, dpi = 300)
+
+p_ds <- make_volcano("DS")
+ggsave(file.path(volc_dir, "volcano_DS_pooled8_rho_vs_neglog10p.pdf"),
+       p_ds, width = 13, height = 8.5, device = cairo_pdf)
+ggsave(file.path(volc_dir, "volcano_DS_pooled8_rho_vs_neglog10p.png"),
+       p_ds, width = 13, height = 8.5, dpi = 300)
+
+message("Pooled-8 volcanoes + tables written to: ", volc_dir)
+
+
+
+```
+
+## DS_over_under_bias_per_subset — Volcano plots (BH-FDR on y-axis), **one per group**
+
+```{r DS_over_under_bias_per_subset, message=FALSE, warning=FALSE}
+
+suppressPackageStartupMessages({
+  library(dplyr); library(tibble); library(ggplot2); library(ggrepel); library(readr)
+})
+
+# Assumes you already have:
+# pass_subsets (length 8), pctParent_good, khor_to_col, titre_T3
+# and safe_ggsave(), stop_with_report()
+
+out_dir  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Supervised_Signatures/COMBINED_FluVax_Flu2_8subsets_T3"
+bias_dir <- file.path(out_dir, "QC", "DS_over_under_per_subset")
+dir.create(bias_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Build T1 pct matrix for these 8 subsets
+pct_set <- as.matrix(pctParent_good[pass_subsets, , drop = FALSE])
+
+# Join titres to T1 immune columns
+join_tbl <- titre_T3 %>% left_join(khor_to_col, by = "khorLabId")
+missing_map <- join_tbl %>% filter(is.na(pct_col)) %>% select(Group, khorLabId)
+if (nrow(missing_map) > 0) stop_with_report("T3 participants missing mapped T1 immune sample", missing_map)
+
+tc_cols <- join_tbl %>% filter(Group == "TC") %>% pull(pct_col) %>% unique()
+ds_cols <- join_tbl %>% filter(Group == "DS") %>% pull(pct_col) %>% unique()
+if (length(tc_cols) < 8) stop("Too few TC samples to fit per-subset models (need stability).")
+
+mat_tc <- pct_set[, tc_cols, drop = FALSE]
+mat_ds <- pct_set[, ds_cols, drop = FALSE]
+
+titre_by_col <- join_tbl %>% transmute(pct_col, Group, log2_titre)
+
+# TC-anchored z per subset (so all predictors are comparable)
+mu_tc <- apply(mat_tc, 1, mean, na.rm = TRUE)
+sd_tc <- apply(mat_tc, 1, sd,   na.rm = TRUE)
+if (any(!is.finite(sd_tc) | sd_tc <= 0)) {
+  bad <- names(sd_tc)[!is.finite(sd_tc) | sd_tc <= 0]
+  stop_with_report("Some subsets have sd=0/NA in TC; cannot z-score.", tibble(bad_subset = bad))
+}
+
+z_tc <- sweep(sweep(mat_tc, 1, mu_tc, `-`), 1, sd_tc, `/`)
+z_ds <- sweep(sweep(mat_ds, 1, mu_tc, `-`), 1, sd_tc, `/`)
+# DS: impute remaining NA to 0 (TC mean)
+if (anyNA(z_ds)) z_ds[is.na(z_ds)] <- 0
+
+# For each subset: fit in TC, predict DS, compute DiffTitre_DS
+res_list <- lapply(rownames(z_tc), function(feat) {
+  # TC fit data
+  df_tc <- tibble(
+    pct_col = colnames(z_tc),
+    x = as.numeric(z_tc[feat, ])
+  ) %>%
+    left_join(titre_by_col %>% filter(Group == "TC"), by = "pct_col") %>%
+    filter(is.finite(x), is.finite(log2_titre))
+
+  if (nrow(df_tc) < 8) {
+    return(tibble(
+      subset = feat,
+      n_TC = nrow(df_tc),
+      slope_TC = NA_real_, intercept_TC = NA_real_,
+      n_DS = NA_integer_,
+      median_Diff_DS = NA_real_,
+      p_DS_bias = NA_real_
+    ))
+  }
+
+  fit <- lm(log2_titre ~ x, data = df_tc)
+
+  # DS predicted/residual
+  df_ds <- tibble(
+    pct_col = colnames(z_ds),
+    x = as.numeric(z_ds[feat, ])
+  ) %>%
+    left_join(titre_by_col %>% filter(Group == "DS"), by = "pct_col") %>%
+    filter(is.finite(x), is.finite(log2_titre))
+
+  if (nrow(df_ds) == 0) {
+    return(tibble(
+      subset = feat,
+      n_TC = nrow(df_tc),
+      slope_TC = unname(coef(fit)[2]),
+      intercept_TC = unname(coef(fit)[1]),
+      n_DS = 0L,
+      median_Diff_DS = NA_real_,
+      p_DS_bias = NA_real_
+    ))
+  }
+
+  pred <- predict(fit, newdata = df_ds)
+  diff <- pred - df_ds$log2_titre  # >0 overpredicts, <0 underpredicts
+
+  # Test whether DS residuals are systematically shifted from 0
+  p_bias <- tryCatch(wilcox.test(diff, mu = 0)$p.value, error = function(e) NA_real_)
+
+  tibble(
+    subset = feat,
+    n_TC = nrow(df_tc),
+    slope_TC = unname(coef(fit)[2]),
+    intercept_TC = unname(coef(fit)[1]),
+    n_DS = nrow(df_ds),
+    median_Diff_DS = median(diff, na.rm = TRUE),
+    p_DS_bias = p_bias
+  )
+})
+
+bias_tbl <- bind_rows(res_list) %>%
+  mutate(
+    FDR_BH = p.adjust(ifelse(is.finite(p_DS_bias), p_DS_bias, NA_real_), method = "BH"),
+    neglogFDR = -log10(pmax(FDR_BH, 1e-300)),
+    Direction = case_when(
+      is.finite(median_Diff_DS) & median_Diff_DS > 0 ~ "Overpredicts DS",
+      is.finite(median_Diff_DS) & median_Diff_DS < 0 ~ "Underpredicts DS",
+      TRUE ~ "NA"
+    )
+  ) %>%
+  filter(Direction != "NA")
+
+
+write_csv(bias_tbl, file.path(bias_dir, "DS_over_under_bias_table.csv"))
+
+pal_bias <- c("Overpredicts DS" = "#1b9e77", "Underpredicts DS" = "#d95f02")
+
+p_bias <- ggplot(bias_tbl, aes(x = median_Diff_DS, y = neglogFDR, color = Direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
+  geom_vline(xintercept = 0, linetype = 2, color = "grey65") +
+  geom_point(size = 2.6, alpha = 0.95) +
+  ggrepel::geom_text_repel(aes(label = subset),
+                           size = 8, max.overlaps = Inf, show.legend = FALSE,
+                           box.padding = 0.45, point.padding = 0.25,
+                           force = 2.0, force_pull = 0.6,
+                           min.segment.length = 0, segment.size = 0.25, seed = 1) +
+  scale_color_manual(values = pal_bias, name = NULL, na.translate = FALSE, drop = TRUE) +
+  labs(
+    title = "DS bias per subset using TC-trained prediction — pooled 8 subsets (T3)",
+    subtitle = "x = median(predicted_T3_TCfit − observed_T3) in DS; y = −log10(Wilcoxon p vs 0); dashed line = FDR 0.05",
+    x = "Median DiffTitre in DS (log2)",
+    y = expression(-log[10]*"(BH-FDR)")
+#y = −log10(BH-FDR); dashed line = FDR 0.05
+  ) +
+  theme_classic(base_size = 11) +
+  theme(plot.title.position = "plot") +
+  coord_cartesian(clip = "off")
+
+safe_ggsave(file.path(bias_dir, "volcano_DS_over_under_bias_medianDiff_vs_neglog10p.pdf"), p_bias, 13, 8.5)
+safe_ggsave(file.path(bias_dir, "volcano_DS_over_under_bias_medianDiff_vs_neglog10p.png"), p_bias, 13, 8.5, dpi = 300)
+
+# =========================
+# Residuals plot: DS DiffTitre per subset (box+jitter)
+# =========================
+resid_long <- bind_rows(lapply(rownames(z_tc), function(feat) {
+  # TC fit
+  df_tc <- tibble(pct_col = colnames(z_tc), x = as.numeric(z_tc[feat, ])) %>%
+    left_join(titre_by_col %>% filter(Group == "TC"), by = "pct_col") %>%
+    filter(is.finite(x), is.finite(log2_titre))
+  if (nrow(df_tc) < 8) return(tibble())
+
+  fit <- lm(log2_titre ~ x, data = df_tc)
+
+  # DS residuals
+  df_ds <- tibble(pct_col = colnames(z_ds), x = as.numeric(z_ds[feat, ])) %>%
+    left_join(titre_by_col %>% filter(Group == "DS"), by = "pct_col") %>%
+    filter(is.finite(x), is.finite(log2_titre))
+  if (nrow(df_ds) == 0) return(tibble())
+
+  pred <- predict(fit, newdata = df_ds)
+  tibble(
+    subset = feat,
+    DiffTitre = pred - df_ds$log2_titre
+  )
+}))
+
+# keep only the pooled 8 subsets
+resid_long <- resid_long %>% filter(subset %in% pass_subsets)
+
+write_csv(resid_long, file.path(bias_dir, "DS_residuals_long_per_subset.csv"))
+
+# Plot in your box+jitter aesthetic
+y_min <- min(resid_long$DiffTitre, na.rm = TRUE)
+y_max <- max(resid_long$DiffTitre, na.rm = TRUE)
+y_rng <- y_max - y_min
+
+p_resid_subsets <- ggplot(resid_long, aes(x = subset, y = DiffTitre)) +
+  geom_boxplot(width = 0.55, alpha = 0.85, outlier.shape = NA, colour = "black", fill = "white") +
+  geom_jitter(width = 0.12, size = 2.2, alpha = 0.85, colour = "black") +
+  geom_hline(yintercept = 0, linetype = 2, colour = "grey40") +
+  coord_cartesian(ylim = c(y_min, y_max + 0.14 * y_rng), clip = "off") +
+  labs(
+    title = "DS residuals per subset using TC-trained prediction — pooled 8 subsets (T3)",
+    x = NULL, y = "DiffTitre (predicted − observed, log2)"
+  ) +
+  theme_classic(base_size = 14) +
+  theme(
+    legend.position = "none",
+    plot.title.position = "plot",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+safe_ggsave(file.path(bias_dir, "DS_residuals_boxjitter_per_subset.pdf"), p_resid_subsets, 13, 8.5)
+safe_ggsave(file.path(bias_dir, "DS_residuals_boxjitter_per_subset.png"), p_resid_subsets, 13, 8.5, dpi = 300)
+
+message("DS over/under bias volcano written to: ", bias_dir)
+
+
+
+
+
+```

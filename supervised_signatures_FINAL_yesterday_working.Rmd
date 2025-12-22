@@ -1,0 +1,579 @@
+---
+title: "Build supervised_signatures.Rdata"
+output: html_document
+---
+
+```{r set-up, echo=FALSE, message=FALSE, warning=FALSE}
+source("/Users/rgomez/Khor_covidvax_response_IMPACD/R/project_settings.R")
+
+# ---- HOTFIX: lock dirs (project_settings.R can reset via getwd()) ----
+baseDir <- "/Users/rgomez/Khor_covidvax_response_IMPACD"
+dataDir <- file.path(baseDir, "data")
+resultsDir <- file.path(baseDir, "results")
+tablesDir <- file.path(baseDir, "tables")
+processedCountsDir <- file.path(dataDir, "counts")
+dir.create(processedCountsDir, recursive = TRUE, showWarnings = FALSE)
+
+resultsDir <- file.path(resultsDir, "supervised_signatures")
+dir.create(resultsDir, recursive = TRUE, showWarnings = FALSE)
+```
+
+```{r libraries, echo=FALSE, message=FALSE, warning=FALSE}
+suppressPackageStartupMessages({
+  library(ggcyto)
+  library(tidyverse)
+  library(data.table)
+  library(knitr)
+  library(dplyr)
+  library(ggplot2)
+  library(ggpubr)
+  library(ggrepel)
+
+  library(readxl)
+  library(circlize)
+
+  library(flowWorkspace)
+  library(CytoML)
+  library(IMPACD)
+
+  library(UpSetR)
+  library(betareg)
+  library(limma)
+  library(emmeans)
+  library(ComplexHeatmap)
+  library(openxlsx)
+  library(VennDiagram)
+})
+```
+
+# Prep data
+
+## Load gates
+```{r load-gates, echo=FALSE, message=FALSE, warning=FALSE}
+load("/Users/rgomez/Khor_covidvax_response_IMPACD/data_RG_2025_05/CyTOF/CyTOF_gates.Rdata")
+```
+
+## Load signatures
+```{r load-signatures, message=FALSE, warning=FALSE}
+signatures <- read.csv(
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/tables/supervised_signatures.csv",
+  stringsAsFactors = FALSE
+)
+```
+
+## Validate signatures
+```{r validate-roots, message=FALSE, warning=FALSE}
+signatures$rootAvailable <- (signatures$root %in% rootPaths$name)
+
+# show missing roots (should be none)
+signatures[!signatures$rootAvailable, "root", drop=TRUE]
+```
+
+```{r validate-gates, message=FALSE, warning=FALSE}
+allNodeGates <- unique(str_split(paste0(signatures$nodes, collapse = "/"), "/")[[1]])
+allNodeGates <- allNodeGates[allNodeGates != ""]
+
+missingGates <- allNodeGates[!(allNodeGates %in% gateListAll$node)]
+missingGates
+```
+
+## Add missing gates
+```{r add-missing-gates, message=FALSE, warning=FALSE}
+# Add simple "-” boolean gates (skip complex “and/or” composites here)
+for (iGate in seq_along(missingGates)) {
+
+  filterId <- missingGates[iGate]
+
+  if (grepl(" and ", filterId, fixed = TRUE) ||
+      grepl(" or ",  filterId, fixed = TRUE)) {
+    next
+  }
+
+  filterIdpos <- str_replace(filterId, "\\-$", "+")
+  dependsOn <- which(gateListAll$node == filterIdpos)
+
+  # Tscm- style fall-through (pos may be stored without "+")
+  if (!(filterIdpos %in% gateListAll$node)) {
+    filterIdpos <- str_replace(filterId, "\\-$", "")
+    dependsOn <- filterIdpos
+  }
+
+  # Build booleanFilter: !`POS`
+  expr_str  <- sprintf("!`%s`", filterIdpos)
+  expr_lang <- parse(text = expr_str)[[1]]
+
+  gate_ <- eval(substitute(
+    flowWorkspace::booleanFilter(v, filterId = w),
+    list(v = expr_lang, w = filterId)
+  ))
+
+  # append to gates object for each batch
+  for (iBatch in seq_along(gatesAll)) {
+    gatesAll[[iBatch]][[length(gatesAll[[iBatch]]) + 1]] <- gate_
+  }
+
+  newGate <- data.frame(node = filterId, idx = nrow(gateListAll) + 1, dependsOn = NA, type = "boolean")
+  gateListAll <- bind_rows(gateListAll, newGate)
+  gateListAll$dependsOn[[nrow(gateListAll)]] <- dependsOn
+}
+
+# recompute missing
+allNodeGates <- unique(str_split(paste0(signatures$nodes, collapse = "/"), "/")[[1]])
+allNodeGates <- allNodeGates[allNodeGates != ""]
+missingGates <- allNodeGates[!(allNodeGates %in% gateListAll$node)]
+missingGates
+```
+
+```{r add-composite-gate-if-needed, message=FALSE, warning=FALSE}
+# If there is exactly one composite left (historically: "Q2 ... and Q3 ..."), add it here.
+if (length(missingGates) > 0) {
+
+  filterId <- missingGates[1]
+
+  # manual parents (stable labels)
+  parents <- c(
+    "Q2: 155Gd_CD62L+ , 167Er_CD27+",
+    "Q3: 155Gd_CD62L+ , 167Er_CD27-"
+  )
+
+  # booleanFilter with "&" between parent populations (as in the working script)
+  expr_str  <- paste(sprintf("`%s`", parents), collapse = " & ")
+  expr_lang <- parse(text = expr_str)[[1]]
+
+  gate_ <- eval(substitute(
+    flowWorkspace::booleanFilter(v, filterId = w),
+    list(v = expr_lang, w = filterId)
+  ))
+
+  for (iBatch in seq_along(gatesAll)) {
+    gatesAll[[iBatch]][[length(gatesAll[[iBatch]]) + 1]] <- gate_
+  }
+
+  for (CDx in c("CD4", "CD8")) {
+    for (RAx in c("RA+", "RA+-")) {
+      dependsOn <- which(gateListAll$node %in% parents &
+                           gateListAll$cellType == CDx &
+                           gateListAll$RA == RAx)
+      newGate <- data.frame(
+        node = filterId, idx = nrow(gateListAll) + 1, dependsOn = NA,
+        type = "boolean", cellType = CDx, RA = RAx
+      )
+      gateListAll <- bind_rows(gateListAll, newGate)
+      gateListAll$dependsOn[[nrow(gateListAll)]] <- dependsOn
+    }
+  }
+}
+```
+
+# Gate signatures
+
+```{r load-design, message=FALSE, warning=FALSE}
+# Pick a design that was created on THIS machine (so transformedFcs paths are valid).
+candidates <- c(
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/CD4Teff_CentralMemory_Th2.Rdata",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/CD4Teff_Th2.Rdata"
+)
+
+design <- NULL
+for (p in candidates) {
+  if (file.exists(p)) {
+    load(p) # expects `matrices$design`
+    design <- matrices$design
+    rm(matrices)
+    message("Loaded design from: ", p)
+    break
+  }
+}
+
+if (is.null(design)) {
+  stop("Could not find a design Rdata at the expected paths. Edit `candidates` to point to a local IMPACD matrices .Rdata.")
+}
+
+# Guard: transformedFcs must exist
+missing_fcs <- design$transformedFcs[!file.exists(design$transformedFcs)]
+if (length(missing_fcs) > 0) {
+  cat("Missing transformedFcs files (first 20):\n")
+  print(utils::head(missing_fcs, 20))
+  stop("Some transformedFcs files do not exist. Use a design built on this machine (or rewrite the paths).")
+}
+
+# Name gatesAll by batch (required by gating set-up)
+batches <- sort(unique(design$batch))
+if (is.null(names(gatesAll)) || any(names(gatesAll) == "")) {
+  stopifnot(length(gatesAll) == length(batches))
+  names(gatesAll) <- as.character(batches)
+}
+stopifnot(setequal(names(gatesAll), as.character(batches)))
+
+# Translate roots into root paths, then append nodes
+signatures$path <- lapply(signatures$root, function(x) {
+  roots <- rootPaths$path[rootPaths$name == x]
+  if (length(roots) == 0) NA else roots
+})
+signatures$path <- paste0(signatures$path, "/", signatures$nodes)
+signatures$path <- stringr::str_replace(signatures$path, "/$", "")
+
+signatures$subset <- paste0(signatures$root, "/", signatures$nodes)
+signatures$subset <- stringr::str_replace(signatures$subset, "/$", "")
+```
+
+```{r run-gating, message=FALSE, warning=FALSE}
+# Working gating implementation (yesterday)
+#source("/Users/rgomez/Khor_covidvax_response_IMPACD/R/cytof_gating_SS_WORKING.R")
+source("/Users/rgomez/Khor_covidvax_response_IMPACD/R/RECOVERED_yesterday_gating.R")
+
+
+# dependsOn is a list-column
+gateListAll$dependsOn[gateListAll$node == "HLA-DR+-"] <- list(78)
+
+out_file <- file.path(processedCountsDir, "supervised_signatures_supercallfragalicious.Rdata")
+
+RUN_GATING <- TRUE
+
+if (RUN_GATING || !file.exists(out_file)) {
+  gs <- getGatingSet(design)
+  counts <- gateSupervisedSignatures(gs, design, signatures, gateListAll, gatesAll)
+
+  # combine with design
+  counts <- merge(counts, design, by.x = "name", by.y = "fcsName")
+  colnames(counts)[colnames(counts) == "name"] <- "fcsName"
+  counts <- dplyr::filter(counts, control == FALSE)
+
+  counts$Population <- stringr::str_replace(counts$Population, "^/", "")
+
+  uniqueSignatures <- dplyr::select(signatures, subset, path) %>% distinct()
+  counts <- merge(counts, uniqueSignatures, by.x = "Population", by.y = "path", all.x = TRUE)
+  countsSignatures <- dplyr::filter(counts, !is.na(subset))
+
+  # ---- Build matrices with stable rownames (set rownames LAST; do not dplyr::select() after) ----
+  pctParent_df <- tidyr::pivot_wider(
+    dplyr::select(countsSignatures, subset, sampleName, PercentParent),
+    names_from = sampleName, values_from = PercentParent
+  )
+
+  parentCounts_df <- tidyr::pivot_wider(
+    dplyr::select(countsSignatures, subset, sampleName, ParentCount),
+    names_from = sampleName, values_from = ParentCount
+  )
+
+  popCounts_df <- tidyr::pivot_wider(
+    dplyr::select(countsSignatures, subset, sampleName, Count),
+    names_from = sampleName, values_from = Count
+  )
+
+  allPopCounts_df <- tidyr::pivot_wider(
+    dplyr::select(counts, Population, sampleName, Count),
+    names_from = sampleName, values_from = Count
+  )
+
+  pctParent    <- as.data.frame(pctParent_df)
+  parentCounts <- as.data.frame(parentCounts_df)
+  popCounts    <- as.data.frame(popCounts_df)
+  allPopCounts <- as.data.frame(allPopCounts_df)
+
+  rownames(pctParent)    <- pctParent$subset
+  rownames(parentCounts) <- parentCounts$subset
+  rownames(popCounts)    <- popCounts$subset
+  rownames(allPopCounts) <- allPopCounts$Population
+
+  pctParent$subset <- NULL
+  parentCounts$subset <- NULL
+  popCounts$subset <- NULL
+  allPopCounts$Population <- NULL
+
+  save(
+    pctParent, parentCounts, popCounts, allPopCounts,
+    design, signatures, uniqueSignatures, rootPaths,
+    file = out_file
+  )
+
+  message("Saved: ", out_file)
+} else {
+  load(out_file)
+  message("Loaded cached: ", out_file)
+}
+```
+
+
+# Issa patch
+
+```{r run-gating, message=FALSE, warning=FALSE}
+## =========================
+## 0) Reload the "mostly-correct" object into *_good (protects it from overwrite)
+## =========================
+in_file <- "~/Khor_covidvax_response_IMPACD/data/counts/supervised_signatures.Rdata"
+load(in_file)
+
+pctParent_good    <- pctParent
+parentCounts_good <- parentCounts
+popCounts_good    <- popCounts
+allPopCounts_good <- allPopCounts
+design_good       <- design
+rootPaths_good    <- rootPaths
+signatures_good   <- signatures
+uniqueSignatures_good <- uniqueSignatures
+
+rm(pctParent, parentCounts, popCounts, allPopCounts, design, rootPaths, signatures, uniqueSignatures)
+
+## =========================
+## 1) Load yesterday’s debug workspace (gating infra + gates)
+## =========================
+load("~/Khor_covidvax_response_IMPACD/results/supervised_signatures/supervised_signatures_debug_workspace.Rdata")
+
+## Safety checks: we need these objects from the debug workspace
+stopifnot(exists("gateListAll"), exists("gatesAll"),
+          exists("getGatingSet"), exists("getRootPathTcells"), exists("getRawCounts"))
+
+## We will work on a copy of signatures from the good object
+signatures_fix <- signatures_good
+
+## =========================
+## 2) Define the 5 exact fixes (old_subset must match what’s currently in signatures_fix)
+## =========================
+fixes <- data.frame(
+  old_subset = c(
+    "NKT/CD4SP/Q2: 155Gd_CD62L+ , 167Er_CD27+ and Q3: 155Gd_CD62L+ , 167Er_CD27-/CD95-/CD38 low+",
+    "NKT/CD4SP/Q2: 155Gd_CD62L+ , 167Er_CD27+ and Q3: 155Gd_CD62L+ , 167Er_CD27-/CD95-/CD38 hi+",
+    "CD4Treg/TrueNaive/Q2: 155Gd_CD62L+ , 167Er_CD27+ and Q3: 155Gd_CD62L+ , 167Er_CD27-/TIGIT+/CD38 low+",
+    "Bcells/non-PB/SwitchedMemory/CD38 low-/Q2: 155Gd_CD62L+ , 167Er_CD27+ and Q3: 155Gd_CD62L+ , 167Er_CD27-/CD95+",
+    "CD4Teff/StemCellMemory/Q2: 155Gd_CD62L+ , 167Er_CD27+ and Q3: 155Gd_CD62L+ , 167Er_CD27-/ICOS low+"
+  ),
+  new_root = c(
+    "NKT/CD4SP",
+    "NKT/CD4SP",
+    "CD4Treg/TrueNaive",
+    "Bcells/non-PB/SwitchedMemory",
+    "CD4Teff/CentralMemory"
+  ),
+  new_nodes = c(
+    "CD95-/CD38 low+",
+    "CD95-/CD38 hi+",
+    "TIGIT+/CD38 low+",
+    "CD38 low-/CD95+",
+    "ICOS low+"
+  ),
+  new_original_path = c(
+    "NKT.CD4plus.CD62Lplus.CD95neg.CD38plus",
+    "NKT.CD4plus.CD62Lplus.CD95neg.CD38plus",
+    "CD4Treg.TrueNaive.CD62Lplus.TIGITplus.CD38plus",
+    "B.SwitchedMemory.CD38neg.CD62Lplus.CD95plus",
+    "CD4SCM.CD62Lplus.ICOSplus"
+  ),
+  new_name = c(
+    "Unfiltered, 6-cluster",
+    "Unfiltered, 10-cluster",
+    "Unfiltered, 10-cluster",
+    "Unfiltered, 10-cluster",
+    "DS-filtered, 7-cluster"
+  ),
+  new_source = c("STM","STM","STM","STM","STM"),
+  stringsAsFactors = FALSE
+)
+
+## =========================
+## 3) Robust-ish matching (handles NBSP / unicode minus without pattern tricks)
+## =========================
+normalize_label <- function(x) {
+  x <- as.character(x)
+  x <- gsub(intToUtf8(160),  " ", x, fixed = TRUE)
+  x <- gsub(intToUtf8(8239), " ", x, fixed = TRUE)
+  x <- gsub(intToUtf8(8722), "-", x, fixed = TRUE)
+  while (any(grepl("  ", x, fixed = TRUE))) x <- gsub("  ", " ", x, fixed = TRUE)
+  trimws(x)
+}
+
+trim_trailing_slash <- function(x) {
+  x <- as.character(x)
+  ifelse(endsWith(x, "/"), substr(x, 1, nchar(x) - 1L), x)
+}
+
+sig_subset_now <- trim_trailing_slash(paste0(signatures_fix$root, "/", signatures_fix$nodes))
+sig_subset_now_n <- normalize_label(sig_subset_now)
+
+old_n <- normalize_label(fixes$old_subset)
+idx_fix <- match(old_n, sig_subset_now_n)
+
+if (any(is.na(idx_fix))) {
+  cat("These old_subset rows were not found in signatures_fix (after normalization):\n")
+  print(fixes$old_subset[is.na(idx_fix)])
+  stop("Aborting: fix-map matching failed.")
+}
+
+## =========================
+## 4) Apply edits to signatures_fix (only those rows)
+## =========================
+signatures_fix$root[idx_fix]  <- fixes$new_root
+signatures_fix$nodes[idx_fix] <- fixes$new_nodes
+
+# update metadata if columns exist
+if ("original_path" %in% names(signatures_fix)) signatures_fix$original_path[idx_fix] <- fixes$new_original_path
+if ("name" %in% names(signatures_fix))          signatures_fix$name[idx_fix]          <- fixes$new_name
+if ("source" %in% names(signatures_fix))        signatures_fix$source[idx_fix]        <- fixes$new_source
+
+# rebuild subset labels
+signatures_fix$subset <- trim_trailing_slash(paste0(signatures_fix$root, "/", signatures_fix$nodes))
+
+# rebuild gating paths using rootPaths from the GOOD object (not whatever is in workspace)
+rootPaths_use <- rootPaths_good
+
+# map root -> rootPaths path
+root_to_path <- setNames(rootPaths_use$path, rootPaths_use$name)
+if (any(is.na(root_to_path[signatures_fix$root]))) {
+  bad_roots <- unique(signatures_fix$root[is.na(root_to_path[signatures_fix$root])])
+  cat("These roots are not present in rootPaths:\n"); print(bad_roots)
+  stop("Aborting: missing roots in rootPaths.")
+}
+signatures_fix$path <- trim_trailing_slash(paste0(root_to_path[signatures_fix$root], "/", signatures_fix$nodes))
+
+# refreshed mapping table
+uniqueSignatures_fix <- unique(signatures_fix[, c("subset","path")])
+
+## =========================
+## 5) Regate only those corrected paths into a fresh temporary GatingSet
+## =========================
+design_use <- design_good
+
+# gatesAll must be named by batch if getGatingSet returns list keyed by character batch
+batches <- sort(unique(design_use$batch))
+if (is.null(names(gatesAll)) || any(names(gatesAll) == "")) {
+  stopifnot(length(gatesAll) == length(batches))
+  names(gatesAll) <- as.character(batches)
+}
+stopifnot(setequal(names(gatesAll), as.character(batches)))
+
+paths_to_regate <- unique(signatures_fix$path[idx_fix])
+
+gs_tmp <- getGatingSet(design_use)
+
+for (p in paths_to_regate) {
+  message("Regating path: ", p)
+  for (b in as.character(batches)) {
+    getRootPathTcells(p, gateListAll, gatesAll[[b]], gs_tmp[[b]])
+  }
+}
+for (b in as.character(batches)) recompute(gs_tmp[[b]])
+
+counts_new <- getRawCounts(gs_tmp, design_use)
+
+# ensure PercentParent exists and is sane
+if (!("PercentParent" %in% names(counts_new))) {
+  counts_new$PercentParent <- counts_new$Count / counts_new$ParentCount * 100
+}
+counts_new$PercentParent[is.na(counts_new$PercentParent)] <- NA
+
+# attach sampleName from design
+counts_new <- merge(counts_new, design_use, by.x = "name", by.y = "fcsName")
+colnames(counts_new)[colnames(counts_new) == "name"] <- "fcsName"
+
+# normalize Population leading slash
+counts_new$Population <- ifelse(startsWith(counts_new$Population, "/"),
+                               substr(counts_new$Population, 2, nchar(counts_new$Population)),
+                               counts_new$Population)
+
+# keep only regated populations and map to subset
+counts_new <- counts_new[counts_new$Population %in% paths_to_regate, , drop = FALSE]
+counts_new <- merge(counts_new, uniqueSignatures_fix, by.x = "Population", by.y = "path", all.x = TRUE)
+stopifnot(!any(is.na(counts_new$subset)))
+
+# collapse duplicates if any (safe)
+counts_new <- counts_new %>%
+  dplyr::group_by(subset, sampleName) %>%
+  dplyr::summarise(
+    Count = sum(Count, na.rm = TRUE),
+    ParentCount = max(ParentCount, na.rm = TRUE),
+    PercentParent = dplyr::if_else(ParentCount > 0, Count / ParentCount * 100, as.numeric(NA)),
+    .groups = "drop"
+  )
+
+## =========================
+## 6) Build replacement rows and patch the GOOD matrices (rowname swap old->new)
+## =========================
+pct_rep <- tidyr::pivot_wider(
+  dplyr::select(counts_new, subset, sampleName, PercentParent),
+  names_from = sampleName, values_from = PercentParent
+) |> as.data.frame()
+
+par_rep <- tidyr::pivot_wider(
+  dplyr::select(counts_new, subset, sampleName, ParentCount),
+  names_from = sampleName, values_from = ParentCount
+) |> as.data.frame()
+
+pop_rep <- tidyr::pivot_wider(
+  dplyr::select(counts_new, subset, sampleName, Count),
+  names_from = sampleName, values_from = Count
+) |> as.data.frame()
+
+rownames(pct_rep) <- pct_rep$subset; pct_rep$subset <- NULL
+rownames(par_rep) <- par_rep$subset; par_rep$subset <- NULL
+rownames(pop_rep) <- pop_rep$subset; pop_rep$subset <- NULL
+
+# align columns to existing matrices
+pct_rep <- pct_rep[, colnames(pctParent_good), drop = FALSE]
+par_rep <- par_rep[, colnames(parentCounts_good), drop = FALSE]
+pop_rep <- pop_rep[, colnames(popCounts_good), drop = FALSE]
+
+# For each fix: remove old row, insert/overwrite new row, preserve position
+for (k in seq_len(nrow(fixes))) {
+  old <- fixes$old_subset[k]
+  new <- trim_trailing_slash(paste0(fixes$new_root[k], "/", fixes$new_nodes[k]))
+
+  # preserve order by swapping name in the row-order vector
+  for (mat_name in c("pctParent_good","parentCounts_good","popCounts_good")) {
+    mat <- get(mat_name)
+
+    ord <- rownames(mat)
+    if (old %in% ord) ord[ord == old] <- new
+
+    # drop old row if present
+    if (old %in% rownames(mat)) mat <- mat[rownames(mat) != old, , drop = FALSE]
+
+    # ensure new row exists
+    if (!(new %in% rownames(mat))) {
+      mat[new, ] <- NA
+    }
+
+    # write replacement values
+    if (mat_name == "pctParent_good" && (new %in% rownames(pct_rep))) {
+      mat[new, ] <- pct_rep[new, colnames(mat), drop = FALSE]
+    }
+    if (mat_name == "parentCounts_good" && (new %in% rownames(par_rep))) {
+      mat[new, ] <- par_rep[new, colnames(mat), drop = FALSE]
+    }
+    if (mat_name == "popCounts_good" && (new %in% rownames(pop_rep))) {
+      mat[new, ] <- pop_rep[new, colnames(mat), drop = FALSE]
+    }
+
+    # re-order, keeping any extra rows at end
+    ord <- unique(ord)
+    ord <- ord[ord %in% rownames(mat)]
+    tail_rows <- setdiff(rownames(mat), ord)
+    mat <- mat[c(ord, tail_rows), , drop = FALSE]
+
+    assign(mat_name, mat)
+  }
+}
+
+## update the saved mapping objects
+signatures_good <- signatures_fix
+uniqueSignatures_good <- uniqueSignatures_fix
+
+## =========================
+## 7) Save to a NEW file (no overwrite)
+## =========================
+out_file <- "~/Khor_covidvax_response_IMPACD/data/counts/supervised_signatures_PATCHED_fixpaths.Rdata"
+save(
+  pctParent_good, parentCounts_good, popCounts_good, allPopCounts_good,
+  design_good, signatures_good, uniqueSignatures_good, rootPaths_good,
+  file = out_file
+)
+
+message("Wrote patched object to: ", out_file)
+
+## Optional quick check: confirm the 5 old NA rows are gone and the new rows exist
+# old rows should not exist:
+print(fixes$old_subset %in% rownames(pctParent_good))
+# new rows should exist:
+new_rows <- trim_trailing_slash(paste0(fixes$new_root, "/", fixes$new_nodes))
+print(new_rows %in% rownames(pctParent_good))
+
+```

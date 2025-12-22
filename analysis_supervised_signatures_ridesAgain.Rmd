@@ -1,0 +1,1557 @@
+---
+title: "Covid vax response - Supervised signature analysis"
+author: "Stephan Pribitzer"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+editor_options: 
+  chunk_output_type: console
+---   
+
+```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
+source("R/project_settings.R") # load project wide settings, such as colors, folder structure etc
+
+# analysis subfolder
+resultsDir = file.path(resultsDir, "supervised_signatures")
+dir.create(resultsDir, recursive = T, showWarnings = F)
+
+```
+
+```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
+
+library(ggcyto)
+library(tidyverse)
+library(data.table)
+library(knitr)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+library(ggrepel)
+
+library(readxl) # open excels
+library(circlize) # color gradients
+
+library(flowWorkspace)
+library(CytoML)
+library(IMPACD)
+
+library(UpSetR)
+library(tidyverse)
+library(betareg)
+library(limma)
+library(emmeans)
+library(circlize)
+library(ComplexHeatmap)
+library(openxlsx)
+library(VennDiagram)
+```
+
+# Prep data
+
+## Get gates
+```{r load the gating data, echo = FALSE, message = FALSE, warning = FALSE}
+
+load(file = file.path("data/CyTOF_gates.Rdata"))
+
+
+```
+
+## Get signatures
+
+```{r get signatures}
+signatures = read.csv(file.path(tablesDir, "supervised_signatures.csv"), header = T)
+```
+
+## Validate signatures
+
+```{r check that all the roots are present}
+
+# check that all the gates/roots are present
+signatures$rootAvailable = (signatures$root %in% rootPaths$name)
+
+#Missing roots
+signatures[!signatures$rootAvailable,]$root
+
+# if all the roots are present, we should only have to check that also all gates are in our gating list
+
+```
+
+```{r check that we have all gates}
+allNodeGates = unique(str_split(paste0(signatures$nodes, collapse = "/"), "/")[[1]])
+allNodeGates = allNodeGates[allNodeGates != ""]
+
+missingGates = allNodeGates[!(allNodeGates %in% gateListAll$node)]
+
+missingGates
+
+# gates that are missing mean that we will have to create them (and also later do target gating)
+
+```
+
+```{r add missing gates}
+for (iGate in 1:length(missingGates) ) {
+  
+  filterId = missingGates[iGate]
+  
+  if (str_detect(filterId, "and")) {
+    next
+    # skips the AND gates for now
+  } else {
+    filterIdpos = str_replace(filterId, "\\-$", "+")
+    
+    dependsOn = which(gateListAll$node == filterIdpos)
+    
+    if (!(filterIdpos %in% gateListAll$node)) { # catch the Tscm- gate which needs the Tscm gate
+      filterIdpos = str_replace(filterId, "\\-$", "")
+      dependsOn  = filterIdpos
+    }
+  }
+  
+  exprs <- paste0("!", filterIdpos)
+  gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterId)))
+  
+  # append to gates object
+  for (iBatch in 1:length(gatesAll) ) {
+    gatesAll[[iBatch]][[length(gatesAll[[iBatch]]) + 1]] = gate_
+  }
+  
+  # add gates this gates depends 
+  newGate = data.frame(node = filterId, idx = nrow(gateListAll) + 1, dependsOn = NA, type = "boolean")
+  # rbind with NAs to match the columns of gateListAll
+  gateListAll = bind_rows(gateListAll, newGate)
+  gateListAll$dependsOn[[nrow(gateListAll)]] = dependsOn
+}
+
+missingGates = allNodeGates[!allNodeGates %in% gateListAll$node]
+missingGates
+
+# Should be: "Q2: 155Gd_CD62L+ , 167Er_CD27+ AND Q3: 155Gd_CD62L+ , 167Er_CD27-"
+
+# Now, fix the this gates:
+filterId = missingGates[1]
+# remove the last character
+# parents = str_split(filterId, " and ")[[1]]
+# for some reason the above does not work in the which statement about 10 lines below, so I am going to add the parents manually
+parents = c("Q2: 155Gd_CD62L+ , 167Er_CD27+", "Q3: 155Gd_CD62L+ , 167Er_CD27-")
+
+# Build the or gate
+exprs <- paste0(parents, collapse = "&")
+gate_ = eval(substitute(booleanFilter(v, filterId = w), list(v = as.symbol(exprs), w = filterId)))
+
+for (iBatch in 1:length(gatesAll) ) {
+  gatesAll[[iBatch]][[length(gatesAll[[iBatch]]) + 1]] = gate_
+}
+
+# add gates this gates depends on, but since it exists for all the CD4/CD8 and RA+ and RA- combos, we need to loop over that as well
+
+for (CDx in c("CD4", "CD8")) {
+  for (RAx in c("RA+", "RA+-")) {
+    dependsOn = which( gateListAll$node %in% parents & gateListAll$cellType == CDx & gateListAll$RA == RAx)
+    newGate = data.frame(node = filterId, idx = nrow(gateListAll) + 1, dependsOn = NA, type = "boolean", cellType = CDx, RA = RAx)
+    gateListAll = bind_rows(gateListAll, newGate)
+    gateListAll$dependsOn[[nrow(gateListAll)]] = dependsOn
+  }
+}
+
+```
+
+
+# Gate signatures
+```{r set up for gating}
+# After thinking about this for quite a while, I decided that it will more efficient (and less confusing/hacky) 
+# to just gate the data in this file instead of trying to pull existing subsets out of the data files and then still 
+# having to gate the few signatures that were not gated in the IMPACD approach.
+
+# I am going to load one of the data sets from the IMPACD counting, just so I can get the design matrix
+load(file = file.path("data/counts/CD4Teff_Th2.Rdata"))
+
+design = matrices$design
+
+rm(matrices)
+
+# translate the paths into the actual gates
+signatures$path = lapply(signatures$root, function(x) {
+  roots = rootPaths$path[rootPaths$name == x]
+  if (length(roots) == 0) {
+    return(NA)
+  } else {
+    return(roots)
+  }
+})
+
+signatures$path = paste0(signatures$path, "/", signatures$nodes)
+
+#remove trailing slashes
+signatures$path = str_replace(signatures$path, "/$", "")
+signatures$subset = paste0(signatures$root, "/", signatures$nodes)
+signatures$subset = str_replace(signatures$subset, "/$", "")
+
+```
+
+```{r run the gating}
+source("R/cytof_gating.R")
+
+# manually overwrite what the HLA gate depends on because the string lookup kept giving issues
+gateListAll[gateListAll$node == "HLA-DR+-",]$dependsOn = 78
+
+if (0) { # only run this if you want to re-gate the data
+  gs = getGatingSet(design)
+  counts = gateSupervisedSignatures(gs, design, signatures, gateListAll, gatesAll)
+}
+```
+
+
+```{r process and save or load}
+if (0) { # only run this if you want to re-gate the data
+  # combine with design
+  counts = merge(counts, design, by.x = "name", by.y = "fcsName")
+  # rename column name to fcsName
+  colnames(counts)[colnames(counts) == "name"] = "fcsName"
+  
+  counts = dplyr::filter(counts, control == FALSE)
+    
+  
+  counts$Population = str_replace(counts$Population, "^/", "")
+  
+  uniqueSignatures = dplyr::select(signatures, subset, path) %>% distinct()
+  
+  
+  counts = merge(counts, uniqueSignatures, by.x = "Population", by.y = "path", all.x = TRUE)
+  
+  countsSignatures = dplyr::filter(counts, !is.na(subset))
+  
+  pctParent =     spread(dplyr::select(countsSignatures, sampleName, PercentParent, subset), key = sampleName, value = PercentParent)
+  parentCounts =  spread(dplyr::select(countsSignatures, sampleName, ParentCount,   subset), key = sampleName, value = ParentCount)
+  popCounts =     spread(dplyr::select(countsSignatures, sampleName, Count,         subset), key = sampleName, value = Count)
+  
+  allPopCounts = spread(dplyr::select(counts,            sampleName, Count,         Population), key = sampleName, value = Count)
+  
+  rownames(pctParent) = pctParent$subset
+  rownames(parentCounts) = parentCounts$subset
+  rownames(popCounts) = popCounts$subset
+  rownames(allPopCounts) = allPopCounts$Population
+    
+  pctParent = dplyr::select(pctParent, -subset)
+  parentCounts = dplyr::select(parentCounts, -subset)
+  popCounts = dplyr::select(popCounts, -subset)
+  allPopCounts = dplyr::select(allPopCounts, -Population)
+  
+  save(pctParent, parentCounts, popCounts, allPopCounts, design, signatures, uniqueSignatures, rootPaths, 
+       file = file.path("data/counts", paste0("supervised_signatures", ".Rdata")) )
+  } else {
+    load(file = file.path("data/counts", paste0("supervised_signatures", ".Rdata")) )
+  }
+
+```
+
+# Test the supervised signatures
+
+## Model pct parent
+```{r set up for modeling}
+
+source("R/cytof_analysis.R")
+
+# subset to the CyTOF signatures
+signaturesCyTOF = dplyr::filter(signatures, timePoint %in% c("T1", ""))
+
+
+# prepp the design matrix
+design$studyGroup = "DS"
+design$studyGroup[design$patientType == "Control"] = "TC"
+design$studyGroup = factor(design$studyGroup, levels = c("TC", "DS"))
+design$sex = factor(design$sex, levels = sort(unique(design$sex)))
+
+design = dplyr::filter(design, !control)
+
+design = dplyr::filter(design, timePoint == "T1")
+
+# There are some "duplicate" entries, but instead of modeling on the unique signatures,
+# I am going to brute force model on every entry. There are several reasons for this approach:
+# 1. While most entries are pctParent, some are pct of live
+# 2. It will help me with plotting later
+pctModelCyTOF = pctParent[signaturesCyTOF$subset, design$sampleName]
+popCountsCyTOF = popCounts[signaturesCyTOF$subset, design$sampleName]
+parentCountsCyTOF = parentCounts[signaturesCyTOF$subset, design$sampleName]
+
+signaturesCyTOF$idxInTables = 1:nrow(signaturesCyTOF)
+
+rownames(pctModelCyTOF) = signaturesCyTOF$idxInTables
+rownames(popCountsCyTOF) = signaturesCyTOF$idxInTables
+rownames(parentCountsCyTOF) = signaturesCyTOF$idxInTables
+```
+
+
+```{r add the pct of live}
+signatures_ = dplyr::filter(signaturesCyTOF, as_percent_of != "")
+
+for (i in 1:nrow(signatures_)) {
+  sig = signatures_[i,]
+  
+  # if it is a parent that is in the rootpaths, we can look up the subset/path from the rootPaths
+  if (sig$as_percent_of %in% rootPaths$name) {
+    path_ = rootPaths[rootPaths$name == sig$as_percent_of,]$path
+    parent = allPopCounts[path_, design$sampleName]
+  } else {
+    parent = allPopCounts[sig$as_percent_of, design$sampleName] # for some reason, this is not working for Cd Removal?! It tells me that sig$as_percent_of is not equal to "Cd Removal"
+    # Cd Removal" %in% rownames(allPopCounts)
+    # [1] TRUE
+    # sig$as_percent_of %in% rownames(allPopCounts)
+    # [1] FALSE
+    # sig$as_percent_of == "Cd Removal"
+    # [1] FALSE
+    # No idea what is going on .... it is type character, and it is in the rownames, I am just going to hardcode it for now
+    parent = allPopCounts["Cd Removal", design$sampleName] 
+  }
+  
+  # if there are NAs throw an error
+  if (any(is.na(parent))) {
+    stop(paste0("Was not able to look up the correct parent (", sig$as_percent_of, ") for ", sig$subset))
+  }
+  
+  pctModelCyTOF[sig$idxInTables,] = popCountsCyTOF[sig$idxInTables,] / parent *100
+  parentCountsCyTOF[sig$idxInTables, ] = parent
+}
+
+```
+
+```{r run modeling}
+weights = parentCountsCyTOF
+  
+table(design$timePoint, design$patientType)
+
+
+# a few signatures are pct of live cells or similar, I will run them later
+  
+# Run linear model -----------------------------------------------------------
+models = runModel(pctModelCyTOF, popCountsCyTOF, weights, design, family = "gaussian", cutOff = 0)
+
+models[[1]]
+
+stats = c()
+AICs = c()
+
+i = 0
+pb = txtProgressBar(min = i, max = length(models), style = 3)
+emm_options("msg.interaction" = FALSE)
+for (subset_ in names(models)) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    age_trends <- emtrends(models[[subset_]], 
+                           ~ studyGroup, 
+                           var = "ageAtDraw")
+    
+    age_trends = test(age_trends)
+    
+    age_trends$subset = subset_
+    
+    stats = rbind(stats, age_trends)
+    
+    AICs = c(AICs, AIC(models[[subset_]]))
+}
+emm_options("msg.interaction" = TRUE)
+close(pb)
+ 
+
+stats$significant = stats$p.value < 0.05
+stats$idxInTables = stats$subset
+  
+# generate the summary stats (number of cells etc)
+summaryStats = c()
+for (iRow in 1:nrow(stats)) {
+    stats_ = stats[iRow,]
+    
+    studyGroup_ = stats_$studyGroup
+    
+    study_samples = dplyr::filter(design, studyGroup == studyGroup_)$sampleName
+    
+    counts_study = popCountsCyTOF[stats_$subset , study_samples]
+    pctParent_study = pctModelCyTOF[stats_$subset, study_samples]
+    weights_study = weights[stats_$subset, study_samples]
+    
+    # calculate the median and sd of the counts
+    # we have to make sure that we do this based on only the samples that had a 
+    # nonzero count in the parent population (which is what we use the weights for)
+
+    study_idx = weights_study > 0
+    
+    counts_study_subset = as.numeric(counts_study[, study_idx])
+    pctParent_study_subset = as.numeric(pctParent_study[, study_idx])
+    
+    stats_$medianCounts =   median(counts_study_subset)
+    stats_$meanCounts =     mean(counts_study_subset)
+    stats_$sdCounts =       sd(counts_study_subset)
+    
+    stats_$medianPctParent = median(pctParent_study_subset)
+    stats_$meanPctParent =   mean(pctParent_study_subset)
+    stats_$sdPctParent =     sd(pctParent_study_subset)
+      
+    
+    #merge into stats
+    summaryStats = rbind(summaryStats, stats_)
+}
+
+summaryStats = dplyr::select(summaryStats, studyGroup, subset, medianCounts, meanCounts, sdCounts, medianPctParent, meanPctParent, sdPctParent)
+
+stats = merge(stats, summaryStats, by = c("studyGroup", "subset"))
+
+
+# merge with the signatures
+
+signatureStats = merge(signaturesCyTOF, 
+                       dplyr::filter(stats, studyGroup == "TC") %>% dplyr::select(-c(subset, studyGroup, SE, df, t.ratio) ), 
+                       by.x = "idxInTables", by.y = "idxInTables", all.x = TRUE)
+
+signatureStats = merge(signatureStats, 
+                       dplyr::filter(stats, studyGroup == "DS") %>% dplyr::select(-c(subset, studyGroup, SE, df, t.ratio) ), 
+                       by.x = "idxInTables", by.y = "idxInTables", all.x = TRUE,
+                       suffixes = c(".TC", ".DS"))
+
+pattern <- "Q2: 155Gd_CD62L\\+ , 167Er_CD27\\+ and Q3: 155Gd_CD62L\\+ , 167Er_CD27-"
+signatureStats$subset <- str_squish(signatureStats$subset)
+str_detect(signatureStats$subset, pattern)
+signatureStats$subset <- str_replace(
+  signatureStats$subset,
+  pattern,
+  "CD62+"
+)
+str_detect(signatureStats$subset, pattern)
+
+write.csv(signatureStats, file = file.path(resultsDir, "age_effects", "signatures_stats.csv"), row.names = FALSE)
+
+```
+
+## Plot by signature data set
+
+
+## Scatter plots
+```{r loop over the signatures}
+
+outputDir = file.path(resultsDir, "age_effects")
+dir.create(outputDir, showWarnings = FALSE)
+
+# This code is adapted from the plotAgeTrends function in the CyTOF analysis script
+ageAtDraw = range(design$ageAtDraw)
+ageAtDraw_vec = seq(ageAtDraw[1], ageAtDraw[2], length.out = 50)
+
+for (source in signatureStats$name) {
+  plotTitle = paste0("Age trends in ", source)
+  
+  signatureStats_ = signatureStats[signatureStats$name == source,]
+  
+  pctParent_ = pctModelCyTOF[signatureStats_$idxInTables, ]
+  pctParent_ = as.data.frame(pctParent_)
+  pctParent_$subset = rownames(pctParent_)
+  pctParent_ = tidyr::gather(pctParent_, key = "sampleName", value = "pctParent", -subset)
+  pctParent_ = merge(pctParent_, design, by.x = "sampleName", by.y = "sampleName")
+
+  pctParent_$weights = NA
+  
+  pctParent_ = merge(pctParent_, dplyr::select(signatureStats_, idxInTables, signature = subset) , by.x = "subset", by.y = "idxInTables")
+  
+  pctParent_$signature= str_replace(pctParent_$signature, "Q2: 155Gd_CD62L+ , 167Er_CD27+ and Q3: 155Gd_CD62L+ , 167Er_CD27-", "CD62+")
+  
+  
+  # get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
+  for (subset_ in unique(pctParent_$subset)) {
+    pctParent_$weights[pctParent_$subset == subset_] = unlist(parentCountsCyTOF[subset_, match(pctParent_$sampleName[pctParent_$subset == subset_], colnames(parentCountsCyTOF))])
+  }
+  
+  pctParent_ = dplyr::filter(pctParent_, !is.na(weights), weights > 0)
+  
+  
+  # add predictions and trends
+  predictions = c()
+  emm_options("msg.interaction" = FALSE)
+  
+  studyGroup_ = "TC"
+  
+  nCols = ceiling(sqrt(length(unique(signatureStats_$subset))))
+  height_ = 2*nCols + 0.5
+  width_ = 4*nCols
+      
+  for (subset_ in unique(signatureStats_$idxInTables)) {
+    if (is.na(signatureStats_$p.value.TC[signatureStats_$idxInTables == subset_])) { next }
+    if (signatureStats_$p.value.TC[signatureStats_$idxInTables == subset_] > 0.05) { next }
+    
+    predictions_ = emmeans(models[[as.character(subset_)]], 
+                           ~ studyGroup*ageAtDraw, cov.reduce = mean,
+                           at = list(ageAtDraw = ageAtDraw_vec, 
+                                     studyGroup = studyGroup_)
+    )
+    
+    predictions_ = as.data.frame(predictions_)
+    predictions_$subset = subset_
+    predictions_ = dplyr::rename(predictions_, pctParent = emmean)
+    predictions = rbind(predictions, predictions_)
+  }
+  emm_options("msg.interaction" = TRUE)
+
+  ggscatterplot = ggplot(pctParent_) 
+
+  
+  if (!is.null(predictions)) {
+     predictions = merge(predictions, dplyr::select(signatureStats_, idxInTables, signature = subset) , by.x = "subset", by.y = "idxInTables")
+     
+    ggscatterplot = ggscatterplot + 
+      # add the prediction data
+      geom_ribbon(data = predictions, aes(x = ageAtDraw, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+      geom_line(data = predictions, aes(x = ageAtDraw, y = pctParent, color = studyGroup), linewidth = 1, linetype = 4)
+  }
+ 
+  ggscatterplot = ggscatterplot + 
+    geom_point(aes(fill = studyGroup, x = ageAtDraw, y = pctParent), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ signature, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "age", y = "percent parent", fill = "study group",
+         title = plotTitle ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+  
+  ggscatterplot
+  
+  filePath = file.path(outputDir, paste0(str_replace_all(source, "/", "-"), "_age_trends.png") )
+  
+  ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
+  
+}
+
+```
+
+
+## Dot plots
+
+```{r make dotplots}
+signatureStats$color = ifelse(signatureStats$p.value.TC < 0.05, "significant", "ns")
+signatureStats$color[is.na(signatureStats$p.value.TC)] = "too few cells"
+
+signatureStats$color = factor(signatureStats$color, levels = c("significant", "ns", "too few cells"))
+
+signatureStats$size = -log10(signatureStats$p.value.TC)
+signatureStats$size[is.na(signatureStats$p.value.TC)] = min(-log10(signatureStats$p.value.TC), na.rm = TRUE)
+
+pattern <- "Q2: 155Gd_CD62L\\+ , 167Er_CD27\\+ and Q3: 155Gd_CD62L\\+ , 167Er_CD27-"
+signatureStats$subset <- str_squish(signatureStats$subset)
+str_detect(signatureStats$subset, pattern)
+signatureStats$subset <- str_replace(
+  signatureStats$subset,
+  pattern,
+  "CD62+"
+)
+
+ggplot(signatureStats,
+                  aes(x = subset, y = name, fill = color, size = size)) + 
+  geom_point(shape = 21, color = "black") +
+  scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey", "too few cells" = "black")) +
+  coord_flip() +
+  # scale_color_manual(values = colors$volcano) +
+  scale_size_continuous(range = c(1, 5)) +
+  labs(x = "signature", y = "", color = "significance", size = "-log10(p-value)", title = "Observed age effects within supervised signatures") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+
+ggsave(file.path(outputDir, "all_signatures_dotplot.png"), width = 9, height = 8, dpi = 600)
+
+# now with faceting
+ggplot(signatureStats,
+                  aes(x = subset, y = name, fill = color, size = size)) + 
+  geom_point(shape = 21, color = "black") +
+  scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey", "too few cells" = "black")) +
+  coord_flip() +
+  # scale_color_manual(values = colors$volcano) +
+  scale_size_continuous(range = c(1, 5)) +
+  labs(x = "signature", y = "", color = "significance", size = "-log10(p-value)", title = "Observed age effects within supervised signatures") +
+  theme_bw() +
+  facet_wrap(~ name, scales = "free", ncol = 5) +
+  # remove titles from facets
+  theme(strip.text = element_blank())
+  # theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+
+ggsave(file.path(outputDir, "all_signatures_dotplot_faceted.png"), width = 19, height = 8, dpi = 600)
+
+```
+
+## Venn diagram
+
+```{r make venn diagram}
+library(VennDiagram)
+
+total_rows <- nrow(signatureStats)
+significant_rows <- sum(signatureStats$significant.TC, na.rm = TRUE)
+too_small_rows <- sum(is.na(signatureStats$significant.TC))
+
+pct = round(significant_rows / total_rows * 100, 0)
+
+venn_plot <- draw.pairwise.venn(
+  area1 = total_rows,                 # Total number of rows
+  area2 = significant_rows,           # Number of significant rows
+  cross.area = significant_rows,      # All significant rows are part of the total rows
+  category = c(paste0(pct, "% recovery of significance"), ""),
+  fill = c("lightgrey", "#E02A1B"),
+  alpha = 0.5,
+  label.col = c("black", "black", "black"),
+  cex = 2,                            # Text size
+  cat.cex = 1.5,                      # Category label size
+  cat.pos = c(0, 180),                # Label positions
+  cat.dist = c(0.03, 0.03)            # Distance of labels from circles
+)
+
+png(file = file.path(outputDir, "all_signatures_venn.png"), width = 5, height = 5, units = "in", res = 300)
+grid.draw(venn_plot)
+dev.off()
+
+# Create the three-circle Venn diagram
+grid.newpage()
+venn_plot <- draw.triple.venn(
+  area1 = total_rows,                 # Total number of rows
+  area2 = significant_rows,           # Number of significant rows
+  area3 = too_small_rows,             # Number of rows with too few cells
+  n12 = significant_rows,             # Overlap between total and significant
+  n23 = 0,                            # Overlap between significant and too small rows
+  n13 = too_small_rows,                            # Overlap between total and too small rows
+  n123 = 0,                           # Overlap of all three sets (if applicable)
+  category = c(paste0("Total signatures: ", total_rows), "significant", "too small"),
+  fill = c("lightgrey", "#E02A1B", "black"),
+  alpha = 0.5,
+  label.col = "black",
+  cex = 2,                            # Text size for counts
+  cat.cex = 1.5,                      # Text size for labels
+  cat.pos = c(-10, 0, 0),            # Adjust positions of labels
+  cat.dist = c(0.05, -0.1, -0.1)      # Adjust distance of labels
+)
+
+# Save the Venn diagram to a file
+png(file = file.path(outputDir, "all_signatures_venn_with_small.png"), width = 5, height = 5, units = "in", res = 300)
+grid.draw(venn_plot)
+dev.off()
+
+```
+
+# Immune Aging
+
+## Model on individual subsets
+```{r model immune aging}
+
+# rename a few things so that it works better with the existing function
+stats$subset = as.character(stats$subset)
+stats$fdr = stats$p.value
+
+signatureSetsToUse = list("Alpert", "Unfiltered, 6-cluster", "Unfiltered, 10-cluster", "DS-filtered, 7-cluster", "DS-filtered, 10-cluster", "FluVax", c("FluVax", "Flu2", "Flu3"))
+
+immuneAging = list()
+
+for (signatureSet in signatureSetsToUse) {
+  print(signatureSet)
+  stats_ = dplyr::filter(stats, subset %in% dplyr::filter(signatureStats, name %in% signatureSet)$idxInTables, studyGroup == "TC")
+  
+  stats_$idxInTables = stats_$subset
+  stats_$subset = signatureStats$subset[match(stats_$subset, signatureStats$idxInTables)]
+  stats_ = stats_[!duplicated(stats_$subset), ]
+ 
+  pctModelCyTOF_ = pctModelCyTOF[stats_$idxInTables, ]
+  parentCountsCyTOF_ = parentCountsCyTOF[stats_$idxInTables, ]
+
+  rownames(pctModelCyTOF_) = stats_$subset
+  rownames(parentCountsCyTOF_) = stats_$subset
+  
+  cellSubset = paste0(signatureSet, collapse = "_")
+
+  immuneAging_ = modelImmuneAge(stats_, design, pctModelCyTOF_, parentCountsCyTOF_, colors, outputDir, cellSubset = cellSubset, refGroup = "TC", fdrCutoff = 0.05, pCutoff = 0.05)
+  
+  immuneAging[[cellSubset]] = immuneAging_
+}
+
+```
+
+
+```{r combined volcano plot}
+
+plotData_ = c()
+for (signatureSet in signatureSetsToUse) {
+  name = paste0(signatureSet, collapse = "_")
+plotData_ = rbind(plotData_, immuneAging[[name]]$immuneAgeStats)
+}
+
+plotData_ = distinct(plotData_, subset, .keep_all = TRUE)
+
+xlim = max(abs(plotData_$meanAgeDifference))
+
+ggplot(plotData_, aes(x = meanAgeDifference, y = -log10(pValue_DS_vs_TC))) +
+    geom_point(aes(fill = immuneAgeInDS), size = 3, shape = 21, alpha = 0.8) +
+    # guide lines
+    geom_hline(yintercept = -log10(0.1), linetype = 2, color = "grey50") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+    geom_text_repel(data = top_n(plotData_, -5, pValue_DS_vs_TC), aes(label = subset), 
+                      box.padding = 0.5, point.padding = 0.5, segment.color = 'grey50', size = 2) +
+    scale_fill_manual(values = colors$volcano) +
+    labs(x = "Mean immune system age difference of DS against TC", y = "-log10(p)", fill = "Immune system\nage in DS",
+         title = "Mean immune age difference DS vs TC in subsets from modules") +
+    theme_bw() +
+    xlim(-xlim, xlim)
+
+ggsave(file = file.path(outputDir, "immune_age_volcano_for_subsets.png"), width = 7, height = 5, dpi = 300)
+
+
+
+```
+
+## Module score approach
+
+```{r model aging by modules}
+# In this loop we are stepping through all modules and calculate all the statistics, predictions, etc for each
+# These results then get stored in larger dataframes that we are going to use to plot them all together (or pull them out from there)
+moduleModels = list()
+moduleStats = c()
+modulePredictions = c()
+modulePlotData = c()
+moduleAgingStats = c()
+
+for (signatureSet in signatureSetsToUse) {
+  signatureName = paste0(signatureSet, collapse = "_")
+  
+  signatureStats_ = signatureStats[signatureStats$name %in% signatureSet,]
+  # subset to only the significant ones
+  signatureStats_ = dplyr::filter(signatureStats_, p.value.TC < 0.05)
+  
+  pctParent_ = pctModelCyTOF[signatureStats_$idxInTables, ]
+  
+  signatureScores = data.frame(sampleName = colnames(pctParent_), score = colMeans(pctParent_) )
+  
+  data_ = merge(design, signatureScores, by = "sampleName")
+  
+  fit = glm(ageAtDraw ~ score, data = dplyr::filter(data_, studyGroup == "TC") )
+  moduleModels[[signatureName]] = fit
+  
+  stats_ <- emtrends(fit, var = "score")
+  stats_ = test(stats_)
+  stats_$module = signatureName
+  moduleStats = rbind(moduleStats, as.data.frame(stats_) )
+  
+  data_$predictedAge = predict(fit, newdata = data_)
+  data_$delta = data_$predictedAge - data_$ageAtDraw
+  data_$module = signatureName
+  modulePlotData = rbind(modulePlotData, data_)
+  
+  predictions_ <- emmeans(fit, ~ score, data = data_,
+                          at = list(score = seq(min(data_$score), max(data_$score), length.out = 50)))
+  
+  predictions_ = as.data.frame(predictions_)
+  predictions_ <- predictions_ %>%
+    rename(ageAtDraw = emmean) %>%
+    mutate(lower.CL = ageAtDraw - 1.96 * SE,
+           upper.CL = ageAtDraw + 1.96 * SE)
+  predictions_$studyGroup = "TC"
+  predictions_$subset = subset_
+  predictions_$module = signatureName
+
+  modulePredictions = rbind(modulePredictions, predictions_)  
+  
+  residuals_summary <- summary(data_$delta[data_$studyGroup == "DS"])
+    
+  rmse <- sqrt(mean(data_$delta[data_$studyGroup == "DS"]^2))
+    
+  # Perform t-test between predicted and actual age
+  test_result_DS_predicted_vs_actual_age = t.test(data_$predictedAge[data_$studyGroup == "DS"],
+                           data_$ageAtDraw[data_$studyGroup == "DS"], paired = TRUE)
+    
+  # Perform test beween the deltas (delta = predicted - actual age) of DS vs TC
+  # We are asking if the difference between predicted and actual age is different between DS and TC
+  # which is to say is the model predicting age different in DS vs TC
+  test_result_DS_vs_TC = wilcox.test(data_$delta[data_$studyGroup == "DS"],
+                                       data_$delta[data_$studyGroup == "TC"], paired = FALSE, exact = FALSE)
+  
+  # Store stats
+  moduleAgingStats = rbind(moduleAgingStats, 
+                         data.frame(module = signatureName,
+                                    studyGroup = "DS",
+                                    refGroup = "TC",
+                                    pValue_DS_predicted_vs_actual_age = test_result_DS_predicted_vs_actual_age$p.value, 
+                                    pValue_DS_vs_TC = test_result_DS_vs_TC$p.value,
+                                    formula = "predicted - actual",
+                                    meanAgeDifference = mean(data_$delta[data_$studyGroup == "DS"]),
+                                    sdAgeDifference = sd(data_$delta[data_$studyGroup == "DS"]),
+                                    rmse = rmse
+                                    )
+                         )
+
+}
+
+
+# wrire out the module stats to a single excel with worksheets for moduleStats and moduleAgingStats
+wb <- createWorkbook()
+
+addWorksheet(wb, sheetName = "DS vs TC diffs in modules")
+writeData(wb, sheet = "DS vs TC diffs in modules", x = dplyr::arrange(moduleAgingStats, pValue_DS_vs_TC) )
+
+addWorksheet(wb, sheetName = "module stats")
+writeData(wb, sheet = "module stats", x = moduleStats)
+
+addWorksheet(wb, sheetName = "modules")
+writeData(wb, sheet = "modules", x = signatureStats)
+
+saveWorkbook(wb, file = file.path(outputDir, "modules_score_stats.xlsx"), overwrite = TRUE)
+
+```
+
+### Visualizations
+
+```{r scatter plots for modules}
+
+# subset to only significant ones
+modulePredictions_ = dplyr::filter(modulePredictions, module %in% dplyr::filter(moduleStats, p.value < 0.05)$module )
+
+
+ggplot(modulePlotData) +
+    # add the prediction data
+    geom_ribbon(data = modulePredictions_, aes(x = score, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = modulePredictions_, aes(x = score, y = ageAtDraw, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point(aes(fill = studyGroup, x = score, y = ageAtDraw), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ module, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "module score", y = "age", fill = "study group",
+         title = "Age as function of module score" ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+
+ggsave(file = file.path(outputDir, "modules_score_scatter_plots.png"), width = 12, height = 5)
+
+
+myTest = function(x, y) {
+    wilcox.test(x, y, paired = FALSE, exact = FALSE)
+}
+
+printSignificance= function(x) {
+    if (x < 0.01) {
+      return("**")
+    } else if (x < 0.05) {
+      return("*")
+    } else if (x < 0.1) {
+      return("+")
+    } else {
+      return("ns")
+    }
+    # return(signif(x, digits = 3))
+  }
+  
+ggplot(modulePlotData, aes(x = studyGroup, y = delta, fill = studyGroup)) +
+    # boxes and jitter
+    geom_boxplot(color = "black", alpha = 0.5, outlier.shape = NA) +
+    geom_jitter(shape = 21, size = 2, color = "black", stroke = 0.5, position = position_jitterdodge(dodge.width = 0.75))  +
+    # significance
+    geom_signif(data = modulePlotData,
+                comparisons = list(c("DS", "TC")),
+                map_signif_level = printSignificance,
+                test = myTest) +
+    # additional settings
+    facet_wrap(~ module, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    labs(x = "age", y = "difference predicted age to actual age", fill = "study group",
+         title = "Differences between predicted and actual age" ) +
+    theme(strip.text.x = element_text(size = 7)) +
+    # expand y axis so that the significance markers are not cut off
+    scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
+
+ggsave(file = file.path(outputDir, "modules_score_boxplots.png"), width = 12, height = 5)
+
+
+moduleAgingStats$immuneAgeInDS = ifelse(moduleAgingStats$meanAgeDifference > 0 & moduleAgingStats$pValue_DS_vs_TC <= 0.1, "up",
+                                        ifelse(moduleAgingStats$meanAgeDifference < 0 & moduleAgingStats$pValue_DS_vs_TC <= 0.1, "down",
+                                               "ns"))
+xlim = max(max(abs(moduleAgingStats$meanAgeDifference)), 1)
+
+ggplot(moduleAgingStats, aes(x = meanAgeDifference, y = -log10(pValue_DS_vs_TC))) +
+    geom_point(aes(fill = immuneAgeInDS), size = 3, shape = 21, alpha = 0.8) +
+    # guide lines
+    geom_hline(yintercept = -log10(0.1), linetype = 2, color = "grey50") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+    geom_text_repel(data = top_n(moduleAgingStats, -5, pValue_DS_vs_TC), aes(label = module), 
+                      box.padding = 0.5, point.padding = 0.5, segment.color = 'grey50', size = 2) +
+    scale_fill_manual(values = colors$volcano) +
+    labs(x = "Mean immune system age difference of DS against TC", y = "-log10(p)", fill = "Immune system\nage in DS",
+         title = "Mean immune age difference DS vs TC in modules") +
+    theme_bw() +
+    xlim(-xlim, xlim)
+  
+ggsave(file = file.path(outputDir, "modules_score_volcano.png"), width = 6, height = 5)
+
+
+```
+
+## Module PCA approach
+
+```{r module pca}
+# Store results
+modulePcaModels = list()
+modulePcaStats = c()
+modulePcaPredictions = c()
+modulePcaPlotData = c()
+modulePcaAgingStats = c()
+
+for (signatureSet in signatureSetsToUse) {
+  signatureName = paste0(signatureSet, collapse = "_")
+  
+  signatureStats_ = signatureStats[signatureStats$name %in% signatureSet,]
+  # subset to only the significant ones
+  signatureStats_ = dplyr::filter(signatureStats_, p.value.TC < 0.05)
+  
+  pctParent_ = pctModelCyTOF[signatureStats_$idxInTables, ]
+  
+  # Transpose data for PCA
+  pca_result <- prcomp(t(pctParent_), center = TRUE, scale. = FALSE)
+  pc1_scores <- pca_result$x[, 1]  # Extract first principal component
+  
+  # Create dataframe with PC1 scores
+  signatureScores = data.frame(sampleName = colnames(pctParent_), score = pc1_scores)
+  
+  # Merge with design data
+  data_ = merge(design, signatureScores, by = "sampleName")
+  
+  # Fit model using PC1 as predictor
+  fit = glm(ageAtDraw ~ score, data = dplyr::filter(data_, studyGroup == "TC") )
+  modulePcaModels[[signatureName]] = fit
+  
+  # Extract slopes and significance
+  stats_ <- emtrends(fit, var = "score")
+  stats_ = test(stats_)
+  stats_$module = signatureName
+  modulePcaStats = rbind(modulePcaStats, as.data.frame(stats_))
+  
+  # Compute predictions
+  data_$predictedAge = predict(fit, newdata = data_)
+  data_$delta = data_$predictedAge - data_$ageAtDraw
+  data_$module = signatureName
+  modulePcaPlotData = rbind(modulePcaPlotData, data_)
+  
+  predictions_ <- emmeans(fit, ~ score, data = data_,
+                          at = list(score = seq(min(data_$score), max(data_$score), length.out = 50)) )
+  
+  predictions_ = as.data.frame(predictions_)
+  predictions_ <- predictions_ %>%
+    rename(ageAtDraw = emmean) %>%
+    mutate(lower.CL = ageAtDraw - 1.96 * SE,
+           upper.CL = ageAtDraw + 1.96 * SE)
+  predictions_$studyGroup = "TC"
+  predictions_$module = signatureName
+
+  modulePcaPredictions = rbind(modulePcaPredictions, predictions_)  
+
+  # Residual analysis
+  residuals_summary <- summary(data_$delta[data_$studyGroup == "DS"])
+  rmse <- sqrt(mean(data_$delta[data_$studyGroup == "DS"]^2))
+
+  # Perform paired t-test between predicted and actual age
+  test_result_DS_predicted_vs_actual_age = t.test(data_$predictedAge[data_$studyGroup == "DS"],
+                                                  data_$ageAtDraw[data_$studyGroup == "DS"], paired = TRUE)
+  
+  # Compare delta (predicted - actual age) between DS and TC
+  test_result_DS_vs_TC = wilcox.test(data_$delta[data_$studyGroup == "DS"],
+                                     data_$delta[data_$studyGroup == "TC"], paired = FALSE, exact = FALSE)
+  
+  # Store stats
+  modulePcaAgingStats = rbind(modulePcaAgingStats, 
+                         data.frame(module = signatureName,
+                                    studyGroup = "DS",
+                                    refGroup = "TC",
+                                    pValue_DS_predicted_vs_actual_age = test_result_DS_predicted_vs_actual_age$p.value, 
+                                    pValue_DS_vs_TC = test_result_DS_vs_TC$p.value,
+                                    formula = "predicted - actual",
+                                    meanAgeDifference = mean(data_$delta[data_$studyGroup == "DS"]),
+                                    sdAgeDifference = sd(data_$delta[data_$studyGroup == "DS"]),
+                                    rmse = rmse
+                                    )
+                         )
+}
+
+# Write out module stats to an Excel file
+wb <- createWorkbook()
+
+addWorksheet(wb, sheetName = "DS vs TC diffs in modules")
+writeData(wb, sheet = "DS vs TC diffs in modules", x = dplyr::arrange(moduleAgingStats, pValue_DS_vs_TC) )
+
+addWorksheet(wb, sheetName = "module stats")
+writeData(wb, sheet = "module stats", x = moduleStats)
+
+addWorksheet(wb, sheetName = "modules")
+writeData(wb, sheet = "modules", x = signatureStats)
+
+saveWorkbook(wb, file = file.path(outputDir, "modules_pca_stats.xlsx"), overwrite = TRUE)
+```
+
+### Visualizations
+
+```{r scatter plots for modules}
+
+# subset to only significant ones
+modulePredictions_ = dplyr::filter(modulePcaPredictions, module %in% dplyr::filter(moduleStats, p.value < 0.05)$module )
+
+
+ggplot(modulePcaPlotData) +
+    # add the prediction data
+    geom_ribbon(data = modulePredictions_, aes(x = score, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = modulePredictions_, aes(x = score, y = ageAtDraw, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point(aes(fill = studyGroup, x = score, y = ageAtDraw), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ module, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "pca1 score", y = "age", fill = "study group",
+         title = "Age as function of module score" ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+
+ggsave(file = file.path(outputDir, "modules_pca_scatter_plots.png"), width = 12, height = 5)
+
+
+myTest = function(x, y) {
+    wilcox.test(x, y, paired = FALSE, exact = FALSE)
+}
+
+printSignificance= function(x) {
+    if (x < 0.01) {
+      return("**")
+    } else if (x < 0.05) {
+      return("*")
+    } else if (x < 0.1) {
+      return("+")
+    } else {
+      return("ns")
+    }
+    # return(signif(x, digits = 3))
+  }
+  
+ggplot(modulePcaPlotData, aes(x = studyGroup, y = delta, fill = studyGroup)) +
+    # boxes and jitter
+    geom_boxplot(color = "black", alpha = 0.5, outlier.shape = NA) +
+    geom_jitter(shape = 21, size = 2, color = "black", stroke = 0.5, position = position_jitterdodge(dodge.width = 0.75))  +
+    # significance
+    geom_signif(data = modulePcaPlotData,
+                comparisons = list(c("DS", "TC")),
+                map_signif_level = printSignificance,
+                test = myTest) +
+    # additional settings
+    facet_wrap(~ module, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    labs(x = "age", y = "difference predicted age to actual age", fill = "study group",
+         title = "Differences between predicted and actual age" ) +
+    theme(strip.text.x = element_text(size = 7)) +
+    # expand y axis so that the significance markers are not cut off
+    scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
+
+ggsave(file = file.path(outputDir, "modules_pca_boxplots.png"), width = 12, height = 5)
+
+
+modulePcaAgingStats$immuneAgeInDS = ifelse(modulePcaAgingStats$meanAgeDifference > 0 & modulePcaAgingStats$pValue_DS_vs_TC <= 0.1, "up",
+                                        ifelse(modulePcaAgingStats$meanAgeDifference < 0 & modulePcaAgingStats$pValue_DS_vs_TC <= 0.1, "down",
+                                               "ns"))
+xlim = max(max(abs(modulePcaAgingStats$meanAgeDifference)), 1)
+
+ggplot(modulePcaAgingStats, aes(x = meanAgeDifference, y = -log10(pValue_DS_vs_TC))) +
+    geom_point(aes(fill = immuneAgeInDS), size = 3, shape = 21, alpha = 0.8) +
+    # guide lines
+    geom_hline(yintercept = -log10(0.1), linetype = 2, color = "grey50") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+    geom_text_repel(data = top_n(modulePcaAgingStats, -5, pValue_DS_vs_TC), aes(label = module), 
+                      box.padding = 0.5, point.padding = 0.5, segment.color = 'grey50', size = 2) +
+    scale_fill_manual(values = colors$volcano) +
+    labs(x = "Mean immune system age difference of DS against TC", y = "-log10(p)", fill = "Immune system\nage in DS",
+         title = "Mean immune age difference DS vs TC in modules") +
+    theme_bw() +
+    xlim(-xlim, xlim)
+  
+ggsave(file = file.path(outputDir, "modules_pca_volcano.png"), width = 6, height = 5)
+
+
+```
+
+# Vaccine response
+
+```{r get vaxine response data}
+abTiterData = read.csv(file.path(tablesDir, "donorIds_and_abTiter.csv")) # this file was generated with model_vax_response.Rmd
+
+design = merge(design, abTiterData, by = "khorLabId", all.x = TRUE)
+
+outputDir = file.path(resultsDir, "vaccine_response")
+dir.create(outputDir)
+
+```
+
+## Test the individual subsets
+```{r test the individual subsets}
+
+modelsVaxResponse = list()  
+
+for (iSubset in 1:nrow(signaturesCyTOF)) {
+    idx = signaturesCyTOF$idxInTables[iSubset]
+    
+    data = data.frame(sampleName = colnames(pctModelCyTOF),
+                  pctParent = as.numeric(pctModelCyTOF[idx,]),
+                  count = as.numeric(popCountsCyTOF[idx,]),
+                  weights = as.numeric(weights[idx,])
+    )
+    
+    if (all(is.na(data$pctParent)) | all(data$pctParent == 0) | all(data$pctParent == 100)) {
+        next
+    }
+    
+    data = merge(data, design, by.x = "sampleName", by.y = "sampleName")
+    
+    modelsVaxResponse[[as.character(idx)]] = glm(abTiter_T3 ~ studyGroup * pctParent * sex, data = data, weights = data$weights)
+    
+}
+
+
+
+modelsVaxResponse[[1]]
+
+stats = c()
+AICs = c()
+
+i = 0
+pb = txtProgressBar(min = i, max = length(models), style = 3)
+emm_options("msg.interaction" = FALSE)
+for (subset_ in names(modelsVaxResponse)) {
+    i = i + 1
+    setTxtProgressBar(pb, i)
+    
+    trends = emtrends(modelsVaxResponse[[subset_]], 
+                           ~ studyGroup, 
+                           var = "pctParent")
+    
+    trends = test(trends)
+    
+    trends$idxInTables = subset_
+    
+    stats = rbind(stats, trends)
+    
+    AICs = c(AICs, AIC(modelsVaxResponse[[subset_]]))
+}
+emm_options("msg.interaction" = TRUE)
+close(pb)
+ 
+
+stats$significant = stats$p.value < 0.05
+  
+# generate the summary stats (number of cells etc)
+summaryStats = c()
+for (iRow in 1:nrow(stats)) {
+    stats_ = stats[iRow,]
+    
+    studyGroup_ = stats_$studyGroup
+    
+    study_samples = dplyr::filter(design, studyGroup == studyGroup_)$sampleName
+    
+    counts_study = popCountsCyTOF[stats_$idxInTables , study_samples]
+    pctParent_study = pctModelCyTOF[stats_$idxInTables, study_samples]
+    weights_study = weights[stats_$idxInTables, study_samples]
+    
+    # calculate the median and sd of the counts
+    # we have to make sure that we do this based on only the samples that had a 
+    # nonzero count in the parent population (which is what we use the weights for)
+
+    study_idx = weights_study > 0
+    
+    counts_study_subset = as.numeric(counts_study[, study_idx])
+    pctParent_study_subset = as.numeric(pctParent_study[, study_idx])
+    
+    stats_$medianCounts =   median(counts_study_subset)
+    stats_$meanCounts =     mean(counts_study_subset)
+    stats_$sdCounts =       sd(counts_study_subset)
+    
+    stats_$medianPctParent = median(pctParent_study_subset)
+    stats_$meanPctParent =   mean(pctParent_study_subset)
+    stats_$sdPctParent =     sd(pctParent_study_subset)
+      
+    
+    #merge into stats
+    summaryStats = rbind(summaryStats, stats_)
+}
+
+summaryStats = dplyr::select(summaryStats, studyGroup, idxInTables, medianCounts, meanCounts, sdCounts, medianPctParent, meanPctParent, sdPctParent)
+
+stats = merge(stats, summaryStats, by = c("studyGroup", "idxInTables"))
+
+
+# merge with the signatures
+signatureStatsVaxResponse = merge(signaturesCyTOF, 
+                       dplyr::filter(stats, studyGroup == "TC") %>% dplyr::select(-c(studyGroup, SE, df, t.ratio) ), 
+                       by.x = "idxInTables", by.y = "idxInTables", all.x = TRUE)
+
+signatureStatsVaxResponse = merge(signatureStatsVaxResponse, 
+                       dplyr::filter(stats, studyGroup == "DS") %>% dplyr::select(-c(studyGroup, SE, df, t.ratio) ), 
+                       by.x = "idxInTables", by.y = "idxInTables", all.x = TRUE,
+                       suffixes = c(".TC", ".DS"))
+
+pattern <- "Q2: 155Gd_CD62L\\+ , 167Er_CD27\\+ and Q3: 155Gd_CD62L\\+ , 167Er_CD27-"
+signatureStatsVaxResponse$subset <- str_squish(signatureStatsVaxResponse$subset)
+str_detect(signatureStatsVaxResponse$subset, pattern)
+signatureStatsVaxResponse$subset <- str_replace(
+  signatureStatsVaxResponse$subset,
+  pattern,
+  "CD62+"
+)
+str_detect(signatureStatsVaxResponse$subset, pattern)
+
+write.csv(signatureStatsVaxResponse, file = file.path(outputDir, "signatures_stats_vax_response.csv"), row.names = FALSE)
+
+```
+
+
+### Scatter plots
+```{r loop over the signatures}
+
+for (source in unique(signatureStatsVaxResponse$name)) {
+  plotTitle = paste0("AbTiter response in ", source)
+  
+  signatureStatsVaxResponse_ = signatureStatsVaxResponse[signatureStatsVaxResponse$name == source,]
+  
+  pctParent_ = pctModelCyTOF[signatureStatsVaxResponse_$idxInTables, ]
+  pctParent_ = as.data.frame(pctParent_)
+  pctParent_$subset = rownames(pctParent_)
+  pctParent_ = tidyr::gather(pctParent_, key = "sampleName", value = "pctParent", -subset)
+  pctParent_ = merge(pctParent_, design, by.x = "sampleName", by.y = "sampleName")
+
+  pctParent_$weights = NA
+  
+  pctParent_ = merge(pctParent_, dplyr::select(signatureStatsVaxResponse_, idxInTables, signature = subset) , by.x = "subset", by.y = "idxInTables")
+  
+  # get the weights for each row from the weights matrix (rows are subset and columns are sampleName)
+  for (subset_ in unique(pctParent_$subset)) {
+    pctParent_$weights[pctParent_$subset == subset_] = unlist(parentCountsCyTOF[subset_, match(pctParent_$sampleName[pctParent_$subset == subset_], colnames(parentCountsCyTOF))])
+  }
+  
+  pctParent_ = dplyr::filter(pctParent_, !is.na(weights), weights > 0)
+  pctParent_ = dplyr::filter(pctParent_, !is.na(pctParent), !is.na(abTiter_T3))
+  
+  # add predictions and trends
+  predictions = c()
+  emm_options("msg.interaction" = FALSE)
+  
+  studyGroup_ = "TC"
+  
+  nCols = ceiling(sqrt(length(unique(signatureStatsVaxResponse_$subset))))
+  height_ = 2*nCols + 0.5
+  width_ = 4*nCols
+      
+  for (subset_ in unique(signatureStatsVaxResponse_$idxInTables)) {
+    if (is.na(signatureStatsVaxResponse_$p.value.TC[signatureStatsVaxResponse_$idxInTables == subset_])) { next }
+    if (signatureStatsVaxResponse_$p.value.TC[signatureStatsVaxResponse_$idxInTables == subset_] > 0.05) { next }
+    
+    pctParent_vec = dplyr::filter(pctParent_, subset == subset_)$pctParent
+    pctParent_vec = seq(min(pctParent_vec), max(pctParent_vec), 1)
+    
+    predictions_ = emmeans(modelsVaxResponse[[as.character(subset_)]], 
+                           ~ studyGroup * pctParent, cov.reduce = mean,
+                           at = list(pctParent = pctParent_vec, 
+                                     studyGroup = studyGroup_)
+    )
+    
+    predictions_ = as.data.frame(predictions_)
+    predictions_$subset = subset_
+    predictions_ = dplyr::rename(predictions_, abTiter_T3 = emmean)
+    predictions = rbind(predictions, predictions_)
+  }
+  emm_options("msg.interaction" = TRUE)
+
+  ggscatterplot = ggplot(pctParent_) 
+
+  
+  if (!is.null(predictions)) {
+     predictions = merge(predictions, dplyr::select(signatureStatsVaxResponse_, idxInTables, signature = subset) , by.x = "subset", by.y = "idxInTables")
+     
+     predictions$abTiter_T3[predictions$abTiter_T3 > 150] = 150
+     predictions$abTiter_T3[predictions$abTiter_T3 < 0] = 0
+     predictions$upper.CL[predictions$upper.CL > 150] = 150
+     predictions$upper.CL[predictions$upper.CL < 0] = 0
+     predictions$lower.CL[predictions$lower.CL < 0] = 0
+      predictions$lower.CL[predictions$lower.CL > 150] = 150
+     
+      ggscatterplot = ggscatterplot + 
+        # add the prediction data
+        geom_ribbon(data = predictions, aes(x = pctParent, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+        geom_line(data = predictions, aes(x = pctParent, y = abTiter_T3, color = studyGroup), linewidth = 1, linetype = 4)
+  }
+ 
+  ggscatterplot = ggscatterplot + 
+    geom_point(aes(fill = studyGroup, x = pctParent, y = abTiter_T3), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ signature, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "pctParent", y = "Ab Titer at T3", fill = "study group",
+         title = plotTitle ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+  
+  ggscatterplot
+  
+  filePath = file.path(outputDir, paste0(str_replace_all(source, "/", "-"), "_ab_titer_responses.png") )
+  
+  ggsave(filePath, plot = ggscatterplot, width = width_, height = height_, units = "in", dpi = 300, limitsize = FALSE)
+  
+}
+
+```
+
+
+### Dot plots
+
+```{r make dotplots}
+signatureStatsVaxResponse$color = ifelse(signatureStatsVaxResponse$p.value.TC < 0.05, "significant", "ns")
+signatureStatsVaxResponse$color[is.na(signatureStatsVaxResponse$p.value.TC)] = "too few cells"
+
+signatureStatsVaxResponse$color = factor(signatureStatsVaxResponse$color, levels = c("significant", "ns", "too few cells"))
+
+signatureStatsVaxResponse$size = -log10(signatureStatsVaxResponse$p.value.TC)
+signatureStatsVaxResponse$size[is.na(signatureStatsVaxResponse$p.value.TC)] = min(-log10(signatureStatsVaxResponse$p.value.TC), na.rm = TRUE)
+
+ggplot(signatureStatsVaxResponse,
+                  aes(x = subset, y = name, fill = color, size = size)) + 
+  geom_point(shape = 21, color = "black") +
+  scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey", "too few cells" = "black")) +
+  coord_flip() +
+  # scale_color_manual(values = colors$volcano) +
+  scale_size_continuous(range = c(1, 5)) +
+  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)", title = "Vax response effects within module subsets") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+
+ggsave(file.path(outputDir, "all_signatures_dotplot.png"), width = 9, height = 8, dpi = 600)
+
+# now with faceting
+ggplot(signatureStatsVaxResponse,
+                  aes(x = subset, y = name, fill = color, size = size)) + 
+  geom_point(shape = 21, color = "black") +
+  scale_fill_manual(values = c("significant" = "#E02A1B", "ns" = "lightgrey", "too few cells" = "black")) +
+  coord_flip() +
+  # scale_color_manual(values = colors$volcano) +
+  scale_size_continuous(range = c(1, 5)) +
+  labs(x = "signature", y = "source", color = "significance", size = "-log10(p-value)", title = "Vax response effects within module subsets") +
+  theme_bw() +
+  facet_wrap(~ name, scales = "free", ncol = 5) +
+  # remove titles from facets
+  theme(strip.text = element_blank())
+  # theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+
+ggsave(file.path(outputDir, "all_signatures_dotplot_faceted.png"), width = 19, height = 8, dpi = 600)
+
+```
+
+## Module PCA approach
+
+```{r module pca}
+# Store results
+modulePcaModelsVax = list()
+modulePcaStatsVax = c()
+modulePcaPredictionsVax = c()
+modulePcaPlotDataVax = c()
+modulePcaVaxResponseStats = c()
+
+for (signatureSet in signatureSetsToUse) {
+  signatureName = paste0(signatureSet, collapse = "_")
+  
+  signatureStats_ = signatureStats[signatureStats$name %in% signatureSet,]
+  # subset to only the significant ones
+  signatureStats_ = dplyr::filter(signatureStats_, p.value.TC < 0.05)
+  
+  pctParent_ = pctModelCyTOF[signatureStats_$idxInTables, ]
+  
+  # Transpose data for PCA
+  pca_result <- prcomp(t(pctParent_), center = TRUE, scale. = FALSE)
+  pc1_scores <- pca_result$x[, 1]  # Extract first principal component
+  
+  # Create dataframe with PC1 scores
+  signatureScores = data.frame(sampleName = colnames(pctParent_), score = pc1_scores)
+  
+  # Merge with design data
+  data_ = merge(design, signatureScores, by = "sampleName")
+  data_ = dplyr::filter(data_, !is.na(abTiter_T3))
+  
+  # Fit model using PC1 as predictor
+  fit = glm(abTiter_T3 ~ score, data = dplyr::filter(data_, studyGroup == "TC") )
+  
+  fit2 = glm(abTiter_T3 ~ score*studyGroup, data = data_ )
+  group_differences = contrast(emtrends(fit2, ~ studyGroup, var = "score"), method = "pairwise")
+  
+  modulePcaModelsVax[[signatureName]] = fit
+  
+  # Extract slopes and significance
+  stats_ <- emtrends(fit, var = "score")
+  stats_ = test(stats_)
+  stats_$module = signatureName
+  stats_$p.value_different_slope_TC_vs_DS = as.data.frame(group_differences)$p.value
+  modulePcaStatsVax = rbind(modulePcaStatsVax, as.data.frame(stats_))
+  
+  # Compute predictions
+  data_$abTiter_T3_predicted = predict(fit, newdata = data_)
+  data_$delta = - data_$abTiter_T3_predicted + data_$abTiter_T3 # in the case of the AbTiter response it makes intuiively more sense
+  # to calculate the difference between the predicted and the actual value as actual - predicted. This way we get a negative value if the response is lower than predicted
+  data_$module = signatureName
+  modulePcaPlotDataVax = rbind(modulePcaPlotDataVax, data_)
+  
+  predictions_ <- emmeans(fit, ~ score, data = data_,
+                          at = list(score = seq(min(data_$score), max(data_$score), length.out = 50)) )
+  
+  predictions_ = as.data.frame(predictions_)
+  predictions_ <- predictions_ %>%
+    rename(abTiter_T3 = emmean) %>%
+    mutate(lower.CL = abTiter_T3 - 1.96 * SE,
+           upper.CL = abTiter_T3 + 1.96 * SE)
+  predictions_$studyGroup = "TC"
+  predictions_$module = signatureName
+
+  modulePcaPredictionsVax = rbind(modulePcaPredictionsVax, predictions_)  
+
+  # Residual analysis
+  residuals_summary <- summary(data_$delta[data_$studyGroup == "DS"])
+  rmse <- sqrt(mean(data_$delta[data_$studyGroup == "DS"]^2))
+
+  # Perform paired t-test between predicted and actual age
+  test_result_DS_predicted_vs_actual_abTiter = t.test(data_$abTiter_T3_predicted[data_$studyGroup == "DS"],
+                                                  data_$abTiter_T3[data_$studyGroup == "DS"], paired = TRUE)
+  
+  # Compare delta (predicted - actual age) between DS and TC
+  test_result_DS_vs_TC = wilcox.test(data_$delta[data_$studyGroup == "DS"],
+                                     data_$delta[data_$studyGroup == "TC"], paired = FALSE, exact = FALSE)
+  
+  # Store stats
+  modulePcaVaxResponseStats = rbind(modulePcaVaxResponseStats, 
+                         data.frame(module = signatureName,
+                                    studyGroup = "DS",
+                                    refGroup = "TC",
+                                    pValue_DS_predicted_vs_actual_abTiter_T3 = test_result_DS_predicted_vs_actual_abTiter$p.value, 
+                                    pValue_DS_vs_TC = test_result_DS_vs_TC$p.value,
+                                    formula = "AbTiter at T3: actual - predicted",
+                                    meanAbTiterDifference = mean(data_$delta[data_$studyGroup == "DS"]),
+                                    sdAbTiterDifference = sd(data_$delta[data_$studyGroup == "DS"]),
+                                    rmse = rmse
+                                    )
+                         )
+}
+
+# Write out module stats to an Excel file
+wb <- createWorkbook()
+
+addWorksheet(wb, sheetName = "DS vs TC diffs in modules")
+writeData(wb, sheet = "DS vs TC diffs in modules", x = dplyr::arrange(modulePcaVaxResponseStats, pValue_DS_vs_TC) )
+
+addWorksheet(wb, sheetName = "module stats")
+writeData(wb, sheet = "module stats", x = dplyr::arrange(modulePcaStatsVax, p.value) )
+
+addWorksheet(wb, sheetName = "signatures")
+writeData(wb, sheet = "signatures", x = signatureStatsVaxResponse)
+
+dir.create(file.path(resultsDir, "supervisedSignatures", "vaccine_response"), showWarnings = FALSE)
+saveWorkbook(wb, file = file.path(outputDir, "modules_pca_results.xlsx"), overwrite = TRUE)
+```
+
+### Visualizations
+
+```{r scatter plots for modules}
+
+# subset to only significant ones
+modulePredictions_ = dplyr::filter(modulePcaPredictionsVax, module %in% dplyr::filter(moduleStats, p.value < 0.05)$module )
+
+modulePredictions_$abTiter_T3[modulePredictions_$abTiter_T3 > 150] = 150
+modulePredictions_$abTiter_T3[modulePredictions_$abTiter_T3 < 0] = 0
+modulePredictions_$upper.CL[modulePredictions_$upper.CL > 150] = 150
+modulePredictions_$upper.CL[modulePredictions_$upper.CL < 0] = 0
+modulePredictions_$lower.CL[modulePredictions_$lower.CL < 0] = 0
+modulePredictions_$lower.CL[modulePredictions_$lower.CL > 150] = 150
+
+ggplot(modulePcaPlotDataVax) +
+    # add the prediction data
+    geom_ribbon(data = modulePredictions_, aes(x = score, ymin = lower.CL, ymax = upper.CL, fill = studyGroup), alpha = 0.2) +
+    geom_line(data = modulePredictions_, aes(x = score, y = abTiter_T3, color = studyGroup), linewidth = 1, linetype = 4) +
+    geom_point(aes(fill = studyGroup, x = score, y = abTiter_T3), color = "black", shape = 21, alpha = 0.5) + 
+    # additional settings
+    facet_wrap(~ module, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    # scale_fill_manual(values = c(colors$studyGroupShort, colors$studyGroupFit))  +
+    scale_color_manual(values = colors$studyGroupShort) +
+    labs(x = "pca1 score", y = "Ab Titer at T3", fill = "study group",
+         title = "Ab Titer as function of module score" ) +
+    guides(color = "none") +
+    theme(strip.text.x = element_text(size = 7))
+
+ggsave(file = file.path(outputDir, "modules_pca_scatter_plots.png"), width = 12, height = 5)
+
+
+myTest = function(x, y) {
+    wilcox.test(x, y, paired = FALSE, exact = FALSE)
+}
+
+printSignificance= function(x) {
+    if (x < 0.01) {
+      return("**")
+    } else if (x < 0.05) {
+      return("*")
+    } else if (x < 0.1) {
+      return("+")
+    } else {
+      return("ns")
+    }
+    # return(signif(x, digits = 3))
+  }
+  
+ggplot(modulePcaPlotDataVax, aes(x = studyGroup, y = delta, fill = studyGroup)) +
+    # boxes and jitter
+    geom_boxplot(color = "black", alpha = 0.5, outlier.shape = NA) +
+    geom_jitter(shape = 21, size = 2, color = "black", stroke = 0.5, position = position_jitterdodge(dodge.width = 0.75))  +
+    # significance
+    geom_signif(data = modulePcaPlotDataVax,
+                comparisons = list(c("DS", "TC")),
+                map_signif_level = printSignificance,
+                test = myTest) +
+    # additional settings
+    facet_wrap(~ module, scales = "free", ncol = nCols) +
+    theme_bw() +
+    scale_fill_manual(values = colors$studyGroupShort) + 
+    labs(x = "age", y = "actual vs predicted ab Titer response (actual - predicted)", fill = "study group",
+         title = "Differences between predicted and actual ab Titer" ) +
+    theme(strip.text.x = element_text(size = 7)) +
+    # expand y axis so that the significance markers are not cut off
+    scale_y_continuous(expand = expansion(mult = c(0.1, .2)))
+
+ggsave(file = file.path(outputDir, "modules_pca_boxplots.png"), width = 12, height = 5)
+
+modulePcaVaxResponseStats$abTiterInDS = ifelse(modulePcaVaxResponseStats$meanAbTiterDifference > 0 & modulePcaVaxResponseStats$pValue_DS_vs_TC <= 0.1, "up",
+                                        ifelse(modulePcaVaxResponseStats$meanAbTiterDifference < 0 & modulePcaVaxResponseStats$pValue_DS_vs_TC <= 0.1, "down",
+                                               "ns"))
+xlim = max(max(abs(modulePcaVaxResponseStats$meanAbTiterDifference)), 1)
+
+ggplot(modulePcaVaxResponseStats, aes(x = meanAbTiterDifference, y = -log10(pValue_DS_vs_TC))) +
+    geom_point(aes(fill = abTiterInDS), size = 3, shape = 21, alpha = 0.8) +
+    # guide lines
+    geom_hline(yintercept = -log10(0.1), linetype = 2, color = "grey50") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+    geom_text_repel(data = top_n(modulePcaVaxResponseStats, -5, pValue_DS_vs_TC), aes(label = module), 
+                      box.padding = 0.5, point.padding = 0.5, segment.color = 'grey50', size = 2) +
+    scale_fill_manual(values = colors$volcano) +
+    labs(x = "Ab titer response of DS (actual-predicted)", y = "-log10(p)", fill = "Ab Titer\nin DS",
+         title = "Mean ab titer response in DS compared to TC") +
+    theme_bw() +
+    xlim(-xlim, xlim)
+  
+ggsave(file = file.path(outputDir, "modules_pca_volcano.png"), width = 6, height = 5)
+
+
+```
