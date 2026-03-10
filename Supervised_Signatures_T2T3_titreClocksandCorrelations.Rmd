@@ -2354,3 +2354,423 @@ message("DS over/under bias volcano written to: ", bias_dir)
 
 
 ```
+
+
+## DS over/under prediction bias per subset (T2 TitreClock hits) 20 enero 2026
+```{r DS over/under prediction bias per subset (T2 TitreClock hits), message=FALSE, warning=FALSE}
+
+# ============================================================
+
+# Figure 2: DS over/under prediction bias per subset (T2 TitreClock hits)
+
+# Volcano: median(DS residual) vs -log10(BH-FDR)
+
+# Residuals: DS DiffTitre (predicted - observed) per subset (box + jitter)
+
+#
+
+# Model per subset:
+
+# TC fit: log2_titre ~ z_feature (TC-anchored z)
+
+# DS residual: DiffTitre = predicted - observed (log2)
+
+# Bias test: Wilcoxon signed-rank test vs 0 across DS residuals per subset
+
+# Multiple testing: BH-FDR across subsets
+
+#
+
+# Outputs:
+
+# <out_dir>/DS_over_under_bias_table_T2hits_figure_2.csv
+
+# <out_dir>/DS_residuals_long_per_subset_T2hits_figure_2.csv
+
+# <out_dir>/volcano_DS_over_under_bias_T2hits_figure_2.pdf
+
+# <out_dir>/DS_residuals_boxjitter_per_subset_T2hits_figure_2.pdf
+
+# ============================================================
+
+suppressPackageStartupMessages({
+library(readr)
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(ggrepel)
+})
+
+# -----------------------------
+
+# 0) CONFIG: I/O
+
+# -----------------------------
+
+tc_mat_path <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Unfiltered/T2_Ab_titre/TitreClock/raw_T1_tc_matrix_T2hits.csv"
+ds_mat_path <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Unfiltered/T2_Ab_titre/TitreClock/raw_T1_ds_matrix_T2hits.csv"
+
+t2_titre_path <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T2_titre_linearRegression/CHECK_T2_titre_mapping_Chronological_model.csv"
+
+out_dir <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/Figure_2/T2_TitreClock_Volcano_Over_under_analysis"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# -----------------------------
+
+# 1) Helpers
+
+# -----------------------------
+
+stop_with_report <- function(msg, df) {
+out <- file.path(out_dir, "ERROR_report_figure_2.csv")
+tryCatch(write_csv(df, out), error = function(e) NULL)
+stop(msg, "\nWrote report to: ", out)
+}
+
+safe_ggsave_pdf <- function(path, plot, w, h) {
+ggsave(filename = path, plot = plot, width = w, height = h, units = "in",
+device = cairo_pdf, dpi = 300, limitsize = FALSE)
+}
+
+# Robust read: first col named 'feature', remaining columns are sampleNames
+
+read_feature_matrix <- function(path) {
+if (!file.exists(path)) stop("Missing matrix file: ", path)
+df <- read_csv(path, show_col_types = FALSE)
+if (!("feature" %in% names(df))) stop("Matrix must include first column named 'feature': ", basename(path))
+feat <- df$feature
+if (any(is.na(feat)) || any(feat == "")) stop("Found missing/blank feature names in: ", basename(path))
+mat <- as.matrix(df %>% select(-feature))
+storage.mode(mat) <- "numeric"
+rownames(mat) <- as.character(feat)
+if (is.null(colnames(mat)) || any(colnames(mat) == "")) stop("Matrix has missing sampleName column headers: ", basename(path))
+mat
+}
+
+# -----------------------------
+
+# 2) Read inputs
+
+# -----------------------------
+
+mat_tc_raw <- read_feature_matrix(tc_mat_path)
+mat_ds_raw <- read_feature_matrix(ds_mat_path)
+
+t2_tbl <- read_csv(t2_titre_path, show_col_types = FALSE) %>%
+mutate(
+Group      = as.character(Group),
+sampleName = as.character(sampleName),
+khorLabId  = as.character(khorLabId),
+log2_titre = as.numeric(log2_titre)
+)
+
+need_cols <- c("Group","sampleName","log2_titre")
+if (!all(need_cols %in% names(t2_tbl))) {
+stop("T2 titre file missing required columns. Need: ", paste(need_cols, collapse = ", "))
+}
+
+# Source-of-truth titre map per sampleName
+
+titre_by_sample <- t2_tbl %>%
+select(sampleName, Group, log2_titre) %>%
+distinct(sampleName, .keep_all = TRUE)
+
+# -----------------------------
+
+# 3) Align samples (intersection with titre table)
+
+# -----------------------------
+
+tc_samples_titre <- titre_by_sample %>% filter(Group == "TC") %>% pull(sampleName) %>% unique()
+ds_samples_titre <- titre_by_sample %>% filter(Group == "DS") %>% pull(sampleName) %>% unique()
+
+tc_cols <- intersect(colnames(mat_tc_raw), tc_samples_titre)
+ds_cols <- intersect(colnames(mat_ds_raw), ds_samples_titre)
+
+if (length(tc_cols) < 8) {
+stop("Too few TC samples to fit per-subset models stably (n < 8). Found n = ", length(tc_cols), ".")
+}
+if (length(ds_cols) < 1) {
+stop("No DS samples found after intersecting DS matrix columns with T2 titre table.")
+}
+
+# Keep only those aligned columns
+
+mat_tc <- mat_tc_raw[, tc_cols, drop = FALSE]
+mat_ds <- mat_ds_raw[, ds_cols, drop = FALSE]
+
+# Feature intersection safety (should match, but do not assume)
+
+common_feats <- intersect(rownames(mat_tc), rownames(mat_ds))
+if (length(common_feats) == 0) stop("TC and DS matrices share 0 features after intersection.")
+mat_tc <- mat_tc[common_feats, , drop = FALSE]
+mat_ds <- mat_ds[common_feats, , drop = FALSE]
+
+# -----------------------------
+
+# 4) TC-anchored z-scoring (drop sd<=0), DS NA->0
+
+# -----------------------------
+
+mu_tc <- apply(mat_tc, 1, mean, na.rm = TRUE)
+sd_tc <- apply(mat_tc, 1, sd,   na.rm = TRUE)
+
+keep_sd <- which(is.finite(sd_tc) & sd_tc > 0)
+if (length(keep_sd) == 0) stop("All features have sd=0/NA in TC; cannot z-score.")
+
+mat_tc <- mat_tc[keep_sd, , drop = FALSE]
+mat_ds <- mat_ds[rownames(mat_tc), , drop = FALSE]
+mu_tc  <- mu_tc[keep_sd]
+sd_tc  <- sd_tc[keep_sd]
+
+z_tc <- sweep(sweep(mat_tc, 1, mu_tc, `-`), 1, sd_tc, `/`)
+z_ds <- sweep(sweep(mat_ds, 1, mu_tc, `-`), 1, sd_tc, `/`)
+if (anyNA(z_ds)) z_ds[is.na(z_ds)] <- 0
+
+# -----------------------------
+
+# 5) Per-feature TC fit -> DS residuals -> bias test
+
+# -----------------------------
+
+# Build quick lookup vectors for titres
+
+titre_tc <- titre_by_sample %>% filter(Group == "TC") %>% select(sampleName, log2_titre)
+titre_ds <- titre_by_sample %>% filter(Group == "DS") %>% select(sampleName, log2_titre)
+
+# Sanity: confirm we have titres for used samples
+
+miss_tc_tit <- setdiff(tc_cols, titre_tc$sampleName)
+miss_ds_tit <- setdiff(ds_cols, titre_ds$sampleName)
+if (length(miss_tc_tit) > 0) stop_with_report("Some TC samples in matrix missing titre mapping.", tibble(sampleName = miss_tc_tit))
+if (length(miss_ds_tit) > 0) stop_with_report("Some DS samples in matrix missing titre mapping.", tibble(sampleName = miss_ds_tit))
+
+res_list <- lapply(rownames(z_tc), function(feat) {
+
+# TC fit data
+
+df_tc <- tibble(
+sampleName = colnames(z_tc),
+x = as.numeric(z_tc[feat, ])
+) %>%
+left_join(titre_tc, by = "sampleName") %>%
+filter(is.finite(x), is.finite(log2_titre))
+
+# Require stability
+
+if (nrow(df_tc) < 8) {
+return(tibble(
+subset = feat,
+n_TC = nrow(df_tc),
+slope_TC = NA_real_, intercept_TC = NA_real_,
+n_DS = NA_integer_,
+median_Diff_DS = NA_real_,
+p_DS_bias = NA_real_
+))
+}
+
+fit <- lm(log2_titre ~ x, data = df_tc)
+
+# DS residuals
+
+df_ds <- tibble(
+sampleName = colnames(z_ds),
+x = as.numeric(z_ds[feat, ])
+) %>%
+left_join(titre_ds, by = "sampleName") %>%
+filter(is.finite(x), is.finite(log2_titre))
+
+if (nrow(df_ds) == 0) {
+return(tibble(
+subset = feat,
+n_TC = nrow(df_tc),
+slope_TC = unname(coef(fit)[2]),
+intercept_TC = unname(coef(fit)[1]),
+n_DS = 0L,
+median_Diff_DS = NA_real_,
+p_DS_bias = NA_real_
+))
+}
+
+pred <- predict(fit, newdata = df_ds)
+diff <- pred - df_ds$log2_titre  # >0 overpredicts, <0 underpredicts
+
+p_bias <- tryCatch(wilcox.test(diff, mu = 0)$p.value, error = function(e) NA_real_)
+
+tibble(
+subset = feat,
+n_TC = nrow(df_tc),
+slope_TC = unname(coef(fit)[2]),
+intercept_TC = unname(coef(fit)[1]),
+n_DS = nrow(df_ds),
+median_Diff_DS = median(diff, na.rm = TRUE),
+p_DS_bias = p_bias
+)
+})
+
+bias_tbl <- bind_rows(res_list) %>%
+mutate(
+FDR_BH = p.adjust(ifelse(is.finite(p_DS_bias), p_DS_bias, NA_real_), method = "BH"),
+neglogFDR = -log10(pmax(FDR_BH, 1e-300)),
+Direction = case_when(
+is.finite(median_Diff_DS) & median_Diff_DS > 0 ~ "Overpredicts DS",
+is.finite(median_Diff_DS) & median_Diff_DS < 0 ~ "Underpredicts DS",
+TRUE ~ NA_character_
+)
+) %>%
+filter(!is.na(Direction))
+
+# Write table
+
+write_csv(bias_tbl, file.path(out_dir, "DS_over_under_bias_table_T2hits_figure_2.csv"))
+
+# -----------------------------
+
+# 6) Volcano plot (label ALL features; adjust later if crowded)
+
+# -----------------------------
+
+pal_bias <- c("Overpredicts DS" = "#1b9e77", "Underpredicts DS" = "#d95f02")
+
+p_bias <- ggplot(bias_tbl, aes(x = median_Diff_DS, y = neglogFDR, color = Direction)) +
+geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
+geom_vline(xintercept = 0, linetype = 2, color = "grey65") +
+geom_point(size = 2.8, alpha = 0.95) +
+ggrepel::geom_text_repel(
+aes(label = subset),
+size = 5.2, max.overlaps = Inf, show.legend = FALSE,
+box.padding = 0.45, point.padding = 0.25,
+force = 2.0, force_pull = 0.6,
+min.segment.length = 0,
+segment.size = 0.25,
+seed = 1
+) +
+scale_color_manual(values = pal_bias, name = NULL, na.translate = FALSE, drop = TRUE) +
+labs(
+title = "Figure 2: DS bias per subset using TC-trained prediction (T2 TitreClock hits)",
+subtitle = "x = median(predicted_T2_TCfit − observed_T2) in DS; y = −log10(BH-FDR); dashed line = FDR 0.05",
+x = "Median DiffTitre in DS (log2)",
+y = expression(-log[10]*"(BH-FDR)")
+) +
+theme_classic(base_size = 12) +
+theme(plot.title.position = "plot") +
+coord_cartesian(clip = "off")
+
+safe_ggsave_pdf(
+file.path(out_dir, "volcano_DS_over_under_bias_T2hits_figure_2.pdf"),
+p_bias, w = 13, h = 8.5
+)
+
+# -----------------------------
+
+# 7) Residuals long table + DS box/jitter per subset
+
+# -----------------------------
+
+resid_long <- bind_rows(lapply(rownames(z_tc), function(feat) {
+
+# TC fit
+
+df_tc <- tibble(sampleName = colnames(z_tc), x = as.numeric(z_tc[feat, ])) %>%
+left_join(titre_tc, by = "sampleName") %>%
+filter(is.finite(x), is.finite(log2_titre))
+if (nrow(df_tc) < 8) return(tibble())
+
+fit <- lm(log2_titre ~ x, data = df_tc)
+
+# DS residuals
+
+df_ds <- tibble(sampleName = colnames(z_ds), x = as.numeric(z_ds[feat, ])) %>%
+left_join(titre_ds, by = "sampleName") %>%
+filter(is.finite(x), is.finite(log2_titre))
+if (nrow(df_ds) == 0) return(tibble())
+
+pred <- predict(fit, newdata = df_ds)
+
+tibble(
+subset = feat,
+sampleName = df_ds$sampleName,
+DiffTitre = pred - df_ds$log2_titre
+)
+}))
+
+# Keep only subsets that were actually plotted (Direction != NA)
+
+resid_long <- resid_long %>% filter(subset %in% bias_tbl$subset)
+
+write_csv(resid_long, file.path(out_dir, "DS_residuals_long_per_subset_T2hits_figure_2.csv"))
+
+# Plot residual distributions
+
+y_min <- min(resid_long$DiffTitre, na.rm = TRUE)
+y_max <- max(resid_long$DiffTitre, na.rm = TRUE)
+y_rng <- y_max - y_min
+if (!is.finite(y_rng) || y_rng <= 0) y_rng <- 1
+
+p_resid <- ggplot(resid_long, aes(x = subset, y = DiffTitre)) +
+geom_boxplot(width = 0.55, alpha = 0.90, outlier.shape = NA, colour = "black", fill = "white") +
+geom_jitter(width = 0.12, size = 2.2, alpha = 0.85, colour = "black") +
+geom_hline(yintercept = 0, linetype = 2, colour = "grey40") +
+coord_cartesian(ylim = c(y_min, y_max + 0.14 * y_rng), clip = "off") +
+labs(
+title = "Figure 2: DS residuals per subset using TC-trained prediction (T2 TitreClock hits)",
+x = NULL,
+y = "DiffTitre (predicted − observed, log2)"
+) +
+theme_classic(base_size = 14) +
+theme(
+legend.position = "none",
+plot.title.position = "plot",
+axis.text.x = element_text(angle = 45, hjust = 1)
+)
+
+safe_ggsave_pdf(
+file.path(out_dir, "DS_residuals_boxjitter_per_subset_T2hits_figure_2.pdf"),
+p_resid, w = 13, h = 8.5
+)
+
+message("DONE: Figure 2 DS over/under volcano + residuals written to: ", out_dir)
+
+# -----------------------------
+
+# 8) Volcano plot (label ONLY FDR<0.05; stronger repel) 
+
+# -----------------------------
+
+
+label_tbl <- bias_tbl %>% filter(is.finite(FDR_BH) & FDR_BH < 0.05)
+
+p_bias <- ggplot(bias_tbl, aes(x = median_Diff_DS, y = neglogFDR, color = Direction)) +
+  geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
+  geom_vline(xintercept = 0, linetype = 2, color = "grey65") +
+  geom_point(size = 2.8, alpha = 0.95) +
+  ggrepel::geom_text_repel(
+    data = label_tbl,
+    aes(label = subset),
+    size = 5.2, max.overlaps = Inf, show.legend = FALSE,
+    box.padding = 0.70,         # was 0.45 (more whitespace around labels)
+    point.padding = 0.35,       # was 0.25 (push labels away from points)
+    force = 3.5,                # was 2.0  (stronger repel)
+    force_pull = 0.4,           # was 0.6  (less "pull back" toward point)
+    min.segment.length = 0,
+    segment.size = 0.25,
+    seed = 1
+  ) +
+  scale_color_manual(values = pal_bias, name = NULL, na.translate = FALSE, drop = TRUE) +
+  labs(
+    title = "Figure 2: DS bias per subset using TC-trained prediction (T2 TitreClock hits)",
+    subtitle = "x = median(predicted_T2_TCfit − observed_T2) in DS; y = −log10(BH-FDR); dashed line = FDR 0.05",
+    x = "Median DiffTitre in DS (log2)",
+    y = expression(-log[10]*"(BH-FDR)")
+  ) +
+  theme_classic(base_size = 12) +
+  theme(plot.title.position = "plot") +
+  coord_cartesian(clip = "off")
+
+safe_ggsave_pdf(
+  file.path(out_dir, "volcano_DS_over_under_bias_T2hits_fdr_sig_only_figure_2.pdf"),
+  p_bias, w = 13, h = 8.5
+)
+
+
+```

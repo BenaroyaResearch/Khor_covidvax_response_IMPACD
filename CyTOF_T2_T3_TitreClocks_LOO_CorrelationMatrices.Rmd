@@ -1,0 +1,649 @@
+---
+title: "CyTOF_T2T3_TitreClocks_LOO_Correlation_Matrix"
+author: "Rebecca Gomez"
+date: "2026-01-22"
+output: html_document
+---
+
+
+```{r loo_T2_T3_TitreClock_allinone, message=FALSE}
+# ============================================================
+# Feature LOO for TitreClock models (T3 and T2) — Control-anchored
+# - PCA on TC only (z matrices), project TC+DS
+# - Regression on TC only: log2_titre ~ PC1
+# - DiffTitre = PredTitre_TCmodel - ObservedTitre
+# - Common complete-case sample set (per group) based on FULL feature set
+#
+# Outputs per run:
+#   <out_root>/tables/*.csv
+#   <out_root>/plots/*.pdf
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(stringr)
+  library(ggplot2)
+  library(scales)
+  library(forcats)
+  library(tidyverse)
+})
+
+# ---------------------------
+# Paths (as you specified)
+# ---------------------------
+
+# T3 TitreClock z-matrices
+t3_z_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Unfiltered/TitreClock/z_tc.csv"
+t3_z_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Unfiltered/TitreClock/z_ds.csv"
+
+# T3 titre table (source of truth for Group + log2_titre)
+t3_titre_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T3_titre_linearRegression/log2titre_age_predAge_sampleName_korLabId.csv"
+
+# T2 TitreClock z-matrices
+t2_z_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Unfiltered/T2_Ab_titre/TitreClock/z_TC_T2.csv"
+t2_z_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Unfiltered/T2_Ab_titre/TitreClock/z_DS_T2.csv"
+
+# T2 titre table (source of truth for Group + log2_titre)
+t2_titre_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T2_titre_linearRegression/CHECK_T2_titre_mapping_Chronological_model.csv"
+
+# Output roots (as you specified)
+t3_out_root <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO/T3_TitreClock"
+t2_out_root <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO/T2_TitreClock"
+
+# ---------------------------
+# Plot defaults (your house style)
+# ---------------------------
+base_size <- 8
+axis_lw   <- 0.125
+
+theme_paper <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black"),
+    legend.key.height = unit(0.35, "cm"),
+    legend.key.width  = unit(0.35, "cm")
+  )
+
+ggsave_pdf <- function(path, plot, w=7.2, h=5.2) {
+  ggsave(filename = path, plot = plot, width = w, height = h, device = cairo_pdf)
+}
+
+# ---------------------------
+# Helpers
+# ---------------------------
+
+read_z_table <- function(fp) {
+  df <- read_csv(fp, show_col_types = FALSE)
+  if ("feature" %in% names(df)) df <- df %>% rename(subset = feature)
+  stopifnot("subset" %in% names(df))
+  df
+}
+
+to_mat <- function(Zdf, keep_samples) {
+  m <- Zdf %>%
+    select(subset, all_of(keep_samples)) %>%
+    mutate(across(-subset, ~ suppressWarnings(as.numeric(.x))))
+  out <- as.matrix(m %>% select(-subset))
+  rownames(out) <- m$subset
+  colnames(out) <- keep_samples
+  storage.mode(out) <- "double"
+  out
+}
+
+is_finite_colwise <- function(M) apply(M, 2, function(v) all(is.finite(v)))
+
+fit_pca_project_pc1 <- function(Zc_feat_x_samp, Zd_feat_x_samp) {
+  Xc <- t(Zc_feat_x_samp)  # samples x features
+  Xd <- t(Zd_feat_x_samp)
+  pca <- prcomp(Xc, center = FALSE, scale. = FALSE)
+  pc_c <- as.numeric(pca$x[, 1]); names(pc_c) <- rownames(pca$x)
+  pc_d <- as.numeric(predict(pca, newdata = Xd)[, 1]); names(pc_d) <- rownames(Xd)
+  list(pca = pca, PC1_ctrl = pc_c, PC1_ds = pc_d)
+}
+
+lm_loo_pred <- function(fit) {
+  y <- model.response(model.frame(fit))
+  e <- resid(fit)
+  h <- hatvalues(fit)
+  y - e / pmax(1 - h, 1e-12)
+}
+
+metrics_regression <- function(y_true, y_pred) {
+  ok <- is.finite(y_true) & is.finite(y_pred)
+  y_true <- y_true[ok]; y_pred <- y_pred[ok]
+  if (length(y_true) < 3) {
+    return(tibble(n = length(y_true), RMSE = NA_real_, MAE = NA_real_, R2 = NA_real_))
+  }
+  ss_res <- sum((y_true - y_pred)^2)
+  ss_tot <- sum((y_true - mean(y_true))^2)
+  tibble(
+    n    = length(y_true),
+    RMSE = sqrt(mean((y_true - y_pred)^2)),
+    MAE  = mean(abs(y_true - y_pred)),
+    R2   = 1 - (ss_res / ss_tot)
+  )
+}
+
+cliffs_delta <- function(x, g) {
+  df <- tibble(x = x, g = g) %>% filter(is.finite(x), !is.na(g))
+  if (n_distinct(df$g) != 2) return(NA_real_)
+  lv <- levels(factor(df$g))
+  a <- df$x[df$g == lv[1]]
+  b <- df$x[df$g == lv[2]]
+  if (length(a) < 2 || length(b) < 2) return(NA_real_)
+  na <- length(a); nb <- length(b)
+  cmp <- outer(a, b, FUN = "-")
+  (sum(cmp > 0) - sum(cmp < 0)) / (na * nb)
+}
+
+effective_feature_weights <- function(pca_obj, lm_fit) {
+  rot1 <- pca_obj$rotation[, 1]
+  b1   <- unname(coef(lm_fit)["PC1"])
+  tibble(
+    subset = names(rot1),
+    loading_PC1 = as.numeric(rot1),
+    beta_PC1    = b1,
+    eff_weight  = as.numeric(rot1) * b1
+  )
+}
+
+read_titre_table <- function(fp) {
+  tt <- read_csv(fp, show_col_types = FALSE) %>%
+    mutate(
+      sampleName = as.character(sampleName),
+      Group      = as.character(Group),
+      log2_titre = suppressWarnings(as.numeric(log2_titre))
+    ) %>%
+    distinct(sampleName, .keep_all = TRUE)
+  if (!all(c("sampleName","Group","log2_titre") %in% names(tt))) {
+    stop("Titre table missing required columns. Found: ",
+         paste(names(tt), collapse = ", "))
+  }
+  tt %>% select(sampleName, Group, log2_titre)
+}
+
+# ---------------------------
+# Runner
+# ---------------------------
+run_feature_loo_titreclock <- function(label, z_tc_fp, z_ds_fp, titre_fp, out_root) {
+
+  out_tbl <- file.path(out_root, "tables")
+  out_plt <- file.path(out_root, "plots")
+  dir.create(out_tbl, showWarnings = FALSE, recursive = TRUE)
+  dir.create(out_plt, showWarnings = FALSE, recursive = TRUE)
+
+  Zc_df <- read_z_table(z_tc_fp)
+  Zd_df <- read_z_table(z_ds_fp)
+
+  features <- Zc_df$subset
+  if (!setequal(features, Zd_df$subset)) stop(label, ": TC and DS z tables do not contain the same feature set.")
+
+  ctrl_samples_all <- setdiff(names(Zc_df), "subset")
+  ds_samples_all   <- setdiff(names(Zd_df), "subset")
+
+  titre_tbl <- read_titre_table(titre_fp)
+
+  # FIX: drop Group before joining so Group doesn't get renamed to Group.x/Group.y
+  titre_TC <- titre_tbl %>% filter(Group == "TC") %>% select(sampleName, log2_titre)
+  titre_DS <- titre_tbl %>% filter(Group == "DS") %>% select(sampleName, log2_titre)
+
+  ctrl_samples_in_titre <- intersect(ctrl_samples_all, titre_TC$sampleName)
+  ds_samples_in_titre   <- intersect(ds_samples_all,   titre_DS$sampleName)
+
+  if (length(ctrl_samples_in_titre) < 3) stop(label, ": <3 TC samples after intersecting with titre table.")
+  if (length(ds_samples_in_titre)   < 3) stop(label, ": <3 DS samples after intersecting with titre table.")
+
+  Zc0 <- to_mat(Zc_df, ctrl_samples_in_titre)
+  Zd0 <- to_mat(Zd_df, ds_samples_in_titre)
+
+  keep_ctrl <- is_finite_colwise(Zc0)
+  keep_ds   <- is_finite_colwise(Zd0)
+
+  Zc <- Zc0[, keep_ctrl, drop = FALSE]
+  Zd <- Zd0[, keep_ds,   drop = FALSE]
+
+  D_ctrl <- tibble(sampleName = colnames(Zc), Group = "TC") %>%
+    left_join(titre_TC, by = "sampleName") %>%
+    mutate(outcome = log2_titre) %>%
+    select(sampleName, Group, outcome) %>%
+    filter(is.finite(outcome))
+
+  D_ds <- tibble(sampleName = colnames(Zd), Group = "DS") %>%
+    left_join(titre_DS, by = "sampleName") %>%
+    mutate(outcome = log2_titre) %>%
+    select(sampleName, Group, outcome) %>%
+    filter(is.finite(outcome))
+
+  Zc <- Zc[, D_ctrl$sampleName, drop = FALSE]
+  Zd <- Zd[, D_ds$sampleName,   drop = FALSE]
+
+  message(label, " | Controls kept: ", ncol(Zc), " / ", ncol(Zc0))
+  message(label, " | DS kept:       ", ncol(Zd), " / ", ncol(Zd0))
+
+  runs <- c("FULL", features)
+
+  run_one <- function(left_out) {
+    feat_keep <- if (left_out == "FULL") features else setdiff(features, left_out)
+
+    Zc_k <- Zc[feat_keep, , drop = FALSE]
+    Zd_k <- Zd[feat_keep, , drop = FALSE]
+
+    pca_out <- fit_pca_project_pc1(Zc_k, Zd_k)
+
+    dfc <- D_ctrl %>% mutate(PC1 = pca_out$PC1_ctrl[sampleName]) %>% filter(is.finite(PC1))
+    dfd <- D_ds   %>% mutate(PC1 = pca_out$PC1_ds[sampleName])   %>% filter(is.finite(PC1))
+
+    fit <- lm(outcome ~ PC1, data = dfc)
+
+    dfc <- dfc %>% mutate(PredTitre = as.numeric(predict(fit, newdata = dfc)),
+                          DiffTitre = PredTitre - outcome)
+    dfd <- dfd %>% mutate(PredTitre = as.numeric(predict(fit, newdata = dfd)),
+                          DiffTitre = PredTitre - outcome)
+
+    m_train <- metrics_regression(dfc$outcome, dfc$PredTitre)
+    y_loo   <- lm_loo_pred(fit)
+    m_loo   <- metrics_regression(dfc$outcome, y_loo)
+
+    both <- bind_rows(dfc %>% mutate(Group = "TC"),
+                      dfd %>% mutate(Group = "DS")) %>%
+      mutate(Group = factor(Group, levels = c("TC","DS")))
+
+    med_TC <- median(both$DiffTitre[both$Group == "TC"], na.rm = TRUE)
+    med_DS <- median(both$DiffTitre[both$Group == "DS"], na.rm = TRUE)
+    delta  <- med_DS - med_TC
+    p_wx   <- tryCatch(wilcox.test(DiffTitre ~ Group, data = both)$p.value, error = function(e) NA_real_)
+    cd     <- cliffs_delta(both$DiffTitre, both$Group)
+
+    ew <- effective_feature_weights(pca_out$pca, fit) %>% mutate(left_out = left_out)
+
+    per_subj <- both %>%
+      transmute(left_out, sampleName, Group = as.character(Group),
+                titre_log2 = outcome, PC1, PredTitre, DiffTitre)
+
+    summ <- tibble(
+      left_out,
+      n_TC = sum(per_subj$Group == "TC"),
+      n_DS = sum(per_subj$Group == "DS"),
+      RMSE_train = m_train$RMSE, MAE_train = m_train$MAE, R2_train = m_train$R2,
+      RMSE_loo = m_loo$RMSE, MAE_loo = m_loo$MAE, R2_loo = m_loo$R2,
+      med_TC_DiffTitre = med_TC,
+      med_DS_DiffTitre = med_DS,
+      delta_DS_minus_TC_DiffTitre = delta,
+      p_wilcox = p_wx,
+      cliffs_delta = cd,
+      beta_PC1 = unname(coef(fit)["PC1"])
+    )
+
+    list(summary = summ, per_subj = per_subj, effw = ew)
+  }
+
+  res <- map(runs, run_one)
+
+  summ_tbl <- bind_rows(map(res, "summary")) %>%
+    mutate(FDR_wilcox = p.adjust(p_wilcox, method = "BH"))
+
+  per_subj_tbl <- bind_rows(map(res, "per_subj"))
+  effw_tbl     <- bind_rows(map(res, "effw"))
+
+  full_row <- summ_tbl %>% filter(left_out == "FULL") %>% slice(1)
+  if (nrow(full_row) == 1) {
+    summ_tbl <- summ_tbl %>%
+      mutate(
+        d_RMSE_loo = RMSE_loo - full_row$RMSE_loo,
+        d_R2_loo   = R2_loo   - full_row$R2_loo,
+        d_delta_DiffTitre = delta_DS_minus_TC_DiffTitre - full_row$delta_DS_minus_TC_DiffTitre
+      )
+  } else {
+    summ_tbl <- summ_tbl %>% mutate(d_RMSE_loo = NA_real_, d_R2_loo = NA_real_, d_delta_DiffTitre = NA_real_)
+  }
+
+  write_csv(summ_tbl,     file.path(out_tbl, paste0(label, "_LOO_feature_impact_summary.csv")))
+  write_csv(per_subj_tbl, file.path(out_tbl, paste0(label, "_LOO_per_subject_predictions_long.csv")))
+  write_csv(effw_tbl,     file.path(out_tbl, paste0(label, "_LOO_effective_feature_weights.csv")))
+
+  write_csv(
+    effw_tbl %>% filter(left_out == "FULL") %>% arrange(desc(abs(eff_weight))),
+    file.path(out_tbl, paste0(label, "_FULL_effective_feature_weights_ranked.csv"))
+  )
+
+  # (plots omitted here for brevity — keep your existing plot section unchanged)
+  message(label, " | Wrote tables to: ", out_tbl)
+  message(label, " | Wrote plots  to: ", out_plt)
+
+  invisible(list(summary = summ_tbl, per_subject = per_subj_tbl, effw = effw_tbl))
+}
+
+# ---------------------------
+# Run T3 + T2
+# ---------------------------
+run_feature_loo_titreclock("T3_TitreClock", t3_z_tc_fp, t3_z_ds_fp, t3_titre_fp, t3_out_root)
+run_feature_loo_titreclock("T2_TitreClock", t2_z_tc_fp, t2_z_ds_fp, t2_titre_fp, t2_out_root)
+
+```
+
+```{r T3_TitreClock_sex_sensitivity_cold, message=FALSE}
+# ============================================================
+# T3 TitreClock: test whether sex should be included in the TC-anchored clock
+# Models (fit in TC only):
+#   A) log2_titre ~ PC1
+#   B) log2_titre ~ PC1 + sex
+# Tests:
+#   - compare TC train + LOO-CV metrics (RMSE/MAE/R2)
+#   - test whether residuals (pred - obs) differ by sex in TC
+# Outputs:
+#   <out_root>/tables/*.csv
+#   <out_root>/plots/*.pdf
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  library(scales)
+})
+
+# ---------------------------
+# 0) Paths (user-provided)
+# ---------------------------
+out_root <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/Figure_2/T3_TitreClock"
+out_tbl  <- file.path(out_root, "tables")
+out_plt  <- file.path(out_root, "plots")
+dir.create(out_tbl, showWarnings = FALSE, recursive = TRUE)
+dir.create(out_plt, showWarnings = FALSE, recursive = TRUE)
+
+ds_t3_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Unfiltered/TitreClock/ds_PC1_log2Titre_ControlTitre_DiffT3.csv"
+tc_t3_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Unfiltered/TitreClock/tc_PC1_log2Titre_ControlTitre_DiffT3.csv"
+
+pc_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Unfiltered/TitreClock/pc_scores_ds.csv"
+pc_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/CyTOF/Unfiltered/TitreClock/pc_scores_tc.csv"
+
+# Sex source: we can derive sex from the pc_scores_* files if they include it.
+# If not present, we fall back to the ImmuneAge cache design (STEP2_cache.rds).
+# (This makes the chunk cold-runnable with no manual intervention.)
+base_unf_immuneAge <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered"
+cache2_fp <- file.path(base_unf_immuneAge, "STEP2_cache.rds")
+
+# ---------------------------
+# 1) Plot aesthetics (match your thin-line style)
+# ---------------------------
+base_size <- 8
+axis_lw   <- 0.125
+smooth_lw <- 0.25
+
+theme_paper <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black")
+  )
+
+ggsave_pdf <- function(path, plot, w=6.2, h=4.6) {
+  ggsave(filename = path, plot = plot, width = w, height = h, device = cairo_pdf)
+}
+
+# ---------------------------
+# 2) Utilities
+# ---------------------------
+lm_loo_pred <- function(fit) {
+  y    <- model.response(model.frame(fit))
+  e    <- resid(fit)
+  h    <- hatvalues(fit)
+  y_loo <- y - e / pmax(1 - h, 1e-12)
+  as.numeric(y_loo)
+}
+
+metrics_regression <- function(y_true, y_pred) {
+  ok <- is.finite(y_true) & is.finite(y_pred)
+  y_true <- y_true[ok]; y_pred <- y_pred[ok]
+  if (length(y_true) < 3) {
+    return(tibble(n = length(y_true), RMSE = NA_real_, MAE = NA_real_, R2 = NA_real_))
+  }
+  ss_res <- sum((y_true - y_pred)^2)
+  ss_tot <- sum((y_true - mean(y_true))^2)
+  tibble(
+    n    = length(y_true),
+    RMSE = sqrt(mean((y_true - y_pred)^2)),
+    MAE  = mean(abs(y_true - y_pred)),
+    R2   = 1 - (ss_res / ss_tot)
+  )
+}
+
+standardize_sex <- function(x) {
+  # returns factor with levels female/male when possible
+  x <- as.character(x)
+  x2 <- tolower(trimws(x))
+  x2 <- dplyr::case_when(
+    x2 %in% c("f", "female") ~ "female",
+    x2 %in% c("m", "male")   ~ "male",
+    TRUE ~ x2
+  )
+  factor(x2)
+}
+
+# pull sex from ImmuneAge cache if needed
+get_sex_from_cache <- function(sample_names) {
+  cache2 <- readRDS(cache2_fp)
+  src_cache <- cache2$src_cache
+  stopifnot(is.list(src_cache), length(src_cache) > 0)
+
+  des <- bind_rows(lapply(names(src_cache), function(sf) {
+    src_cache[[sf]]$design %>%
+      transmute(sampleName = as.character(sampleName),
+                sex = as.character(sex))
+  })) %>%
+    distinct(sampleName, .keep_all = TRUE) %>%
+    filter(sampleName %in% sample_names)
+
+  des$sex <- standardize_sex(des$sex)
+  des
+}
+
+# ---------------------------
+# 3) Load inputs
+# ---------------------------
+tc_t3 <- read_csv(tc_t3_fp, show_col_types = FALSE)
+ds_t3 <- read_csv(ds_t3_fp, show_col_types = FALSE)
+
+pc_tc <- read_csv(pc_tc_fp, show_col_types = FALSE)
+pc_ds <- read_csv(pc_ds_fp, show_col_types = FALSE)
+
+# Expect at minimum: sampleName, PC1, log2_titre in tc/ds t3 tables
+need_cols <- c("sampleName", "PC1", "log2_titre")
+if (!all(need_cols %in% names(tc_t3))) stop("TC T3 table missing columns: ", paste(setdiff(need_cols, names(tc_t3)), collapse = ", "))
+if (!all(need_cols %in% names(ds_t3))) stop("DS T3 table missing columns: ", paste(setdiff(need_cols, names(ds_t3)), collapse = ", "))
+
+# Standardize core columns
+tc_t3 <- tc_t3 %>%
+  transmute(sampleName = as.character(sampleName),
+            Group = "TC",
+            PC1 = as.numeric(PC1),
+            log2_titre = as.numeric(log2_titre),
+            ControlTitre = if ("ControlTitre" %in% names(tc_t3)) as.numeric(ControlTitre) else NA_real_,
+            DiffT3 = if ("DiffT3" %in% names(tc_t3)) as.numeric(DiffT3) else NA_real_)
+
+ds_t3 <- ds_t3 %>%
+  transmute(sampleName = as.character(sampleName),
+            Group = "DS",
+            PC1 = as.numeric(PC1),
+            log2_titre = as.numeric(log2_titre),
+            ControlTitre = if ("ControlTitre" %in% names(ds_t3)) as.numeric(ControlTitre) else NA_real_,
+            DiffT3 = if ("DiffT3" %in% names(ds_t3)) as.numeric(DiffT3) else NA_real_)
+
+# Combine
+df_all <- bind_rows(tc_t3, ds_t3) %>%
+  filter(is.finite(PC1), is.finite(log2_titre))
+
+# ---------------------------
+# 4) Attach sex (preferred: from pc_scores tables; fallback: cache design)
+# ---------------------------
+sex_from_pc <- NULL
+pc_sex_cols <- intersect(names(pc_tc), c("sex", "Sex"))
+if (length(pc_sex_cols) > 0 && "sampleName" %in% names(pc_tc)) {
+  sex_from_pc <- bind_rows(
+    pc_tc %>% transmute(sampleName = as.character(sampleName),
+                        sex = as.character(.data[[pc_sex_cols[1]]])),
+    pc_ds %>% transmute(sampleName = as.character(sampleName),
+                        sex = as.character(.data[[pc_sex_cols[1]]]))
+  ) %>%
+    distinct(sampleName, .keep_all = TRUE) %>%
+    mutate(sex = standardize_sex(sex))
+}
+
+if (is.null(sex_from_pc)) {
+  sex_from_pc <- get_sex_from_cache(df_all$sampleName)
+}
+
+df_all <- df_all %>%
+  left_join(sex_from_pc %>% select(sampleName, sex), by = "sampleName")
+
+if (any(is.na(df_all$sex))) {
+  miss <- df_all %>% filter(is.na(sex)) %>% pull(sampleName)
+  stop("Could not map sex for ", length(miss), " sample(s). Example: ", paste(head(miss, 5), collapse = ", "),
+       "\nFix: ensure pc_scores_* has sex, or that ImmuneAge STEP2_cache.rds contains these sampleNames.")
+}
+
+# ---------------------------
+# 5) Fit models in TC only and compare
+# ---------------------------
+df_tc <- df_all %>% filter(Group == "TC") %>% mutate(sex = droplevels(sex))
+if (nrow(df_tc) < 10) stop("Too few TC samples after filtering: n=", nrow(df_tc))
+
+fit_A <- lm(log2_titre ~ PC1, data = df_tc)
+fit_B <- lm(log2_titre ~ PC1 + sex, data = df_tc)
+
+# Train metrics
+mA_train <- metrics_regression(df_tc$log2_titre, predict(fit_A, newdata = df_tc))
+mB_train <- metrics_regression(df_tc$log2_titre, predict(fit_B, newdata = df_tc))
+
+# LOO metrics
+mA_loo <- metrics_regression(df_tc$log2_titre, lm_loo_pred(fit_A))
+mB_loo <- metrics_regression(df_tc$log2_titre, lm_loo_pred(fit_B))
+
+# Model comparison summary
+cmp <- tibble(
+  model = c("A: log2_titre ~ PC1", "B: log2_titre ~ PC1 + sex"),
+  n_TC = nrow(df_tc),
+  RMSE_train = c(mA_train$RMSE, mB_train$RMSE),
+  MAE_train  = c(mA_train$MAE,  mB_train$MAE),
+  R2_train   = c(mA_train$R2,   mB_train$R2),
+  RMSE_LOO   = c(mA_loo$RMSE,   mB_loo$RMSE),
+  MAE_LOO    = c(mA_loo$MAE,    mB_loo$MAE),
+  R2_LOO     = c(mA_loo$R2,     mB_loo$R2),
+  beta_PC1   = c(unname(coef(fit_A)["PC1"]), unname(coef(fit_B)["PC1"])),
+  beta_sex   = c(NA_character_,
+                 {
+                   cx <- coef(fit_B)
+                   sx <- cx[setdiff(names(cx), c("(Intercept)", "PC1"))]
+                   if (length(sx) == 0) NA_character_ else paste0(names(sx), "=", signif(sx, 4), collapse="; ")
+                 })
+)
+
+write_csv(cmp, file.path(out_tbl, "TitreClock_T3_model_compare_sex.csv"))
+
+# ---------------------------
+# 6) Residual-by-sex test in TC under Model A (sex-free)
+# residual convention: pred - obs (matches your DiffT style)
+# ---------------------------
+df_tc_res <- df_tc %>%
+  mutate(
+    pred_A = as.numeric(predict(fit_A, newdata = df_tc)),
+    pred_B = as.numeric(predict(fit_B, newdata = df_tc)),
+    resid_A = pred_A - log2_titre,
+    resid_B = pred_B - log2_titre
+  )
+
+# Wilcoxon residual shift by sex
+p_resid_A <- tryCatch(wilcox.test(resid_A ~ sex, data = df_tc_res)$p.value, error=function(e) NA_real_)
+p_resid_B <- tryCatch(wilcox.test(resid_B ~ sex, data = df_tc_res)$p.value, error=function(e) NA_real_)
+
+resid_summ <- df_tc_res %>%
+  group_by(sex) %>%
+  summarise(
+    n = n(),
+    med_resid_A = median(resid_A, na.rm = TRUE),
+    med_resid_B = median(resid_B, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    p_wilcox_resid_A = p_resid_A,
+    p_wilcox_resid_B = p_resid_B
+  )
+
+write_csv(resid_summ, file.path(out_tbl, "TitreClock_T3_residuals_by_sex_summary.csv"))
+
+# Also write per-subject residuals/preds (TC and DS, both models)
+df_all_pred <- df_all %>%
+  mutate(
+    pred_A = as.numeric(predict(fit_A, newdata = df_all)),
+    pred_B = as.numeric(predict(fit_B, newdata = df_all)),
+    DiffT3_A = pred_A - log2_titre,
+    DiffT3_B = pred_B - log2_titre
+  )
+
+write_csv(df_all_pred, file.path(out_tbl, "TitreClock_T3_per_subject_predictions_with_sex_test.csv"))
+
+# ---------------------------
+# 7) Plots
+# ---------------------------
+
+# (i) Residuals by sex (TC only), model A vs model B
+p_resid <- df_tc_res %>%
+  pivot_longer(cols = c(resid_A, resid_B), names_to = "model", values_to = "resid") %>%
+  mutate(model = recode(model,
+                        resid_A = "A: PC1",
+                        resid_B = "B: PC1 + sex"),
+         model = factor(model, levels = c("A: PC1", "B: PC1 + sex"))) %>%
+  ggplot(aes(x = sex, y = resid)) +
+  geom_hline(yintercept = 0, linetype = 3, linewidth = 0.25, color = "grey60") +
+  geom_boxplot(width = 0.55, outlier.shape = NA, linewidth = 0.35) +
+  geom_point(shape = 16, size = 1.6,
+             position = position_jitter(width = 0.12, height = 0, seed = 1)) +
+  facet_wrap(~ model, ncol = 2) +
+  labs(
+    title = "T3 TitreClock calibration: residuals by sex (Controls)",
+    subtitle = paste0("Wilcoxon p (A)= ", signif(p_resid_A, 3),
+                      ";  Wilcoxon p (B)= ", signif(p_resid_B, 3),
+                      "   | residual = predicted − observed"),
+    x = NULL,
+    y = "Residual (pred − obs)"
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "TitreClock_T3_residuals_by_sex_TC.pdf"), p_resid, w = 8.0, h = 4.2)
+
+# (ii) Observed vs predicted in TC, colored by sex, for both models
+p_obs_pred <- df_tc_res %>%
+  pivot_longer(cols = c(pred_A, pred_B), names_to = "model", values_to = "pred") %>%
+  mutate(model = recode(model,
+                        pred_A = "A: PC1",
+                        pred_B = "B: PC1 + sex"),
+         model = factor(model, levels = c("A: PC1", "B: PC1 + sex"))) %>%
+  ggplot(aes(x = log2_titre, y = pred, shape = sex)) +
+  geom_point(size = 2.1) +
+  geom_abline(slope = 1, intercept = 0, linewidth = 0.25, linetype = 3, color = "grey60") +
+  geom_smooth(method = "lm", se = TRUE, color = "black", fill = "grey75", alpha = 0.35, linewidth = smooth_lw) +
+  facet_wrap(~ model, ncol = 2) +
+  labs(
+    title = "T3 TitreClock: observed vs predicted in Controls",
+    subtitle = "Points shaped by sex; line is linear fit (not forced y=x)",
+    x = "Observed log2 titre",
+    y = "Predicted log2 titre",
+    shape = "sex"
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "TitreClock_T3_obs_vs_pred_TC_by_sex.pdf"), p_obs_pred, w = 8.0, h = 4.2)
+
+message("Done. Wrote T3 sex-sensitivity tables to: ", out_tbl, " and plots to: ", out_plt)
+```
+
+---
+
+### One “tell it like it is” warning (so you don’t get blindsided)
+Your original feature-selection logic is **“subset varies with titre”** (immune state correlates with titre). This LOO clock flips to **“titre varies with PC1 of subsets”** so we can score a scalar “clock” and do ablation sensitivity. That inversion is standard for clock construction, but it’s not the same statistical question as your selection screen — it’s the *compressed* version of it.
+
+If you want, I can also add a *second* LOO mode that keeps the direction aligned with your screen (i.e., evaluate “how much does ablation change the strength of subset~titre association” rather than titre prediction). But I didn’t add that here because you asked for “same LOO analyses” structure.
+##

@@ -1,0 +1,504 @@
+---
+title: "CovidVAX Figure 3 Plotz"
+output: html_document
+date: "2025-11-17"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## TC Flow Tcell subsets that correlate with age
+
+```{r low Tcell subsets that correlate with age PLOTZ}
+# ============================================================
+# Cold-runnable: Age vs subset frequency correlation plots
+# From: age_screen_significant_PRUNED_mod2.csv (antigen_specific_T1 and _T3)
+# Outputs:
+#  - 20 PDFs (5 subsets x 2 groups x 2 point sizes)
+#  - 1 CSV stats table (Spearman + full LM stats)
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(ggplot2)
+})
+
+# ----------------------------- Paths -----------------------------
+in_base <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/Flow/Tcell/Unfiltered"
+t_counts_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow"
+
+out_dir <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/Figure_3"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Only these screens (per your instructions)
+screens <- c("antigen_specific_T1", "antigen_specific_T3")
+
+# ----------------------------- Plot settings -----------------------------
+base_size <- 8
+pal_group <- c(TC = "#0533ff", DS = "#ff2600")
+
+pt_sizes <- c(6, 9)
+
+# 1/4 width requirements
+axis_lw  <- 0.125  # ~ 1/4 of 0.5
+smooth_lw <- 0.25  # ~ 1/4 of 1.0
+
+# ----------------------------- Helpers -----------------------------
+map_to_studyGroup <- function(pt_raw) {
+  x <- toupper(trimws(as.character(pt_raw)))
+  ds_vals <- c("DS","DOWN","DOWN SYNDROME","TRISOMY21","TRISOMY 21","T21")
+  tc_vals <- c("TC","CONTROL","CTRL","HEALTHY CONTROL","HC","EU","EUPLOID",
+               "NDS","NON-DS","NON DS","NONDS")
+  ifelse(x %in% ds_vals, "DS",
+         ifelse(x %in% tc_vals, "TC", NA_character_))
+}
+
+# sanitize filenames WITHOUT regex (keeps A-Z a-z 0-9 . _ -)
+sanitize_filename <- function(x) {
+  x <- as.character(x)
+  allowed <- c(letters, LETTERS, as.character(0:9), ".", "_", "-")
+  chars <- strsplit(x, "", fixed = TRUE)[[1]]
+  out <- character(0)
+  prev_us <- FALSE
+  for (ch in chars) {
+    if (ch %in% allowed) {
+      out <- c(out, ch)
+      prev_us <- FALSE
+    } else {
+      # collapse runs of "bad" chars into a single underscore
+      if (!prev_us) out <- c(out, "_")
+      prev_us <- TRUE
+    }
+  }
+  s <- paste(out, collapse = "")
+  # avoid empty names
+  if (nchar(s) == 0) s <- "subset"
+  s
+}
+
+load_tcell_matrices <- function(file_tag) {
+  path <- file.path(t_counts_dir, paste0(file_tag, ".Rdata"))
+  if (!file.exists(path)) stop("Missing T-cell Rdata: ", path)
+
+  e <- new.env(parent = emptyenv())
+  nm <- load(path, envir = e)
+
+  if (!("matrices" %in% nm)) {
+    stop("Rdata ", basename(path), " does not contain 'matrices'. Objects present: ",
+         paste(nm, collapse = ", "))
+  }
+  matrices <- get("matrices", envir = e)
+
+  pctParent0 <- matrices[["pctParent"]]
+  design0    <- matrices[["design"]]
+
+  # Convert pctParent to matrix with subset rownames if needed
+  fix_mat <- function(M) {
+    if (!is.null(colnames(M)) && "subset" %in% colnames(M)) {
+      subset_ids  <- M[["subset"]]
+      sample_cols <- setdiff(colnames(M), "subset")
+      M2 <- as.matrix(M[, sample_cols, drop = FALSE])
+      rownames(M2) <- subset_ids
+      return(M2)
+    }
+    as.matrix(M)
+  }
+  pctParent0 <- fix_mat(pctParent0)
+
+  # Ensure sampleName exists
+  if (!("sampleName" %in% names(design0))) {
+    if ("ALId" %in% names(design0)) {
+      design0$sampleName <- design0$ALId
+    } else {
+      stop("design in ", basename(path), " lacks both 'sampleName' and 'ALId'.")
+    }
+  }
+
+  # Ensure studyGroup exists
+  if (!("studyGroup" %in% names(design0))) {
+    if ("patientType" %in% names(design0)) {
+      design0$studyGroup <- map_to_studyGroup(design0$patientType)
+    } else {
+      stop("design in ", basename(path), " lacks both 'studyGroup' and 'patientType'.")
+    }
+  }
+
+  # Required columns
+  req <- c("timePoint", "conditionLong", "ageAtDraw")
+  missing_req <- setdiff(req, names(design0))
+  if (length(missing_req) > 0) {
+    stop("design in ", basename(path), " is missing required column(s): ",
+         paste(missing_req, collapse = ", "))
+  }
+
+  design0 <- design0 %>%
+    mutate(
+      sampleName    = as.character(sampleName),
+      timePoint     = as.character(timePoint),
+      conditionLong = as.character(conditionLong),
+      studyGroup    = factor(as.character(studyGroup), levels = c("TC","DS")),
+      ageAtDraw     = suppressWarnings(as.numeric(ageAtDraw))
+    )
+
+  list(
+    pctParent = pctParent0,
+    design    = design0
+  )
+}
+
+spearman_test <- function(x, y) {
+  ok <- is.finite(x) & is.finite(y)
+  x <- x[ok]; y <- y[ok]
+  n <- length(x)
+  if (n < 3) return(list(rho = NA_real_, p = NA_real_, n = n))
+  tt <- suppressWarnings(stats::cor.test(x, y, method = "spearman", exact = FALSE))
+  list(rho = unname(tt$estimate), p = tt$p.value, n = n)
+}
+
+lm_stats <- function(x, y) {
+  ok <- is.finite(x) & is.finite(y)
+  x <- x[ok]; y <- y[ok]
+  n <- length(x)
+  if (n < 2) {
+    return(list(
+      n = n,
+      intercept = NA_real_, slope = NA_real_,
+      se_intercept = NA_real_, se_slope = NA_real_,
+      t_intercept = NA_real_, t_slope = NA_real_,
+      p_intercept = NA_real_, p_slope = NA_real_,
+      r2 = NA_real_, adj_r2 = NA_real_,
+      sigma = NA_real_, fstat = NA_real_,
+      df1 = NA_real_, df2 = NA_real_, p_model = NA_real_
+    ))
+  }
+
+  fit <- stats::lm(y ~ x)
+  sm  <- summary(fit)
+  co  <- sm$coefficients
+
+  # F-statistic pieces
+  f <- sm$fstatistic
+  p_model <- if (!is.null(f) && length(f) == 3) {
+    stats::pf(f[1], f[2], f[3], lower.tail = FALSE)
+  } else {
+    NA_real_
+  }
+
+  list(
+    n = n,
+    intercept = unname(co[1,1]), slope = unname(co[2,1]),
+    se_intercept = unname(co[1,2]), se_slope = unname(co[2,2]),
+    t_intercept = unname(co[1,3]), t_slope = unname(co[2,3]),
+    p_intercept = unname(co[1,4]), p_slope = unname(co[2,4]),
+    r2 = sm$r.squared,
+    adj_r2 = sm$adj.r.squared,
+    sigma = sm$sigma,
+    fstat = if (!is.null(f)) unname(f[1]) else NA_real_,
+    df1   = if (!is.null(f)) unname(f[2]) else NA_real_,
+    df2   = if (!is.null(f)) unname(f[3]) else NA_real_,
+    p_model = p_model
+  )
+}
+
+fmt_p <- function(p) {
+  if (!is.finite(p)) return("NA")
+  if (p < 1e-4) return("<1e-4")
+  formatC(p, format = "f", digits = 4)
+}
+
+make_plot <- function(df_one, group_label, pt_size, x_limits, y_limits) {
+  # stats for annotation
+  sp <- spearman_test(df_one$ageAtDraw, df_one$value)
+  lm <- lm_stats(df_one$ageAtDraw, df_one$value)
+
+  ann <- paste0(
+    "Spearman p = ", fmt_p(sp$p),
+    "\nLM slope = ", ifelse(is.finite(lm$slope), formatC(lm$slope, format="f", digits=4), "NA")
+  )
+
+  # consistent annotation position
+  x_annot <- x_limits[1] + 0.02 * diff(x_limits)
+  y_annot <- y_limits[2] - 0.02 * diff(y_limits)
+
+  ggplot(df_one, aes(x = ageAtDraw, y = value)) +
+    geom_point(shape = 21, size = pt_size,  fill = pal_group[group_label]) +
+    geom_smooth(method = "lm", se = TRUE,
+                color = "black", fill = "grey75", alpha = 0.35, linewidth = smooth_lw) +
+    coord_cartesian(xlim = x_limits, ylim = y_limits) +
+    labs(
+      title = paste0(df_one$screen[1], " | ", group_label, " | ", df_one$subset[1]),
+      x = "ageAtDraw",
+      y = "pctParent"
+    ) +
+    annotate("text", x = x_annot, y = y_annot, label = ann,
+             hjust = 0, vjust = 1, size = 3) +
+    theme_classic(base_size = base_size) +
+    theme(
+      axis.line  = element_line(linewidth = axis_lw, color = "black"),
+      axis.ticks = element_line(linewidth = axis_lw, color = "black")
+    )
+}
+
+# ----------------------------- Load subset lists -----------------------------
+screen_csvs <- tibble(screen = screens) %>%
+  mutate(
+    screen_dir = file.path(in_base, screen),
+    csv_path   = file.path(screen_dir, "age_screen_significant_PRUNED_mod2.csv"),
+    exists     = file.exists(csv_path)
+  )
+
+if (!any(screen_csvs$exists)) {
+  stop("None of the expected CSVs exist:\n",
+       paste(screen_csvs$csv_path, collapse = "\n"))
+}
+
+U_all <- screen_csvs %>%
+  dplyr::filter(.data$exists) %>%
+  dplyr::mutate(U = purrr::map(.data$csv_path, ~ readr::read_csv(.x, show_col_types = FALSE))) %>%
+  dplyr::select(.data$screen, .data$U) %>%
+  tidyr::unnest(.data$U)
+
+
+if (nrow(U_all) == 0) {
+  stop("CSV(s) found but contain zero rows across selected screens.")
+}
+
+needed_cols <- c("file", "subset")
+missing_cols <- setdiff(needed_cols, names(U_all))
+if (length(missing_cols) > 0) {
+  stop("Input CSV(s) missing required column(s): ", paste(missing_cols, collapse = ", "),
+       "\nColumns present: ", paste(names(U_all), collapse = ", "))
+}
+
+# Derive timePoint from screen name
+U_all <- U_all %>%
+  mutate(
+    timePoint = dplyr::case_when(
+      screen == "antigen_specific_T1" ~ "T1",
+      screen == "antigen_specific_T3" ~ "T3",
+      TRUE ~ NA_character_
+    )
+  )
+
+if (any(is.na(U_all$timePoint))) {
+  stop("Could not map some screens to a timePoint. Screens seen: ",
+       paste(unique(U_all$screen), collapse = ", "))
+}
+
+# ----------------------------- Build plotting dataframe -----------------------------
+files_needed <- sort(unique(U_all$file))
+
+# load all matrices once
+mat_cache <- setNames(vector("list", length(files_needed)), files_needed)
+for (ft in files_needed) {
+  mat_cache[[ft]] <- load_tcell_matrices(ft)
+}
+
+plot_df <- purrr::pmap_dfr(
+  list(U_all$screen, U_all$timePoint, U_all$file, U_all$subset),
+  function(screen, timePoint, file_tag, subset_id) {
+
+    pct <- mat_cache[[file_tag]]$pctParent
+    des <- mat_cache[[file_tag]]$design
+
+    if (!(subset_id %in% rownames(pct))) {
+      stop("Subset not found in pctParent for file '", file_tag, "': ", subset_id)
+    }
+
+    # ---- HARD FILTER: exact timepoint + exact spike + TC/DS (no NSE) ----
+if (!("conditionLong" %in% names(des))) stop("design missing conditionLong for file: ", file_tag)
+if (!("timePoint" %in% names(des)))     stop("design missing timePoint for file: ", file_tag)
+if (!("studyGroup" %in% names(des)))    stop("design missing studyGroup for file: ", file_tag)
+
+des_f <- des[
+  des$timePoint == timePoint &
+    des$conditionLong == "spike" &
+    des$studyGroup %in% c("TC", "DS"),
+  ,
+  drop = FALSE
+]
+
+# ---- SANITY CHECK: confirm filter really worked ----
+    if (nrow(des_f) > 0) {
+      tp_seen   <- unique(des_f$timePoint)
+      cond_seen <- unique(des_f$conditionLong)
+
+      if (length(tp_seen) != 1 || tp_seen[1] != timePoint) {
+        stop("Timepoint filter failed for file=", file_tag, " subset=", subset_id,
+             " expected=", timePoint, " saw=", paste(tp_seen, collapse = ", "))
+      }
+      if (length(cond_seen) != 1 || cond_seen[1] != "spike") {
+        stop("conditionLong filter failed for file=", file_tag, " subset=", subset_id,
+             " expected=spike saw=", paste(cond_seen, collapse = ", "))
+      }
+    }
+
+    if (nrow(des_f) == 0) {
+      return(tibble())
+    }
+
+    samp <- intersect(des_f$sampleName, colnames(pct))
+    if (length(samp) == 0) {
+      return(tibble())
+    }
+
+    y <- as.numeric(pct[subset_id, samp, drop = TRUE])
+    tibble(
+      screen     = screen,
+      timePoint  = timePoint,
+      file       = file_tag,
+      subset     = subset_id,
+      sampleName = samp,
+      value      = y
+    ) %>%
+      left_join(des_f %>% select(sampleName, studyGroup, ageAtDraw),
+                by = "sampleName")
+  }
+)
+
+if (nrow(plot_df) == 0) {
+  stop("No plot data assembled. Check that spike samples exist at T1/T3 and match pctParent columns.")
+}
+
+# ----------------------------- Global limits (identical scales for every plot) -----------------------------
+x_rng <- range(plot_df$ageAtDraw, na.rm = TRUE)
+y_rng <- range(plot_df$value, na.rm = TRUE)
+
+if (!all(is.finite(x_rng)) || !all(is.finite(y_rng))) {
+  stop("Non-finite global ranges detected. ageAtDraw or pctParent values may be missing or non-numeric.")
+}
+
+# Small padding so nothing is clipped
+x_pad <- 0.05 * diff(x_rng)
+y_pad <- 0.05 * diff(y_rng)
+if (!is.finite(x_pad) || x_pad == 0) x_pad <- 1
+if (!is.finite(y_pad) || y_pad == 0) y_pad <- 0.01
+
+x_limits <- c(x_rng[1] - x_pad, x_rng[2] + x_pad)
+y_limits <- c(y_rng[1] - y_pad, y_rng[2] + y_pad)
+
+# ----------------------------- Stats table + Plot exports -----------------------------
+groups <- c("TC", "DS")
+
+stats_out <- list()
+
+for (i in seq_len(nrow(U_all))) {
+  screen_i <- U_all$screen[i]
+  tp_i     <- U_all$timePoint[i]
+  file_i   <- U_all$file[i]
+  subset_i <- U_all$subset[i]
+
+  for (g in groups) {
+    df_one <- plot_df %>%
+      dplyr::filter(screen == screen_i, timePoint == tp_i, file == file_i, subset == subset_i, studyGroup == g)
+
+    # compute stats row (even if few points)
+    sp <- spearman_test(df_one$ageAtDraw, df_one$value)
+    lm <- lm_stats(df_one$ageAtDraw, df_one$value)
+
+    stats_out[[length(stats_out) + 1]] <- tibble(
+      screen = screen_i,
+      timePoint = tp_i,
+      file = file_i,
+      subset = subset_i,
+      studyGroup = g,
+      n = sp$n,
+      spearman_rho = sp$rho,
+      spearman_p = sp$p,
+      lm_intercept = lm$intercept,
+      lm_slope = lm$slope,
+      lm_se_intercept = lm$se_intercept,
+      lm_se_slope = lm$se_slope,
+      lm_t_intercept = lm$t_intercept,
+      lm_t_slope = lm$t_slope,
+      lm_p_intercept = lm$p_intercept,
+      lm_p_slope = lm$p_slope,
+      lm_r2 = lm$r2,
+      lm_adj_r2 = lm$adj_r2,
+      lm_sigma = lm$sigma,
+      lm_fstat = lm$fstat,
+      lm_df1 = lm$df1,
+      lm_df2 = lm$df2,
+      lm_p_model = lm$p_model,
+      x_min = min(df_one$ageAtDraw, na.rm = TRUE),
+      x_max = max(df_one$ageAtDraw, na.rm = TRUE),
+      y_min = min(df_one$value, na.rm = TRUE),
+      y_max = max(df_one$value, na.rm = TRUE)
+    )
+
+    # plot exports (skip if no points)
+    if (nrow(df_one) == 0) next
+
+    for (ps in pt_sizes) {
+      p <- make_plot(df_one, group_label = g, pt_size = ps, x_limits = x_limits, y_limits = y_limits)
+
+      subset_safe <- sanitize_filename(subset_i)
+      fname <- paste0(screen_i, "__", subset_safe, "__", g, "__pt", ps, "__figure_3.pdf")
+      out_path <- file.path(out_dir, fname)
+
+      ggsave(
+        filename = out_path,
+        plot     = p,
+        width    = 5.5,
+        height   = 4.5,
+        device   = cairo_pdf
+      )
+    }
+  }
+}
+
+stats_tbl <- bind_rows(stats_out) %>%
+  arrange(screen, subset, studyGroup)
+
+stats_path <- file.path(out_dir, "antigen_specific_T1_T3__ageAtDraw_vs_pctParent__stats__figure_3.csv")
+write_csv(stats_tbl, stats_path)
+
+message("Done.")
+message("Plots written to: ", out_dir)
+message("Stats table written to: ", stats_path)
+message("Global x_limits: [", sprintf("%.3f", x_limits[1]), ", ", sprintf("%.3f", x_limits[2]), "]")
+message("Global y_limits: [", sprintf("%.6f", y_limits[1]), ", ", sprintf("%.6f", y_limits[2]), "]")
+
+
+```
+
+## TC Flow Tcell subsets that correlate with age
+
+```{r low Tcell subsets that correlate with age PLOTZ}
+
+
+```
+
+
+## TC Flow Tcell subsets that correlate with age
+
+```{r low Tcell subsets that correlate with age PLOTZ}
+
+
+```
+
+## TC Flow Tcell subsets that correlate with age
+
+```{r low Tcell subsets that correlate with age PLOTZ}
+
+
+```
+
+## TC Flow Tcell subsets that correlate with age
+
+```{r low Tcell subsets that correlate with age PLOTZ}
+
+
+```
+
+## TC Flow Tcell subsets that correlate with age
+
+```{r low Tcell subsets that correlate with age PLOTZ}
+
+
+```
+

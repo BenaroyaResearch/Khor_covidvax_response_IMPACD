@@ -1,0 +1,3043 @@
+---
+title: "ImmuneAge_LOO_Correlation_Matrix"
+author: "Rebecca Gomez"
+date: "2026-01-22"
+output: html_document
+---
+```{r loo_000_setup, message=FALSE}
+# ============================================================
+# Feature LOO for 2025 ImmuneAge model (26-subset clock)
+# - PCA on TC only, project TC+DS, clock: Age ~ PC1 + sex
+# - DiffAge = ControlAge - Age
+# - Common complete-case sample set (per group) based on FULL feature set
+# Outputs:
+#   <out_root>/tables/*.csv
+#   <out_root>/plots/*.pdf
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(stringr)
+  library(ggplot2)
+  library(scales)
+  library(forcats)   # <-- ADD THIS
+  library(tidyverse)
+})
+
+
+# ---------------------------
+# Paths
+# ---------------------------
+base_unf  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered"
+
+z_ctrl_fp <- file.path(base_unf, "z_ctrl.csv")        # 26 rows, col 'feature' + sample cols
+z_ds_fp   <- file.path(base_unf, "z_ds.csv")
+cache2_fp <- file.path(base_unf, "STEP2_cache.rds")   # contains $src_cache (designs)
+
+out_root  <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO"
+out_tbl   <- file.path(out_root, "tables")
+out_plt   <- file.path(out_root, "plots")
+dir.create(out_tbl, showWarnings = FALSE, recursive = TRUE)
+dir.create(out_plt, showWarnings = FALSE, recursive = TRUE)
+
+# ---------------------------
+# Plot defaults (aligned with your house style where sensible)
+# ---------------------------
+base_size <- 8
+pal_group <- c(TC = "#0533ff", DS = "#ff2600")
+axis_lw   <- 0.125
+
+theme_paper <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black"),
+    legend.key.height = unit(0.35, "cm"),
+    legend.key.width  = unit(0.35, "cm")
+  )
+
+ggsave_pdf <- function(path, plot, w=7.2, h=5.2) {
+  ggsave(filename = path, plot = plot, width = w, height = h, device = cairo_pdf)
+}
+
+```
+
+```{r loo_010_load_inputs, message=FALSE}
+# ---------------------------
+# Load z matrices (features x samples)
+# ---------------------------
+Zc_df <- read_csv(z_ctrl_fp, show_col_types = FALSE) %>% rename(subset = feature)
+Zd_df <- read_csv(z_ds_fp,   show_col_types = FALSE) %>% rename(subset = feature)
+
+stopifnot("subset" %in% names(Zc_df), "subset" %in% names(Zd_df))
+
+# Cache designs
+cache2    <- readRDS(cache2_fp)
+src_cache <- cache2$src_cache
+stopifnot(is.list(src_cache), length(src_cache) > 0)
+
+# Feature list
+features <- Zc_df$subset
+if (length(features) != 26) {
+  warning("Zc has ", length(features), " features (expected 26). Proceeding anyway.")
+}
+if (!setequal(features, Zd_df$subset)) {
+  stop("TC and DS z tables do not contain the same feature set.")
+}
+
+# Sample columns
+ctrl_samples_all <- setdiff(names(Zc_df), "subset")
+ds_samples_all   <- setdiff(names(Zd_df), "subset")
+
+# ---------------------------
+# Helper: pull design rows for a pool of samples (T1) from src_cache
+# ---------------------------
+get_design_for <- function(samples, group_label) {
+  bind_rows(lapply(names(src_cache), function(sf) {
+    src_cache[[sf]]$design %>%
+      filter(sampleName %in% samples, timePoint == "T1") %>%
+      transmute(
+        sampleName = as.character(sampleName),
+        Age = suppressWarnings(as.numeric(ageAtDraw)),
+        sex = as.factor(sex),
+        Group = group_label
+      )
+  })) %>% distinct(sampleName, .keep_all = TRUE)
+}
+
+D_ctrl0 <- get_design_for(ctrl_samples_all, "TC")
+D_ds0   <- get_design_for(ds_samples_all,   "DS")
+
+# Keep only rows with usable Age/sex
+D_ctrl0 <- D_ctrl0 %>% filter(is.finite(Age), !is.na(sex))
+D_ds0   <- D_ds0   %>% filter(is.finite(Age), !is.na(sex))
+
+# ---------------------------
+# Convert z tables to numeric matrices (features x samples), aligned to design
+# ---------------------------
+to_mat <- function(Zdf, keep_samples) {
+  # keep_samples: vector of sampleNames to keep and order
+  m <- Zdf %>%
+    select(subset, all_of(keep_samples)) %>%
+    mutate(across(-subset, ~ suppressWarnings(as.numeric(.x))))
+  out <- as.matrix(m %>% select(-subset))
+  rownames(out) <- m$subset
+  colnames(out) <- keep_samples
+  storage.mode(out) <- "double"
+  out
+}
+
+# Restrict to samples present in design
+ctrl_samples_in_design <- intersect(ctrl_samples_all, D_ctrl0$sampleName)
+ds_samples_in_design   <- intersect(ds_samples_all,   D_ds0$sampleName)
+
+Zc0 <- to_mat(Zc_df, ctrl_samples_in_design)
+Zd0 <- to_mat(Zd_df, ds_samples_in_design)
+
+# Reorder design to match columns (for later joins)
+D_ctrl0 <- D_ctrl0 %>% filter(sampleName %in% colnames(Zc0)) %>% arrange(match(sampleName, colnames(Zc0)))
+D_ds0   <- D_ds0   %>% filter(sampleName %in% colnames(Zd0)) %>% arrange(match(sampleName, colnames(Zd0)))
+
+stopifnot(all(D_ctrl0$sampleName == colnames(Zc0)))
+stopifnot(all(D_ds0$sampleName   == colnames(Zd0)))
+
+
+```
+
+
+```{r loo_020_complete_case_pools, message=FALSE}
+# ============================================================
+# Common complete-case set based on FULL feature set
+# - per group, require all features finite for each sample
+# ============================================================
+
+is_finite_colwise <- function(M) {
+  apply(M, 2, function(v) all(is.finite(v)))
+}
+
+keep_ctrl <- is_finite_colwise(Zc0)
+keep_ds   <- is_finite_colwise(Zd0)
+
+Zc <- Zc0[, keep_ctrl, drop = FALSE]
+Zd <- Zd0[, keep_ds,   drop = FALSE]
+
+D_ctrl <- D_ctrl0 %>% filter(sampleName %in% colnames(Zc))
+D_ds   <- D_ds0   %>% filter(sampleName %in% colnames(Zd))
+
+stopifnot(all(D_ctrl$sampleName == colnames(Zc)))
+stopifnot(all(D_ds$sampleName   == colnames(Zd)))
+
+message("Controls kept: ", ncol(Zc), " / ", ncol(Zc0))
+message("DS kept:       ", ncol(Zd), " / ", ncol(Zd0))
+
+
+```
+
+```{r loo_030_core_model_fns, message=FALSE}
+# ============================================================
+# Core functions
+# ============================================================
+
+# Fit PCA on controls only, then project both groups into PC1
+fit_pca_project_pc1 <- function(Zc_feat_x_samp, Zd_feat_x_samp) {
+  # Inputs are feature x sample.
+  # prcomp expects rows=samples, cols=features
+  Xc <- t(Zc_feat_x_samp)  # samples x features
+  Xd <- t(Zd_feat_x_samp)
+
+  # z is already standardized in your pipeline => no centering/scaling here
+  pca <- prcomp(Xc, center = FALSE, scale. = FALSE)
+
+  # Project
+  pc_c <- as.numeric(pca$x[, 1])
+  names(pc_c) <- rownames(pca$x)
+
+  pc_d <- as.numeric(predict(pca, newdata = Xd)[, 1])
+  names(pc_d) <- rownames(Xd)
+
+  list(pca = pca, PC1_ctrl = pc_c, PC1_ds = pc_d)
+}
+
+# Fit clock in controls: Age ~ PC1 + sex ; predict for both
+fit_clock_predict <- function(PC1_ctrl, PC1_ds, D_ctrl, D_ds) {
+  dfc <- D_ctrl %>%
+    mutate(PC1 = PC1_ctrl[sampleName]) %>%
+    filter(is.finite(PC1))
+
+  dfd <- D_ds %>%
+    mutate(PC1 = PC1_ds[sampleName]) %>%
+    filter(is.finite(PC1))
+
+  # Guard: need both sexes present? Not required for lm, but sex must not be all NA (already filtered)
+  fit <- lm(Age ~ PC1 + sex, data = dfc)
+
+  # Predict
+  dfc <- dfc %>%
+    mutate(
+      ControlAge = as.numeric(predict(fit, newdata = dfc)),
+      DiffAge    = ControlAge - Age
+    )
+
+  dfd <- dfd %>%
+    mutate(
+      ControlAge = as.numeric(predict(fit, newdata = dfd)),
+      DiffAge    = ControlAge - Age
+    )
+
+  list(fit = fit, df_ctrl = dfc, df_ds = dfd)
+}
+
+# LOO-CV predictions for a plain lm fit (regression step only)
+lm_loo_pred <- function(fit) {
+  y    <- model.response(model.frame(fit))
+  yhat <- fitted(fit)
+  e    <- resid(fit)
+  h    <- hatvalues(fit)
+  # LOO predicted y for each obs
+  y_loo <- y - e / pmax(1 - h, 1e-12)
+  as.numeric(y_loo)
+}
+
+metrics_regression <- function(y_true, y_pred) {
+  ok <- is.finite(y_true) & is.finite(y_pred)
+  y_true <- y_true[ok]
+  y_pred <- y_pred[ok]
+  if (length(y_true) < 3) {
+    return(tibble(n = length(y_true), RMSE = NA_real_, MAE = NA_real_, R2 = NA_real_))
+  }
+  ss_res <- sum((y_true - y_pred)^2)
+  ss_tot <- sum((y_true - mean(y_true))^2)
+  tibble(
+    n    = length(y_true),
+    RMSE = sqrt(mean((y_true - y_pred)^2)),
+    MAE  = mean(abs(y_true - y_pred)),
+    R2   = 1 - (ss_res / ss_tot)
+  )
+}
+
+# Cliff's delta effect size (DS vs TC) on DiffAge
+cliffs_delta <- function(x, g) {
+  # x numeric, g factor with 2 levels (TC, DS)
+  df <- tibble(x = x, g = g) %>% filter(is.finite(x), !is.na(g))
+  if (n_distinct(df$g) != 2) return(NA_real_)
+  lv <- levels(factor(df$g))
+  a <- df$x[df$g == lv[1]]
+  b <- df$x[df$g == lv[2]]
+  if (length(a) < 2 || length(b) < 2) return(NA_real_)
+  # pairwise comparisons
+  # delta = ( #a>b - #a<b ) / (na*nb)
+  na <- length(a); nb <- length(b)
+  cmp <- outer(a, b, FUN = "-")
+  (sum(cmp > 0) - sum(cmp < 0)) / (na * nb)
+}
+
+# Effective feature weight for interpretation (signed)
+# weight_j = loading_j(PC1) * beta_PC1
+effective_feature_weights <- function(pca_obj, lm_fit) {
+  rot1 <- pca_obj$rotation[, 1]
+  b1   <- unname(coef(lm_fit)["PC1"])
+  tibble(
+    subset = names(rot1),
+    loading_PC1 = as.numeric(rot1),
+    beta_PC1    = b1,
+    eff_weight  = as.numeric(rot1) * b1
+  )
+}
+
+```
+
+
+```{r loo_040_run_feature_loo, message=FALSE}
+# ============================================================
+# Run FULL + leave-one-feature-out
+# ============================================================
+
+runs <- c("FULL", features)
+
+run_one <- function(left_out) {
+  feat_keep <- if (left_out == "FULL") features else setdiff(features, left_out)
+
+  Zc_k <- Zc[feat_keep, , drop = FALSE]
+  Zd_k <- Zd[feat_keep, , drop = FALSE]
+
+  # PCA -> PC1
+  pca_out <- fit_pca_project_pc1(Zc_k, Zd_k)
+
+  # Clock -> predictions
+  clk_out <- fit_clock_predict(
+    PC1_ctrl = pca_out$PC1_ctrl,
+    PC1_ds   = pca_out$PC1_ds,
+    D_ctrl   = D_ctrl,
+    D_ds     = D_ds
+  )
+
+  fit <- clk_out$fit
+
+  # Metrics (controls)
+  m_train <- metrics_regression(clk_out$df_ctrl$Age, clk_out$df_ctrl$ControlAge)
+  y_loo   <- lm_loo_pred(fit)
+  m_loo   <- metrics_regression(clk_out$df_ctrl$Age, y_loo)
+
+  # DS vs TC on DiffAge (using predicted ControlAge from the fit)
+  both <- bind_rows(
+    clk_out$df_ctrl %>% mutate(Group = "TC"),
+    clk_out$df_ds   %>% mutate(Group = "DS")
+  ) %>% mutate(Group = factor(Group, levels = c("TC", "DS")))
+
+  med_TC <- median(both$DiffAge[both$Group == "TC"], na.rm = TRUE)
+  med_DS <- median(both$DiffAge[both$Group == "DS"], na.rm = TRUE)
+  delta  <- med_DS - med_TC
+  p_wx   <- tryCatch(wilcox.test(DiffAge ~ Group, data = both)$p.value, error = function(e) NA_real_)
+  cd     <- cliffs_delta(both$DiffAge, both$Group)
+
+  # Effective weights
+  ew <- effective_feature_weights(pca_out$pca, fit) %>%
+    mutate(left_out = left_out)
+
+  # Per-subject predictions table (long)
+  per_subj <- both %>%
+    transmute(
+      left_out = left_out,
+      sampleName,
+      Group = as.character(Group),
+      Age,
+      sex,
+      PC1,
+      ControlAge,
+      DiffAge
+    )
+
+  # Summary row
+  summ <- tibble(
+    left_out = left_out,
+    n_TC = sum(per_subj$Group == "TC"),
+    n_DS = sum(per_subj$Group == "DS"),
+
+    RMSE_train = m_train$RMSE,
+    MAE_train  = m_train$MAE,
+    R2_train   = m_train$R2,
+
+    RMSE_loo = m_loo$RMSE,
+    MAE_loo  = m_loo$MAE,
+    R2_loo   = m_loo$R2,
+
+    med_TC_DiffAge = med_TC,
+    med_DS_DiffAge = med_DS,
+    delta_DS_minus_TC_DiffAge = delta,
+    p_wilcox = p_wx,
+    cliffs_delta = cd,
+
+    beta_PC1 = unname(coef(fit)["PC1"]),
+    beta_sex = {
+      # sex has multiple levels; store all non-intercept, non-PC1 terms collapsed
+      cx <- coef(fit)
+      sx <- cx[setdiff(names(cx), c("(Intercept)", "PC1"))]
+      if (length(sx) == 0) NA_character_ else paste0(names(sx), "=", signif(sx, 4), collapse = "; ")
+    }
+  )
+
+  list(summary = summ, per_subj = per_subj, effw = ew)
+}
+
+res <- map(runs, run_one)
+summ_tbl <- bind_rows(map(res, "summary")) %>%
+  mutate(
+    FDR_wilcox = p.adjust(p_wilcox, method = "BH")
+  )
+
+per_subj_tbl <- bind_rows(map(res, "per_subj"))
+effw_tbl     <- bind_rows(map(res, "effw"))
+
+# Add delta-vs-full columns (for performance and DS-TC separation)
+full_row <- summ_tbl %>% filter(left_out == "FULL") %>% slice(1)
+
+if (nrow(full_row) == 1) {
+  summ_tbl <- summ_tbl %>%
+    mutate(
+      d_RMSE_loo = RMSE_loo - full_row$RMSE_loo,
+      d_R2_loo   = R2_loo   - full_row$R2_loo,
+      d_delta_DiffAge = delta_DS_minus_TC_DiffAge - full_row$delta_DS_minus_TC_DiffAge
+    )
+} else {
+  warning("FULL row not found or duplicated; delta-vs-full columns set to NA.")
+  summ_tbl <- summ_tbl %>% mutate(d_RMSE_loo = NA_real_, d_R2_loo = NA_real_, d_delta_DiffAge = NA_real_)
+}
+
+```
+
+
+```{r loo_050_write_tables, message=FALSE}
+# ============================================================
+# Write tables
+# ============================================================
+
+write_csv(summ_tbl, file.path(out_tbl, "LOO_feature_impact_summary.csv"))
+write_csv(per_subj_tbl, file.path(out_tbl, "LOO_per_subject_predictions_long.csv"))
+write_csv(effw_tbl, file.path(out_tbl, "LOO_effective_feature_weights.csv"))
+
+# Also save the FULL-only effective weights for quick reference
+write_csv(
+  effw_tbl %>% filter(left_out == "FULL") %>% arrange(desc(abs(eff_weight))),
+  file.path(out_tbl, "FULL_effective_feature_weights_ranked.csv")
+)
+
+```
+
+
+```{r loo_060_plots, message=FALSE}
+# ============================================================
+# Plots (PDF)
+# ============================================================
+
+# 1) Ranked lollipop: ΔRMSE_loo (vs FULL)
+p1_df <- summ_tbl %>%
+  filter(left_out != "FULL") %>%
+  arrange(desc(d_RMSE_loo)) %>%
+  mutate(left_out = factor(left_out, levels = left_out))
+
+p1 <- ggplot(p1_df, aes(x = left_out, y = d_RMSE_loo)) +
+  geom_hline(yintercept = 0, linewidth = axis_lw, color = "grey60") +
+  geom_segment(aes(xend = left_out, y = 0, yend = d_RMSE_loo), linewidth = 0.6) +
+  geom_point(size = 2.2) +
+  coord_flip() +
+  labs(
+    title = "Feature ablation impact on Control clock accuracy",
+    subtitle = expression(Delta*"RMSE (Control LOO-CV regression step) relative to FULL"),
+    x = NULL,
+    y = expression(Delta*"RMSE")
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "LOO_deltaRMSE_lollipop.pdf"), p1, w = 7.8, h = 8.8)
+
+# 2) Heatmap-style tile plot of key deltas/stats (z-scored per column for comparability)
+hm_df <- summ_tbl %>%
+  filter(left_out != "FULL") %>%
+  transmute(
+    left_out,
+    d_RMSE_loo,
+    d_R2_loo,
+    d_delta_DiffAge,
+    neglogFDR = -log10(pmax(FDR_wilcox, 1e-300))
+  ) %>%
+  mutate(across(-left_out, ~ as.numeric(scale(.x)))) %>%
+  pivot_longer(-left_out, names_to = "metric", values_to = "z") %>%
+  mutate(
+    metric = factor(metric, levels = c("d_RMSE_loo", "d_R2_loo", "d_delta_DiffAge", "neglogFDR"))
+  )
+
+p2 <- ggplot(hm_df, aes(x = metric, y = fct_rev(factor(left_out)), fill = z)) +
+  geom_tile() +
+  labs(
+    title = "Sensitivity map across feature ablations",
+    subtitle = "Each column is z-scored across features (tile intensity = standardized effect)",
+    x = NULL, y = NULL
+  ) +
+  theme_paper +
+  theme(
+    axis.text.y = element_text(size = 6.5),
+    legend.position = "right"
+  )
+
+ggsave_pdf(file.path(out_plt, "LOO_sensitivity_heatmap.pdf"), p2, w = 6.8, h = 9.2)
+
+# 3) DS vs TC separation sensitivity: Δ(DS−TC median DiffAge) vs FULL
+p3_df <- summ_tbl %>%
+  filter(left_out != "FULL") %>%
+  arrange(desc(d_delta_DiffAge)) %>%
+  mutate(left_out = factor(left_out, levels = left_out))
+
+p3 <- ggplot(p3_df, aes(x = left_out, y = d_delta_DiffAge)) +
+  geom_hline(yintercept = 0, linewidth = axis_lw, color = "grey60") +
+  geom_segment(aes(xend = left_out, y = 0, yend = d_delta_DiffAge), linewidth = 0.6) +
+  geom_point(size = 2.2) +
+  coord_flip() +
+  labs(
+    title = "Feature ablation impact on DS–TC DiffAge separation",
+    subtitle = expression(Delta*" (median DiffAge"[DS]*" - median DiffAge"[TC]*") relative to FULL"),
+    x = NULL,
+    y = expression(Delta*" separation")
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "LOO_deltaSeparation_DiffAge.pdf"), p3, w = 7.8, h = 8.8)
+
+# 4) Effective feature weights across runs (FULL + LOO runs)
+#    Show top N features by |FULL eff_weight| for readability
+topN <- min(26, 18)
+
+top_feats <- effw_tbl %>%
+  filter(left_out == "FULL") %>%
+  arrange(desc(abs(eff_weight))) %>%
+  slice(1:topN) %>%
+  pull(subset)
+
+ew_hm <- effw_tbl %>%
+  filter(subset %in% top_feats) %>%
+  mutate(
+    left_out = factor(left_out, levels = c("FULL", features)),
+    subset   = factor(subset, levels = rev(top_feats))
+  )
+# ---- Contrast tuning for eff_weight heatmap ----
+maxabs <- as.numeric(quantile(abs(ew_hm$eff_weight), probs = 0.98, na.rm = TRUE))
+if (!is.finite(maxabs) || maxabs == 0) maxabs <- max(abs(ew_hm$eff_weight), na.rm = TRUE)
+
+p4 <- ggplot(ew_hm, aes(x = left_out, y = subset, fill = eff_weight)) +
+  geom_tile() +
+  scale_fill_gradient2(
+    midpoint = 0,
+    limits   = c(-maxabs, maxabs),
+    oob      = scales::squish,
+    low      = "#3B4CC0",   # deep blue
+    mid      = "white",
+    high     = "#B40426",   # deep red
+    name     = "eff_weight"
+  ) +
+  labs(
+    title = "How the clock reallocates feature influence when a feature is removed",
+    subtitle = "Tile value = loading(PC1) × beta(PC1); rows = top features by FULL |weight|",
+    x = NULL, y = NULL
+  ) +
+  theme_paper +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.5),
+    axis.text.y = element_text(size = 6.5),
+    legend.position = "right"
+  )
+
+# p4 <- ggplot(ew_hm, aes(x = left_out, y = subset, fill = eff_weight)) +
+#   geom_tile() +
+#   labs(
+#     title = "How the clock reallocates feature influence when a feature is removed",
+#     subtitle = "Tile value = loading(PC1) × beta(PC1); rows = top features by FULL |weight|",
+#     x = NULL, y = NULL
+#   ) +
+#   theme_paper +
+#   theme(
+#     axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.5),
+#     axis.text.y = element_text(size = 6.5),
+#     legend.position = "right"
+#   )
+
+ggsave_pdf(file.path(out_plt, "LOO_effectiveWeight_heatmap_topFeatures.pdf"), p4, w = 10.5, h = 4.8)
+
+
+# ---- Delta-from-FULL heatmap (highly recommended for "shift" visibility) ----
+ew_full <- effw_tbl %>%
+  filter(left_out == "FULL") %>%
+  select(subset, eff_full = eff_weight)
+
+ew_delta <- effw_tbl %>%
+  filter(subset %in% top_feats) %>%
+  left_join(ew_full, by = "subset") %>%
+  mutate(
+    delta_eff = eff_weight - eff_full,
+    left_out  = factor(left_out, levels = c("FULL", features)),
+    subset    = factor(subset, levels = rev(top_feats))
+  )
+
+maxabs_d <- as.numeric(quantile(abs(ew_delta$delta_eff), probs = 0.98, na.rm = TRUE))
+if (!is.finite(maxabs_d) || maxabs_d == 0) maxabs_d <- max(abs(ew_delta$delta_eff), na.rm = TRUE)
+
+p4_delta <- ggplot(ew_delta, aes(x = left_out, y = subset, fill = delta_eff)) +
+  geom_tile() +
+  scale_fill_gradient2(
+    midpoint = 0,
+    limits   = c(-maxabs_d, maxabs_d),
+    oob      = scales::squish,
+    low      = "#3B4CC0",
+    mid      = "white",
+    high     = "#B40426",
+    name     = expression(Delta*" eff_weight")
+  ) +
+  labs(
+    title = "Reallocation of feature influence upon ablation",
+    subtitle = "Tile value = (loading×β) − FULL(loading×β); rows = top features by FULL |weight|",
+    x = NULL, y = NULL
+  ) +
+  theme_paper +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.5),
+    axis.text.y = element_text(size = 6.5),
+    legend.position = "right"
+  )
+
+ggsave_pdf(file.path(out_plt, "LOO_effectiveWeight_DELTA_vs_FULL_topFeatures.pdf"), p4_delta, w = 10.5, h = 4.8)
+
+# ============================================================
+# Overlap panel: which features are "top-k" across criteria
+# + optional composite InfluenceScore
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(stringr); library(ggplot2)
+})
+
+# ---- inputs ----
+summ_path <- file.path(out_tbl, "LOO_feature_impact_summary.csv")
+S <- read_csv(summ_path, show_col_types = FALSE) %>% filter(left_out != "FULL")
+
+# ---- choose k ----
+k <- 5
+
+# ---- define criteria from summary table ----
+# (1) accuracy sensitivity
+top_rmse <- S %>% slice_max(abs(d_RMSE_loo), n = k, with_ties = FALSE) %>% pull(left_out)
+top_r2   <- S %>% slice_max(abs(d_R2_loo),   n = k, with_ties = FALSE) %>% pull(left_out)
+
+# (2) DS–TC separation sensitivity
+top_sep  <- S %>% slice_max(abs(d_delta_DiffAge), n = k, with_ties = FALSE) %>% pull(left_out)
+
+# (3) evidence sensitivity (strongest DS–TC evidence; lowest FDR)
+top_fdr  <- S %>% arrange(FDR_wilcox) %>% slice(1:k) %>% pull(left_out)
+
+# ---- membership table ----
+crit_df <- tibble(
+  feature = S$left_out,
+  Top_RMSE = feature %in% top_rmse,
+  Top_R2   = feature %in% top_r2,
+  Top_Separation = feature %in% top_sep,
+  Top_Evidence   = feature %in% top_fdr
+)
+
+# Add an "any-hit" count so you can rank rows by breadth
+crit_df <- crit_df %>%
+  mutate(n_hits = Top_RMSE + Top_R2 + Top_Separation + Top_Evidence) %>%
+  arrange(desc(n_hits), feature)
+
+# ---- long form for dot-matrix ----
+crit_long <- crit_df %>%
+  select(-n_hits) %>%
+  pivot_longer(-feature, names_to = "criterion", values_to = "is_top") %>%
+  mutate(
+    criterion = factor(criterion, levels = c("Top_RMSE","Top_R2","Top_Separation","Top_Evidence")),
+    feature   = factor(feature, levels = rev(crit_df$feature))
+  )
+
+# ---- DOT-MATRIX PANEL ----
+p_dot <- ggplot(crit_long, aes(x = criterion, y = feature)) +
+  geom_point(aes(alpha = is_top, size = is_top), color = "black") +
+  scale_alpha_manual(values = c(`FALSE` = 0.05, `TRUE` = 1)) +
+  scale_size_manual(values  = c(`FALSE` = 1.3, `TRUE` = 2.8)) +
+  labs(
+    title = sprintf("Top-%d overlap across LOO sensitivity criteria", k),
+    subtitle = "Dots mark features that rank in the top-k for each criterion",
+    x = NULL, y = NULL
+  ) +
+  theme_classic(base_size = 8) +
+  theme(
+    axis.text.x = element_text(angle = 25, hjust = 1),
+    legend.position = "none"
+  )
+
+ggsave(file.path(out_plt, sprintf("LOO_overlap_dotmatrix_top%d.pdf", k)),
+       p_dot, width = 6.8, height = 9.0, device = cairo_pdf)
+
+# ---- "UpSet-like" intersection size bar chart (no extra packages) ----
+# Build a signature string per feature, then count identical signatures
+sig_tbl <- crit_df %>%
+  mutate(signature = paste0(
+    ifelse(Top_RMSE, "RMSE+", "RMSE-"), "|",
+    ifelse(Top_R2, "R2+", "R2-"), "|",
+    ifelse(Top_Separation, "Sep+", "Sep-"), "|",
+    ifelse(Top_Evidence, "FDR+", "FDR-")
+  )) %>%
+  count(signature, name = "n_features") %>%
+  arrange(desc(n_features))
+
+# Keep only intersections that actually occur (all do) and plot top 12 for readability
+sig_plot <- sig_tbl %>% slice(1:min(12, nrow(sig_tbl))) %>%
+  mutate(signature = factor(signature, levels = rev(signature)))
+
+p_up <- ggplot(sig_plot, aes(x = signature, y = n_features)) +
+  geom_col() +
+  coord_flip() +
+  labs(
+    title = sprintf("Intersection sizes for top-%d membership patterns", k),
+    subtitle = "Each bar counts features sharing the same top-k membership signature",
+    x = NULL, y = "Number of features"
+  ) +
+  theme_classic(base_size = 8)
+
+ggsave(file.path(out_plt, sprintf("LOO_overlap_intersections_top%d.pdf", k)),
+       p_up, width = 7.6, height = 4.4, device = cairo_pdf)
+
+# ---- OPTIONAL: Composite InfluenceScore (you control weights) ----
+# This is the "one number" your PI probably wants — but the weights are a scientific choice.
+w_rmse <- 0.40
+w_sep  <- 0.40
+w_fdr  <- 0.20
+# (R2 often redundant with RMSE; keep at 0 unless you have reason)
+w_r2   <- 0.00
+
+S2 <- S %>%
+  mutate(
+    z_rmse = as.numeric(scale(abs(d_RMSE_loo))),
+    z_sep  = as.numeric(scale(abs(d_delta_DiffAge))),
+    z_fdr  = as.numeric(scale(-log10(pmax(FDR_wilcox, 1e-300)))),
+    z_r2   = as.numeric(scale(abs(d_R2_loo))),
+    InfluenceScore = w_rmse*z_rmse + w_sep*z_sep + w_fdr*z_fdr + w_r2*z_r2
+  ) %>%
+  arrange(desc(InfluenceScore))
+
+write_csv(S2, file.path(out_tbl, sprintf("LOO_feature_impact_with_InfluenceScore_top%d.csv", k)))
+
+# Visualize composite score ranking
+p_comp <- S2 %>%
+  mutate(left_out = factor(left_out, levels = rev(left_out))) %>%
+  ggplot(aes(x = left_out, y = InfluenceScore)) +
+  geom_col() +
+  coord_flip() +
+  labs(
+    title = "Composite InfluenceScore across LOO criteria",
+    subtitle = sprintf("Weights: RMSE=%.2f, Separation=%.2f, Evidence=%.2f, R2=%.2f", w_rmse, w_sep, w_fdr, w_r2),
+    x = NULL, y = "InfluenceScore (weighted z-sum)"
+  ) +
+  theme_classic(base_size = 8)
+
+ggsave(file.path(out_plt, sprintf("LOO_composite_InfluenceScore_top%d.pdf", k)),
+       p_comp, width = 7.6, height = 7.2, device = cairo_pdf)
+
+
+```
+
+
+
+```{r loo_070_done, message=FALSE}
+message("Wrote tables to: ", out_tbl)
+message("Wrote plots  to: ", out_plt)
+```
+
+
+
+```{r loo_add_DSmedian_metric_and_plot, message=FALSE}
+# ============================================================
+# Add LOO metric: median DiffAge in DS for each ablation
+# + export updated summary + plot
+# Assumes summ_tbl exists and includes med_DS_DiffAge and left_out.
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(readr)
+  library(ggplot2)
+})
+
+stopifnot(exists("summ_tbl"))
+
+# Pull FULL model DS median DiffAge (your ~+8.4 yrs should live here)
+full_medDS <- summ_tbl %>%
+  filter(left_out == "FULL") %>%
+  slice(1) %>%
+  pull(med_DS_DiffAge)
+
+if (length(full_medDS) != 1 || !is.finite(full_medDS)) {
+  stop("Could not extract a finite FULL med_DS_DiffAge from summ_tbl.")
+}
+
+summ_tbl2 <- summ_tbl %>%
+  mutate(
+    d_med_DS_DiffAge_vs_FULL = med_DS_DiffAge - full_medDS
+  )
+
+# Overwrite or write a new table
+write_csv(summ_tbl2, file.path(out_tbl, "LOO_feature_impact_summary_WITH_DSmedian.csv"))
+
+# Plot: DS median DiffAge by ablation (absolute), with FULL reference line
+p_dsmed_abs_df <- summ_tbl2 %>%
+  filter(left_out != "FULL") %>%
+  arrange(desc(med_DS_DiffAge)) %>%
+  mutate(left_out = factor(left_out, levels = left_out))
+
+p_dsmed_abs <- ggplot(p_dsmed_abs_df, aes(x = left_out, y = med_DS_DiffAge)) +
+  geom_hline(yintercept = full_medDS, linewidth = 0.2, color = "grey40", linetype = 2) +
+  geom_segment(aes(xend = left_out, y = full_medDS, yend = med_DS_DiffAge), linewidth = 0.6) +
+  geom_point(size = 2.2) +
+  coord_flip() +
+  labs(
+    title = "LOO: DS median DiffAge per ablated model",
+    subtitle = paste0("Dashed line = FULL model DS median DiffAge = ", signif(full_medDS, 3), " years"),
+    x = NULL,
+    y = "Median DiffAge in DS (years)"
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "LOO_DS_medianDiffAge_absolute.pdf"), p_dsmed_abs, w = 8.2, h = 8.8)
+
+# Plot: change vs FULL (Δ DS median DiffAge)
+p_dsmed_delta_df <- summ_tbl2 %>%
+  filter(left_out != "FULL") %>%
+  arrange(desc(abs(d_med_DS_DiffAge_vs_FULL))) %>%
+  mutate(left_out = factor(left_out, levels = left_out))
+
+p_dsmed_delta <- ggplot(p_dsmed_delta_df, aes(x = left_out, y = d_med_DS_DiffAge_vs_FULL)) +
+  geom_hline(yintercept = 0, linewidth = axis_lw, color = "grey60") +
+  geom_segment(aes(xend = left_out, y = 0, yend = d_med_DS_DiffAge_vs_FULL), linewidth = 0.6) +
+  geom_point(size = 2.2) +
+  coord_flip() +
+  labs(
+    title = "LOO: sensitivity of DS median DiffAge",
+    subtitle = "Δ = (DS median DiffAge in ablated model) − (DS median DiffAge in FULL model)",
+    x = NULL,
+    y = "Δ DS median DiffAge (years)"
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "LOO_DS_medianDiffAge_delta_vs_FULL.pdf"), p_dsmed_delta, w = 8.2, h = 8.8)
+
+message("Wrote: LOO_feature_impact_summary_WITH_DSmedian.csv + DS median DiffAge plots.")
+
+```
+
+```{r loo_corr_000_setup, message=FALSE}
+# ============================================================
+# Correlation matrix analysis across the 26 ImmuneAge subsets
+# Goal:
+#   - quantify feature–feature correlation structure in Controls@T1
+#   - test whether correlations are uniformly high (shared age axis) vs heterogeneous
+# Outputs (same LOO folder structure):
+#   <out_root>/tables/*.csv
+#   <out_root>/plots/*.pdf
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(stringr)
+  library(ggplot2)
+})
+
+# ---- reuse your existing paths if already defined earlier ----
+# base_unf  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered"
+# out_root  <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO"
+# out_tbl   <- file.path(out_root, "tables")
+# out_plt   <- file.path(out_root, "plots")
+
+# If this chunk is run standalone (cold), define them:
+if (!exists("base_unf")) {
+  base_unf  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered"
+}
+if (!exists("out_root")) {
+  out_root  <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO"
+}
+out_tbl <- file.path(out_root, "tables")
+out_plt <- file.path(out_root, "plots")
+dir.create(out_tbl, showWarnings = FALSE, recursive = TRUE)
+dir.create(out_plt, showWarnings = FALSE, recursive = TRUE)
+
+# ---- inputs ----
+z_ctrl_fp <- file.path(base_unf, "z_ctrl.csv")
+cache2_fp <- file.path(base_unf, "STEP2_cache.rds")
+
+# ---- plot style (lightweight, paper-ish) ----
+base_size <- 8
+axis_lw   <- 0.125
+theme_paper <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black")
+  )
+
+ggsave_pdf <- function(path, plot, w=7.0, h=6.0) {
+  ggsave(filename = path, plot = plot, width = w, height = h, device = cairo_pdf)
+}
+
+```
+
+
+```{r loo_corr_010_load_ctrl_design, message=FALSE}
+# ============================================================
+# Load Z (controls) and restrict to Controls@T1 with complete-case
+# ============================================================
+
+Zc_df <- readr::read_csv(z_ctrl_fp, show_col_types = FALSE) %>%
+  dplyr::rename(subset = feature)
+
+stopifnot("subset" %in% names(Zc_df))
+
+cache2    <- readRDS(cache2_fp)
+src_cache <- cache2$src_cache
+stopifnot(is.list(src_cache), length(src_cache) > 0)
+
+ctrl_samples_all <- setdiff(names(Zc_df), "subset")
+
+get_design_for <- function(samples) {
+  bind_rows(lapply(names(src_cache), function(sf) {
+    src_cache[[sf]]$design %>%
+      filter(sampleName %in% samples, timePoint == "T1") %>%
+      transmute(
+        sampleName = as.character(sampleName),
+        Age = suppressWarnings(as.numeric(ageAtDraw)),
+        sex = as.factor(sex)
+      )
+  })) %>% distinct(sampleName, .keep_all = TRUE)
+}
+
+D_ctrl0 <- get_design_for(ctrl_samples_all) %>%
+  filter(is.finite(Age), !is.na(sex))
+
+ctrl_samples_in_design <- intersect(ctrl_samples_all, D_ctrl0$sampleName)
+
+# feature x sample numeric matrix
+Zc0 <- Zc_df %>%
+  select(subset, all_of(ctrl_samples_in_design)) %>%
+  mutate(across(-subset, ~ suppressWarnings(as.numeric(.x))))
+M0 <- as.matrix(Zc0 %>% select(-subset))
+rownames(M0) <- Zc0$subset
+colnames(M0) <- ctrl_samples_in_design
+storage.mode(M0) <- "double"
+
+# reorder design to match columns
+D_ctrl0 <- D_ctrl0 %>%
+  filter(sampleName %in% colnames(M0)) %>%
+  arrange(match(sampleName, colnames(M0)))
+
+stopifnot(all(D_ctrl0$sampleName == colnames(M0)))
+
+# common complete-case across ALL 26 features (controls only)
+keep_ctrl <- apply(M0, 2, function(v) all(is.finite(v)))
+M <- M0[, keep_ctrl, drop = FALSE]
+D_ctrl <- D_ctrl0 %>% filter(sampleName %in% colnames(M))
+
+message("Controls used for correlation matrix (complete-case): ", ncol(M), " / ", ncol(M0))
+
+```
+
+
+```{r loo_corr_020_correlations, message=FALSE}
+# ============================================================
+# Compute correlation matrix + summary diagnostics
+# ============================================================
+
+# Correlation across samples (controls), between features (subsets)
+# (Pearson on z-values; Spearman also computed for robustness)
+C_spear   <- cor(t(M), use = "pairwise.complete.obs", method = "spearman")
+C_pearson <- cor(t(M), use = "pairwise.complete.obs", method = "pearson")
+
+# Long-format upper triangle for summaries
+upper_long <- function(Cmat) {
+  stopifnot(nrow(Cmat) == ncol(Cmat))
+  feats <- rownames(Cmat)
+  idx <- which(upper.tri(Cmat, diag = FALSE), arr.ind = TRUE)
+  tibble(
+    subset_1 = feats[idx[,1]],
+    subset_2 = feats[idx[,2]],
+    r = as.numeric(Cmat[idx])
+  )
+}
+
+L_pear <- upper_long(C_pearson)
+L_spr  <- upper_long(C_spear)
+
+# Global distribution summaries
+summ_dist <- function(L) {
+  tibble(
+    n_pairs = nrow(L),
+    mean_r  = mean(L$r, na.rm = TRUE),
+    median_r= median(L$r, na.rm = TRUE),
+    sd_r    = sd(L$r, na.rm = TRUE),
+    p10     = quantile(L$r, 0.10, na.rm = TRUE),
+    p25     = quantile(L$r, 0.25, na.rm = TRUE),
+    p75     = quantile(L$r, 0.75, na.rm = TRUE),
+    p90     = quantile(L$r, 0.90, na.rm = TRUE),
+    frac_abs_ge_0.5 = mean(abs(L$r) >= 0.5, na.rm = TRUE),
+    frac_abs_ge_0.75= mean(abs(L$r) >= 0.75, na.rm = TRUE)
+  )
+}
+
+dist_pear <- summ_dist(L_pear) %>% mutate(method = "pearson")
+dist_spr  <- summ_dist(L_spr)  %>% mutate(method = "spearman")
+
+# Per-feature "connectedness": mean |r|, max |r|, fraction strongly correlated
+per_feat_stats <- function(Cmat) {
+  feats <- rownames(Cmat)
+  map_dfr(feats, function(f) {
+    rv <- Cmat[f, feats]
+    rv <- rv[feats != f]
+    tibble(
+      subset = f,
+      mean_abs_r = mean(abs(rv), na.rm = TRUE),
+      max_abs_r  = max(abs(rv), na.rm = TRUE),
+      frac_abs_ge_0.5  = mean(abs(rv) >= 0.5, na.rm = TRUE),
+      frac_abs_ge_0.75 = mean(abs(rv) >= 0.75, na.rm = TRUE),
+      mean_r = mean(rv, na.rm = TRUE),
+      median_r = median(rv, na.rm = TRUE)
+    )
+  }) %>% arrange(desc(mean_abs_r))
+}
+
+feat_pear <- per_feat_stats(C_pearson) %>% mutate(method = "pearson")
+feat_spr  <- per_feat_stats(C_spear)   %>% mutate(method = "spearman")
+
+# "Is everything correlated because of age?" diagnostic:
+# partial correlation proxy: regress each feature on Age + sex, correlate residuals (controls only)
+# This checks whether feature–feature correlation persists after removing age/sex association.
+residualize_feature <- function(y, Age, sex) {
+  df <- tibble(y = as.numeric(y), Age = as.numeric(Age), sex = sex) %>%
+    filter(is.finite(y), is.finite(Age), !is.na(sex))
+  # if all y missing or too few rows, return NA vector
+  if (nrow(df) < 10) return(rep(NA_real_, length(y)))
+  fit <- lm(y ~ Age + sex, data = df)
+  # return residuals aligned to original order
+  # simplest: refit on full rows and map back using model.frame row order
+  # We'll compute residuals for all entries using predict on full (including NA where needed)
+  pred <- rep(NA_real_, length(y))
+  ok <- is.finite(y) & is.finite(Age) & !is.na(sex)
+  pred[ok] <- as.numeric(predict(fit, newdata = tibble(Age = Age[ok], sex = sex[ok])))
+  out <- y - pred
+  out
+}
+
+Age_vec <- D_ctrl$Age
+sex_vec <- D_ctrl$sex
+
+M_resid <- M
+for (i in seq_len(nrow(M_resid))) {
+  M_resid[i, ] <- residualize_feature(M[i, ], Age_vec, sex_vec)
+}
+
+C_resid_pear <- cor(t(M_resid), use = "pairwise.complete.obs", method = "pearson")
+L_resid      <- upper_long(C_resid_pear)
+dist_resid   <- summ_dist(L_resid) %>% mutate(method = "pearson_residuals(Age+sex)")
+feat_resid   <- per_feat_stats(C_resid_pear) %>% mutate(method = "pearson_residuals(Age+sex)")
+
+# ============================================================
+# Write tables
+# ============================================================
+write_csv(dist_pear,  file.path(out_tbl, "CorrMatrix_distribution_pearson.csv"))
+write_csv(dist_spr,   file.path(out_tbl, "CorrMatrix_distribution_spearman.csv"))
+write_csv(dist_resid, file.path(out_tbl, "CorrMatrix_distribution_residualAgeSex_pearson.csv"))
+
+write_csv(L_pear,     file.path(out_tbl, "CorrMatrix_pairs_pearson_upperTriangle.csv"))
+write_csv(L_spr,      file.path(out_tbl, "CorrMatrix_pairs_spearman_upperTriangle.csv"))
+write_csv(L_resid,    file.path(out_tbl, "CorrMatrix_pairs_residualAgeSex_pearson_upperTriangle.csv"))
+
+write_csv(feat_pear,  file.path(out_tbl, "CorrMatrix_perFeature_stats_pearson.csv"))
+write_csv(feat_spr,   file.path(out_tbl, "CorrMatrix_perFeature_stats_spearman.csv"))
+write_csv(feat_resid, file.path(out_tbl, "CorrMatrix_perFeature_stats_residualAgeSex_pearson.csv"))
+
+```
+
+
+```{r loo_corr_030_plots, message=FALSE}
+# ============================================================
+# Plots (Controls@T1; complete-case across all 26 features)
+#   1) Correlation heatmap (Spearman on z)  [PRIMARY]
+#   2) Residual-correlation heatmap (Spearman after residualizing Age+sex) [PRIMARY]
+#   3) Pairwise-correlation histograms: Spearman (raw z) vs Spearman (residuals)
+#
+# Assumes these objects already exist from prior chunks:
+#   C_spear        : Spearman correlation of features (z) in controls
+#   M_resid        : feature x sample matrix after residualizing each feature ~ Age + sex
+#   upper_long()   : function that returns upper triangle long table with column r
+#   summ_dist()    : function that summarizes distribution of r
+#   per_feat_stats(): function that computes per-feature correlation stats
+#   out_plt, out_tbl, theme_paper, ggsave_pdf
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  library(scales)
+  library(readr)
+})
+
+# ---------------------------
+# Helper: matrix -> long for geom_tile
+# ---------------------------
+mat_to_long <- function(Cmat, feats_order = rownames(Cmat)) {
+  Cmat <- Cmat[feats_order, feats_order, drop = FALSE]
+  feats <- feats_order
+  expand_grid(subset_x = feats, subset_y = feats) %>%
+    mutate(
+      r = as.numeric(Cmat[cbind(match(subset_x, feats), match(subset_y, feats))]),
+      subset_x = factor(subset_x, levels = feats),
+      subset_y = factor(subset_y, levels = rev(feats))
+    )
+}
+
+# ---------------------------
+# Build residual Spearman correlation matrix
+# ---------------------------
+C_resid_spear <- cor(t(M_resid), use = "pairwise.complete.obs", method = "spearman")
+
+# ---------------------------
+# Order features by hierarchical clustering on RAW Spearman (prettier blocks)
+# ---------------------------
+hc  <- hclust(as.dist(1 - C_spear), method = "complete")
+ord <- rownames(C_spear)[hc$order]
+
+C_spear_ord       <- C_spear[ord, ord, drop = FALSE]
+C_resid_spear_ord <- C_resid_spear[ord, ord, drop = FALSE]
+
+df_tile_spear  <- mat_to_long(C_spear_ord, ord)
+df_tile_resid  <- mat_to_long(C_resid_spear_ord, ord)
+
+# Symmetric limits (honest/comparable)
+lim_r <- 1
+
+# ---------------------------
+# (1) Heatmap: RAW Spearman correlations on z
+# ---------------------------
+p_hm1 <- ggplot(df_tile_spear, aes(x = subset_x, y = subset_y, fill = r)) +
+  geom_tile() +
+  scale_fill_gradient2(
+    midpoint = 0,
+    limits   = c(-lim_r, lim_r),
+    oob      = scales::squish,
+    low      = "#3B4CC0",
+    mid      = "white",
+    high     = "#B40426",
+    name     = expression(rho)
+  ) +
+  labs(
+    title = "Controls@T1: feature–feature correlation (Spearman on z)",
+    subtitle = "Ordered by hierarchical clustering on 1 − ρ (raw z-values)",
+    x = NULL, y = NULL
+  ) +
+  theme_paper +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.5),
+    axis.text.y = element_text(size = 5.5)
+  )
+
+ggsave_pdf(file.path(out_plt, "CorrMatrix_heatmap_Spearman_controlsT1.pdf"), p_hm1, w = 10.5, h = 9.0)
+
+# ---------------------------
+# (2) Heatmap: Spearman correlations AFTER removing Age + sex effects
+# ---------------------------
+p_hm2 <- ggplot(df_tile_resid, aes(x = subset_x, y = subset_y, fill = r)) +
+  geom_tile() +
+  scale_fill_gradient2(
+    midpoint = 0,
+    limits   = c(-lim_r, lim_r),
+    oob      = scales::squish,
+    low      = "#3B4CC0",
+    mid      = "white",
+    high     = "#B40426",
+    name     = expression(rho)
+  ) +
+  labs(
+    title = "Controls@T1: residual feature–feature correlation after Age + sex",
+    subtitle = "Each feature residualized by lm(feature ~ Age + sex); Spearman ρ on residuals",
+    x = NULL, y = NULL
+  ) +
+  theme_paper +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.5),
+    axis.text.y = element_text(size = 5.5)
+  )
+
+ggsave_pdf(file.path(out_plt, "CorrMatrix_heatmap_SpearmanResiduals_AgeSex_controlsT1.pdf"), p_hm2, w = 10.5, h = 9.0)
+
+# ---------------------------
+# (3) Histograms of pairwise correlations: RAW vs residual (Spearman)
+# ---------------------------
+L_spear      <- upper_long(C_spear)
+L_resid_spr  <- upper_long(C_resid_spear)
+
+hist_df <- bind_rows(
+  L_spear     %>% mutate(type = "Spearman (z)"),
+  L_resid_spr %>% mutate(type = "Spearman (residuals after Age+sex)")
+)
+
+p_hist <- ggplot(hist_df, aes(x = r)) +
+  geom_histogram(bins = 40, color = "black", fill = "grey75") +
+  facet_wrap(~ type, ncol = 1) +
+  labs(
+    title = "Distribution of pairwise feature–feature correlations (Controls@T1)",
+    subtitle = "Spearman ρ on raw z-values vs residuals after removing Age+sex",
+    x = expression(Spearman~rho),
+    y = "Count"
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "CorrMatrix_pairwiseR_hist_Spearman_raw_vs_residual.pdf"), p_hist, w = 6.5, h = 7.0)
+
+# ---------------------------
+# Write residual-Spearman tables (so this chunk is self-consistent)
+# ---------------------------
+dist_resid_spr <- summ_dist(L_resid_spr) %>% mutate(method = "spearman_residuals(Age+sex)")
+feat_resid_spr <- per_feat_stats(C_resid_spear) %>% mutate(method = "spearman_residuals(Age+sex)")
+
+write_csv(dist_resid_spr, file.path(out_tbl, "CorrMatrix_distribution_residualAgeSex_spearman.csv"))
+write_csv(L_resid_spr,    file.path(out_tbl, "CorrMatrix_pairs_residualAgeSex_spearman_upperTriangle.csv"))
+write_csv(feat_resid_spr, file.path(out_tbl, "CorrMatrix_perFeature_stats_residualAgeSex_spearman.csv"))
+
+
+
+```
+
+
+```{r loo_corr_040_done, message=FALSE}
+message("Correlation matrix tables written to: ", out_tbl)
+message("Correlation matrix plots  written to: ", out_plt)
+
+```
+
+## Chunk 2 — One-look PI-friendly figure (dendrogram + modules, Age correlation, residual heatmap)
+
+This assumes you already ran the correlation analysis chunk so you have:
+- `C_spear` (raw Spearman feature–feature matrix in controls)
+- `C_resid_spear` *or* `M_resid` (so we can compute it)
+- `M` (feature × samples z for controls)
+- `D_ctrl` with `Age` and `sex`
+- `out_tbl`, `out_plt`, `theme_paper`, `ggsave_pdf`
+
+
+```{r corr_summary_oneLook_PIfigure, message=FALSE}
+# ============================================================
+# One-look summary figure:
+# (a) dendrogram + module assignment (from raw Spearman)
+# (b) Age correlation per feature (Spearman feature vs Age in controls)
+# (c) residual correlation heatmap (Spearman after residualizing Age+sex)
+# All aligned to the same feature order from the dendrogram.
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(ggplot2)
+  library(readr)
+  library(scales)
+})
+
+# --- guards ---
+stopifnot(exists("C_spear"))
+stopifnot(exists("M"))
+stopifnot(exists("D_ctrl"))
+stopifnot(all(colnames(M) == D_ctrl$sampleName))
+
+# Residual correlation matrix: use existing C_resid_spear if present, else compute from M_resid if present
+if (!exists("C_resid_spear")) {
+  stopifnot(exists("M_resid"))
+  C_resid_spear <- cor(t(M_resid), use = "pairwise.complete.obs", method = "spearman")
+}
+
+# ---------------------------
+# 1) Dendrogram order + module assignment
+# ---------------------------
+hc  <- hclust(as.dist(1 - C_spear), method = "complete")
+ord <- rownames(C_spear)[hc$order]
+
+# Choose number of modules (PI-friendly default = 2; you can change to 3/4)
+k_mod <- 2
+mod <- cutree(hc, k = k_mod)
+mod <- mod[ord]
+
+module_tbl <- tibble(
+  subset = ord,
+  module = factor(mod, levels = sort(unique(mod)))
+)
+
+write_csv(module_tbl, file.path(out_tbl, "CorrMatrix_modules_fromSpearman_hclust.csv"))
+
+# ---------------------------
+# 2) Panel (b): feature vs Age correlation (controls)
+# ---------------------------
+Age <- D_ctrl$Age
+
+age_cor_tbl <- map_dfr(ord, function(f) {
+  v <- as.numeric(M[f, ])
+  ok <- is.finite(v) & is.finite(Age)
+  if (sum(ok) < 10) {
+    return(tibble(subset = f, rho_age = NA_real_, p_age = NA_real_))
+  }
+  ct <- suppressWarnings(cor.test(v[ok], Age[ok], method = "spearman", exact = FALSE))
+  tibble(subset = f, rho_age = as.numeric(ct$estimate), p_age = ct$p.value)
+}) %>%
+  left_join(module_tbl, by = "subset") %>%
+  mutate(FDR_age = p.adjust(p_age, method = "BH")) %>%
+  mutate(subset = factor(subset, levels = rev(ord)))
+
+write_csv(age_cor_tbl, file.path(out_tbl, "CorrMatrix_feature_vs_Age_spearman_controlsT1.csv"))
+
+p_age <- ggplot(age_cor_tbl, aes(x = rho_age, y = subset, color = module)) +
+  geom_vline(xintercept = 0, linewidth = axis_lw, color = "grey60") +
+  geom_point(size = 2.2) +
+  labs(
+    title = "Feature–Age association in Controls@T1",
+    subtitle = "Spearman ρ(feature z, Age); colored by dendrogram module",
+    x = expression(Spearman~rho~"(feature, Age)"),
+    y = NULL,
+    color = "Module"
+  ) +
+  theme_paper +
+  theme(axis.text.y = element_text(size = 6.2))
+
+# ---------------------------
+# 3) Panel (c): residual correlation heatmap (aligned to ord)
+# ---------------------------
+C_resid_ord <- C_resid_spear[ord, ord, drop = FALSE]
+
+mat_to_long <- function(Cmat, feats_order) {
+  Cmat <- Cmat[feats_order, feats_order, drop = FALSE]
+  feats <- feats_order
+  expand_grid(subset_x = feats, subset_y = feats) %>%
+    mutate(
+      r = as.numeric(Cmat[cbind(match(subset_x, feats), match(subset_y, feats))]),
+      subset_x = factor(subset_x, levels = feats),
+      subset_y = factor(subset_y, levels = rev(feats))
+    )
+}
+
+df_resid <- mat_to_long(C_resid_ord, ord)
+
+p_resid <- ggplot(df_resid, aes(x = subset_x, y = subset_y, fill = r)) +
+  geom_tile() +
+  scale_fill_gradient2(
+    midpoint = 0,
+    limits   = c(-1, 1),
+    oob      = scales::squish,
+    low      = "#3B4CC0",
+    mid      = "white",
+    high     = "#B40426",
+    name     = expression(rho)
+  ) +
+  labs(
+    title = "Residual feature–feature correlation (Controls@T1)",
+    subtitle = "Each feature residualized by lm(feature ~ Age + sex); Spearman ρ on residuals",
+    x = NULL, y = NULL
+  ) +
+  theme_paper +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.0),
+    axis.text.y = element_text(size = 5.0)
+  )
+
+# ---------------------------
+# 4) Panel (a): dendrogram (horizontal) with module colors, aligned to ord
+# Build dendrogram segments without extra packages
+# ---------------------------
+# Convert hclust to segment table (horizontal dendrogram: x=height, y=leaf position)
+hclust_segments <- function(hc_obj) {
+  n <- length(hc_obj$order)
+  # leaf positions along y
+  y_leaf <- setNames(seq_len(n), hc_obj$labels[hc_obj$order])
+
+  # each node id: leaves 1..n, internal nodes (n+1)..(2n-1)
+  x_node <- rep(NA_real_, 2*n - 1)
+  y_node <- rep(NA_real_, 2*n - 1)
+
+  # initialize leaves
+  for (i in seq_len(n)) {
+    lab <- hc_obj$labels[i]
+    y_node[i] <- y_leaf[lab]
+    x_node[i] <- 0
+  }
+
+  segs <- list()
+  for (k in seq_len(n - 1)) {
+    node_id <- n + k
+    kids <- hc_obj$merge[k, ]  # negative = leaf, positive = internal
+    kid_ids <- ifelse(kids < 0, -kids, n + kids)
+
+    # parent coords
+    x_node[node_id] <- hc_obj$height[k]
+    y_node[node_id] <- mean(y_node[kid_ids], na.rm = TRUE)
+
+    # segments from parent to each child (horizontal then vertical implied by two segments)
+    for (kid in kid_ids) {
+      # horizontal segment: child x -> parent x at child's y
+      segs[[length(segs) + 1]] <- tibble(
+        x = x_node[kid], xend = x_node[node_id],
+        y = y_node[kid], yend = y_node[kid]
+      )
+      # vertical segment: at parent x from child y -> parent y
+      segs[[length(segs) + 1]] <- tibble(
+        x = x_node[node_id], xend = x_node[node_id],
+        y = y_node[kid], yend = y_node[node_id]
+      )
+    }
+  }
+
+  seg_df <- bind_rows(segs)
+
+  # tip points
+  tip_df <- tibble(
+    subset = hc_obj$labels[hc_obj$order],
+    y = seq_len(n),
+    x = 0
+  )
+
+  list(segments = seg_df, tips = tip_df)
+}
+
+dend <- hclust_segments(hc)
+
+tip_df <- dend$tips %>%
+  left_join(module_tbl %>% mutate(subset = as.character(subset)), by = c("subset" = "subset")) %>%
+  mutate(subset = factor(subset, levels = ord))
+
+p_den <- ggplot() +
+  geom_segment(data = dend$segments, aes(x = x, xend = xend, y = y, yend = yend), linewidth = 0.25) +
+  geom_point(data = tip_df, aes(x = x, y = y, color = module), size = 1.8) +
+  scale_y_continuous(
+    breaks = seq_len(length(ord)),
+    labels = rev(ord),  # match the factor orientation used elsewhere
+    expand = expansion(mult = c(0.01, 0.01))
+  ) +
+  scale_x_reverse(expand = expansion(mult = c(0.02, 0.02))) + # reverse so tree “grows” left->right visually
+  labs(
+    title = "Feature modules (Controls@T1)",
+    subtitle = sprintf("Hierarchical clustering on 1 − Spearman ρ; cut into k=%d modules", k_mod),
+    x = NULL, y = NULL,
+    color = "Module"
+  ) +
+  theme_paper +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    legend.position = "right"
+  )
+
+# ---------------------------
+# Combine panels into one-look figure
+# Use patchwork if available; otherwise write panels separately.
+# ---------------------------
+combined_path <- file.path(out_plt, "CorrMatrix_oneLookSummary_dendro_ageCorr_residHeatmap.pdf")
+
+if (requireNamespace("patchwork", quietly = TRUE)) {
+  p_combo <- (p_den | p_age) / p_resid +
+    patchwork::plot_layout(heights = c(1, 2))
+  ggsave_pdf(combined_path, p_combo, w = 12.5, h = 10.5)
+} else {
+  # Fallback: export three aligned panels separately
+  ggsave_pdf(file.path(out_plt, "CorrMatrix_panelA_dendrogram_modules.pdf"), p_den,  w = 6.0,  h = 7.0)
+  ggsave_pdf(file.path(out_plt, "CorrMatrix_panelB_ageCorrelation.pdf"),       p_age,  w = 6.0,  h = 7.0)
+  ggsave_pdf(file.path(out_plt, "CorrMatrix_panelC_residualHeatmap.pdf"),      p_resid, w = 10.5, h = 9.0)
+  message("patchwork not installed -> wrote separate panel PDFs instead of a combined one-look figure.")
+}
+message("Wrote one-look summary figure + module/age-corr tables.")
+
+```
+
+## LOO w/o refitting 27 enero 2026
+
+```{r immuneAge_fixedModel_dropout_LOO, message=FALSE}
+# ============================================================
+# ImmuneAge "fixed-model drop-out" (no retraining per feature)
+# Meaning:
+#   - Fit FULL PCA (TC only) once and FULL clock (TC only) once.
+#   - For each feature j, set z_j = 0 for all subjects (TC and DS),
+#     recompute PC1 using the SAME loadings, and recompute predictions
+#     using the SAME regression coefficients.
+#
+# This measures attribution within the already-built model, not redundancy.
+#
+# Outputs:
+#   <out_root>/tables/*.csv
+#   <out_root>/plots/*.pdf
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(ggplot2)
+  library(scales)
+})
+
+# ---------------------------
+# Paths (EDIT ONLY THESE IF NEEDED)
+# ---------------------------
+base_unf  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered"
+z_ctrl_fp <- file.path(base_unf, "z_ctrl.csv")
+z_ds_fp   <- file.path(base_unf, "z_ds.csv")
+cache2_fp <- file.path(base_unf, "STEP2_cache.rds")
+
+# Put fixed-dropout outputs next to your LOO outputs but separate
+out_root <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO/fixed_dropout"
+out_tbl  <- file.path(out_root, "tables")
+out_plt  <- file.path(out_root, "plots")
+dir.create(out_tbl, showWarnings = FALSE, recursive = TRUE)
+dir.create(out_plt, showWarnings = FALSE, recursive = TRUE)
+
+# ---------------------------
+# Plot aesthetics (thin-line style)
+# ---------------------------
+base_size <- 8
+axis_lw   <- 0.125
+smooth_lw <- 0.25
+
+theme_paper <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black")
+  )
+
+ggsave_pdf <- function(path, plot, w=7.8, h=8.8) {
+  ggsave(filename = path, plot = plot, width = w, height = h, device = cairo_pdf)
+}
+
+# ---------------------------
+# Helpers
+# ---------------------------
+metrics_regression <- function(y_true, y_pred) {
+  ok <- is.finite(y_true) & is.finite(y_pred)
+  y_true <- y_true[ok]; y_pred <- y_pred[ok]
+  if (length(y_true) < 3) return(tibble(n = length(y_true), RMSE = NA_real_, MAE = NA_real_, R2 = NA_real_))
+  ss_res <- sum((y_true - y_pred)^2)
+  ss_tot <- sum((y_true - mean(y_true))^2)
+  tibble(
+    n    = length(y_true),
+    RMSE = sqrt(mean((y_true - y_pred)^2)),
+    MAE  = mean(abs(y_true - y_pred)),
+    R2   = 1 - ss_res / ss_tot
+  )
+}
+
+# design pull (T1 only)
+get_design_for <- function(src_cache, samples, group_label) {
+  bind_rows(lapply(names(src_cache), function(sf) {
+    src_cache[[sf]]$design %>%
+      dplyr::filter(sampleName %in% samples, timePoint == "T1") %>%
+      dplyr::transmute(
+        sampleName = as.character(sampleName),
+        Age = suppressWarnings(as.numeric(ageAtDraw)),
+        sex = as.factor(sex),
+        Group = group_label
+      )
+  })) %>% dplyr::distinct(sampleName, .keep_all = TRUE)
+}
+
+# ---------------------------
+# 1) Load data
+# ---------------------------
+Zc_df <- readr::read_csv(z_ctrl_fp, show_col_types = FALSE) %>% dplyr::rename(subset = feature)
+Zd_df <- readr::read_csv(z_ds_fp,   show_col_types = FALSE) %>% dplyr::rename(subset = feature)
+
+cache2 <- readRDS(cache2_fp)
+src_cache <- cache2$src_cache
+
+features <- Zc_df$subset
+stopifnot(setequal(features, Zd_df$subset))
+
+ctrl_samples_all <- setdiff(names(Zc_df), "subset")
+ds_samples_all   <- setdiff(names(Zd_df), "subset")
+
+# Designs (Age/sex)
+D_ctrl0 <- get_design_for(src_cache, ctrl_samples_all, "TC") %>%
+  dplyr::filter(is.finite(Age), !is.na(sex))
+D_ds0   <- get_design_for(src_cache, ds_samples_all,   "DS") %>%
+  dplyr::filter(is.finite(Age), !is.na(sex))
+
+# Keep only samples present in design
+ctrl_samples <- intersect(ctrl_samples_all, D_ctrl0$sampleName)
+ds_samples   <- intersect(ds_samples_all,   D_ds0$sampleName)
+
+# feature x sample matrices
+to_mat <- function(Zdf, keep_samples) {
+  m <- Zdf %>%
+    dplyr::select(subset, all_of(keep_samples)) %>%
+    dplyr::mutate(dplyr::across(-subset, ~ suppressWarnings(as.numeric(.x))))
+  out <- as.matrix(m %>% dplyr::select(-subset))
+  rownames(out) <- m$subset
+  colnames(out) <- keep_samples
+  storage.mode(out) <- "double"
+  out
+}
+
+Zc0 <- to_mat(Zc_df, ctrl_samples)
+Zd0 <- to_mat(Zd_df, ds_samples)
+
+# reorder designs to match columns
+D_ctrl0 <- D_ctrl0 %>% dplyr::filter(sampleName %in% colnames(Zc0)) %>% dplyr::arrange(match(sampleName, colnames(Zc0)))
+D_ds0   <- D_ds0   %>% dplyr::filter(sampleName %in% colnames(Zd0)) %>% dplyr::arrange(match(sampleName, colnames(Zd0)))
+
+stopifnot(all(D_ctrl0$sampleName == colnames(Zc0)))
+stopifnot(all(D_ds0$sampleName   == colnames(Zd0)))
+
+# Common complete-case (per group) across ALL features
+keep_ctrl <- apply(Zc0, 2, function(v) all(is.finite(v)))
+keep_ds   <- apply(Zd0, 2, function(v) all(is.finite(v)))
+
+Zc <- Zc0[, keep_ctrl, drop = FALSE]
+Zd <- Zd0[, keep_ds,   drop = FALSE]
+D_ctrl <- D_ctrl0 %>% dplyr::filter(sampleName %in% colnames(Zc))
+D_ds   <- D_ds0   %>% dplyr::filter(sampleName %in% colnames(Zd))
+
+stopifnot(all(D_ctrl$sampleName == colnames(Zc)))
+stopifnot(all(D_ds$sampleName   == colnames(Zd)))
+
+# ---------------------------
+# 2) Fit FULL fixed model ONCE: PCA(TC) + clock(TC)
+# ---------------------------
+Xc <- t(Zc)  # samples x features
+pca_full <- prcomp(Xc, center = FALSE, scale. = FALSE)
+
+# loadings for PC1, aligned to features
+load1 <- pca_full$rotation[, 1]
+stopifnot(all(names(load1) == colnames(Xc)))  # features
+
+# baseline PC1 for TC and DS using the same loadings
+pc1_tc <- as.numeric(pca_full$x[, 1]); names(pc1_tc) <- rownames(pca_full$x)
+pc1_ds <- as.numeric(predict(pca_full, newdata = t(Zd))[, 1]); names(pc1_ds) <- colnames(Zd)
+
+# Fit clock in TC: Age ~ PC1 + sex  (matches your updated pipeline)
+df_tc <- D_ctrl %>% dplyr::mutate(PC1 = pc1_tc[sampleName]) %>% dplyr::filter(is.finite(PC1))
+clock_fit <- lm(Age ~ PC1 + sex, data = df_tc)
+
+# Baseline predictions + DiffAge
+pred_tc_full <- as.numeric(predict(clock_fit, newdata = df_tc))
+df_tc_full <- df_tc %>%
+  dplyr::mutate(ControlAge = pred_tc_full,
+                DiffAge = ControlAge - Age)
+
+df_ds_full <- D_ds %>%
+  dplyr::mutate(PC1 = pc1_ds[sampleName]) %>%
+  dplyr::filter(is.finite(PC1)) %>%
+  dplyr::mutate(ControlAge = as.numeric(predict(clock_fit, newdata = .)),
+                DiffAge = ControlAge - Age)
+
+# Baseline metrics
+m_tc_full <- metrics_regression(df_tc_full$Age, df_tc_full$ControlAge)
+med_DS_full <- median(df_ds_full$DiffAge, na.rm = TRUE)
+med_TC_full <- median(df_tc_full$DiffAge, na.rm = TRUE)
+sep_full    <- med_DS_full - med_TC_full
+
+# Save baseline per-subject outputs
+baseline_out <- bind_rows(
+  df_tc_full %>% dplyr::mutate(Group="TC"),
+  df_ds_full %>% dplyr::mutate(Group="DS")
+) %>%
+  dplyr::select(sampleName, Group, Age, sex, PC1, ControlAge, DiffAge)
+
+write_csv(baseline_out, file.path(out_tbl, "FixedModel_BASELINE_per_subject_predictions.csv"))
+
+# ---------------------------
+# 3) Fixed-model drop-out per feature j (set z_j = 0)
+# math shortcut:
+#   PC1 = sum_k z_k * loading_k
+#   if we set z_j := 0, then PC1' = PC1 - z_j * loading_j
+# ---------------------------
+# Precompute z_j vectors aligned to each sample set
+Zc_long <- as.data.frame(t(Zc))  # samples x features
+Zd_long <- as.data.frame(t(Zd))  # samples x features
+# Ensure column order matches loadings order
+Zc_long <- Zc_long[, names(load1), drop = FALSE]
+Zd_long <- Zd_long[, names(load1), drop = FALSE]
+
+pc1_tc_vec <- df_tc_full$PC1
+names(pc1_tc_vec) <- df_tc_full$sampleName
+pc1_ds_vec <- df_ds_full$PC1
+names(pc1_ds_vec) <- df_ds_full$sampleName
+
+# function: compute summary for dropping one feature (fixed model)
+drop_one <- function(feat) {
+  w <- as.numeric(load1[feat])
+
+  # ΔPC1 when z_feat -> 0 is (- z_feat * w)
+  z_tc <- as.numeric(Zc_long[names(pc1_tc_vec), feat])
+  z_ds <- as.numeric(Zd_long[names(pc1_ds_vec), feat])
+
+  pc1_tc_new <- pc1_tc_vec - z_tc * w
+  pc1_ds_new <- pc1_ds_vec - z_ds * w
+
+  # Build newdata frames (same sex/Age, only PC1 changes)
+  tc_new <- df_tc_full %>%
+    dplyr::select(sampleName, Age, sex) %>%
+    dplyr::mutate(PC1 = pc1_tc_new[sampleName])
+
+  ds_new <- df_ds_full %>%
+    dplyr::select(sampleName, Age, sex) %>%
+    dplyr::mutate(PC1 = pc1_ds_new[sampleName])
+
+  # Predict using the SAME clock_fit coefficients (no refit)
+  tc_new <- tc_new %>%
+    dplyr::mutate(ControlAge = as.numeric(predict(clock_fit, newdata = tc_new)),
+                  DiffAge = ControlAge - Age)
+
+  ds_new <- ds_new %>%
+    dplyr::mutate(ControlAge = as.numeric(predict(clock_fit, newdata = ds_new)),
+                  DiffAge = ControlAge - Age)
+
+  # Metrics
+  m_tc <- metrics_regression(tc_new$Age, tc_new$ControlAge)
+  med_DS <- median(ds_new$DiffAge, na.rm = TRUE)
+  med_TC <- median(tc_new$DiffAge, na.rm = TRUE)
+  sep    <- med_DS - med_TC
+
+  tibble(
+    left_out = feat,
+    n_TC = nrow(tc_new),
+    n_DS = nrow(ds_new),
+
+    # control accuracy change (fixed model dropout)
+    RMSE_TC = m_tc$RMSE,
+    R2_TC   = m_tc$R2,
+    d_RMSE_TC_vs_FULL = m_tc$RMSE - m_tc_full$RMSE,
+    d_R2_TC_vs_FULL   = m_tc$R2   - m_tc_full$R2,
+
+    # DS median DiffAge shift
+    med_DS_DiffAge = med_DS,
+    d_med_DS_vs_FULL = med_DS - med_DS_full,
+
+    # separation shift
+    sep_DS_minus_TC = sep,
+    d_sep_vs_FULL   = sep - sep_full
+  )
+}
+
+drop_tbl <- purrr::map_dfr(features, drop_one)
+
+# Add FULL row for reference
+full_row <- tibble(
+  left_out = "FULL",
+  n_TC = nrow(df_tc_full),
+  n_DS = nrow(df_ds_full),
+  RMSE_TC = m_tc_full$RMSE,
+  R2_TC   = m_tc_full$R2,
+  d_RMSE_TC_vs_FULL = 0,
+  d_R2_TC_vs_FULL   = 0,
+  med_DS_DiffAge = med_DS_full,
+  d_med_DS_vs_FULL = 0,
+  sep_DS_minus_TC = sep_full,
+  d_sep_vs_FULL   = 0
+)
+
+drop_tbl_out <- bind_rows(full_row, drop_tbl)
+write_csv(drop_tbl_out, file.path(out_tbl, "FixedModel_dropout_feature_impact_summary.csv"))
+
+# ---------------------------
+# 4) Plots (lollipop style)
+# ---------------------------
+# (a) Δ DS median DiffAge (fixed dropout)
+p_ds <- drop_tbl_out %>%
+  dplyr::filter(left_out != "FULL") %>%
+  dplyr::arrange(desc(d_med_DS_vs_FULL)) %>%
+  dplyr::mutate(left_out = factor(left_out, levels = left_out)) %>%
+  ggplot(aes(x = left_out, y = d_med_DS_vs_FULL)) +
+  geom_hline(yintercept = 0, linewidth = axis_lw, color = "grey60") +
+  geom_segment(aes(xend = left_out, y = 0, yend = d_med_DS_vs_FULL), linewidth = 0.6) +
+  geom_point(size = 2.2) +
+  coord_flip() +
+  labs(
+    title = "Fixed-model feature drop-out: DS median DiffAge sensitivity",
+    subtitle = "Set z_j = 0 (no refit); Δ = (DS median DiffAge) − (FULL DS median DiffAge)",
+    x = NULL,
+    y = "Δ DS median DiffAge (years)"
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "FixedDropout_DS_medianDiffAge_delta_vs_FULL.pdf"), p_ds, w = 8.2, h = 8.8)
+
+# (b) Δ RMSE in TC (fixed dropout)
+p_rmse <- drop_tbl_out %>%
+  dplyr::filter(left_out != "FULL") %>%
+  dplyr::arrange(desc(d_RMSE_TC_vs_FULL)) %>%
+  dplyr::mutate(left_out = factor(left_out, levels = left_out)) %>%
+  ggplot(aes(x = left_out, y = d_RMSE_TC_vs_FULL)) +
+  geom_hline(yintercept = 0, linewidth = axis_lw, color = "grey60") +
+  geom_segment(aes(xend = left_out, y = 0, yend = d_RMSE_TC_vs_FULL), linewidth = 0.6) +
+  geom_point(size = 2.2) +
+  coord_flip() +
+  labs(
+    title = "Fixed-model feature drop-out: control age RMSE sensitivity",
+    subtitle = "Set z_j = 0 (no refit); Δ = RMSE(TC) − RMSE(FULL)",
+    x = NULL,
+    y = "Δ RMSE in TC (years)"
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "FixedDropout_TC_RMSE_delta_vs_FULL.pdf"), p_rmse, w = 8.2, h = 8.8)
+
+message("Fixed-model drop-out complete. Outputs in: ", out_root)
+
+
+```
+
+
+## corr_heatmap_with_top_annotation 27 enero 2026 - TRASH version
+
+```{r corr_heatmap_with_top_annotations, message=FALSE}
+# ============================================================
+# Correlation heatmap (raw Spearman, Controls@T1) +
+# 3 top annotation tracks:
+#   1) mini-clock effect (default = delta = med_DS - med_TC)
+#   2) mini-clock FDR
+#   3) fixed-model drop-out: Δ DS median DiffAge vs FULL
+#
+# Output:
+#   <out_root>/plots/CorrMatrix_heatmap_Spearman_controlsT1_withAnnotations.pdf
+#   <out_root>/tables/CorrMatrix_annotations_merged.csv
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(pheatmap)
+})
+
+# ---------------------------
+# Paths
+# ---------------------------
+base_unf  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered"
+z_ctrl_fp <- file.path(base_unf, "z_ctrl.csv")        # 26 x samples; col 'feature'
+cache2_fp <- file.path(base_unf, "STEP2_cache.rds")   # for Controls@T1 sample list (design)
+
+mini_fp   <- file.path(base_unf, "miniclock_DiffAge_by_subset_UNFILTERED.csv")
+
+fixed_fp  <- "~/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO/ImmuneAge_2025/fixed_dropout/tables/FixedModel_dropout_feature_impact_summary.csv"
+
+out_root  <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO/corr_annotated"
+out_tbl   <- file.path(out_root, "tables")
+out_plt   <- file.path(out_root, "plots")
+dir.create(out_tbl, showWarnings = FALSE, recursive = TRUE)
+dir.create(out_plt, showWarnings = FALSE, recursive = TRUE)
+
+# ---------------------------
+# Choose what "mini-clock DiffAge" annotation means
+#   - "delta"  = med_DS - med_TC   (recommended; aligns with volcano meaning)
+#   - "med_DS" = DS median DiffAge
+# ---------------------------
+mini_effect_mode <- "delta"
+
+# ---------------------------
+# Load z_ctrl and build Controls@T1 complete-case matrix
+# ---------------------------
+Zc_df <- read_csv(z_ctrl_fp, show_col_types = FALSE) %>%
+  rename(subset = feature)
+
+cache2 <- readRDS(cache2_fp)
+src_cache <- cache2$src_cache
+
+ctrl_samples_all <- setdiff(names(Zc_df), "subset")
+
+get_ctrl_design <- function(samples) {
+  bind_rows(lapply(names(src_cache), function(sf) {
+    src_cache[[sf]]$design %>%
+      filter(sampleName %in% samples, timePoint == "T1", patientType %in% c("Control","TC","ControlSubject","Controls","Control ")) %>%
+      transmute(sampleName = as.character(sampleName))
+  })) %>% distinct(sampleName, .keep_all = TRUE)
+}
+
+# NOTE: your design sometimes uses "patientType == Control" in other code.
+# To avoid guessing labels, we instead keep any sampleName present in design at T1
+# and present in Zc_df. This preserves your earlier behavior of aligning to design.
+
+D_ctrl <- bind_rows(lapply(names(src_cache), function(sf) {
+  src_cache[[sf]]$design %>%
+    filter(sampleName %in% ctrl_samples_all, timePoint == "T1") %>%
+    transmute(sampleName = as.character(sampleName))
+})) %>% distinct(sampleName, .keep_all = TRUE)
+
+ctrl_samples <- intersect(ctrl_samples_all, D_ctrl$sampleName)
+
+# feature x sample numeric matrix
+Zc0 <- Zc_df %>%
+  select(subset, all_of(ctrl_samples)) %>%
+  mutate(across(-subset, ~ suppressWarnings(as.numeric(.x))))
+
+M0 <- as.matrix(Zc0 %>% select(-subset))
+rownames(M0) <- Zc0$subset
+colnames(M0) <- ctrl_samples
+storage.mode(M0) <- "double"
+
+# complete-case across all 26 features
+keep_ctrl <- apply(M0, 2, function(v) all(is.finite(v)))
+M <- M0[, keep_ctrl, drop = FALSE]
+
+# ---------------------------
+# Correlation + ordering
+# ---------------------------
+C_spear <- cor(t(M), use = "pairwise.complete.obs", method = "spearman")
+D <- as.dist(1 - C_spear)
+hc <- hclust(D, method = "complete")
+ord <- rownames(C_spear)[hc$order]
+
+C_ord <- C_spear[ord, ord, drop = FALSE]
+
+# ---------------------------
+# Load annotation sources
+# ---------------------------
+mini <- read_csv(mini_fp, show_col_types = FALSE)
+
+# expected columns in mini: subset, med_TC, med_DS, delta, FDR  (from your earlier code)
+stopifnot(all(c("subset","FDR") %in% names(mini)))
+if (!("delta" %in% names(mini)) && mini_effect_mode == "delta") {
+  stop("miniclock table missing 'delta' column; set mini_effect_mode='med_DS' or regenerate miniclock table.")
+}
+if (!("med_DS" %in% names(mini)) && mini_effect_mode == "med_DS") {
+  stop("miniclock table missing 'med_DS' column; cannot use mini_effect_mode='med_DS'.")
+}
+
+mini_anno <- mini %>%
+  transmute(
+    subset = as.character(subset),
+    mini_effect = if (mini_effect_mode == "delta") as.numeric(delta) else as.numeric(med_DS),
+    mini_FDR = as.numeric(FDR)
+  )
+
+fixed <- read_csv(fixed_fp, show_col_types = FALSE)
+stopifnot(all(c("left_out") %in% names(fixed)))
+
+# we want Δ DS median DiffAge vs FULL from fixed-dropout table
+# column name depends on which version you wrote; support both.
+fixed_col <- dplyr::case_when(
+  "d_med_DS_vs_FULL" %in% names(fixed) ~ "d_med_DS_vs_FULL",
+  "d_med_DS_DiffAge_vs_FULL" %in% names(fixed) ~ "d_med_DS_DiffAge_vs_FULL",
+  TRUE ~ NA_character_
+)
+
+if (is.na(fixed_col)) {
+  stop("Fixed-dropout table missing d_med_DS_vs_FULL (or d_med_DS_DiffAge_vs_FULL).")
+}
+
+fixed_anno <- fixed %>%
+  filter(left_out != "FULL") %>%
+  transmute(
+    subset = as.character(left_out),
+    fixed_d_medDS = as.numeric(.data[[fixed_col]])
+  )
+
+# ---------------------------
+# Merge annotations to feature order
+# ---------------------------
+anno <- tibble(subset = ord) %>%
+  left_join(mini_anno,  by = "subset") %>%
+  left_join(fixed_anno, by = "subset")
+
+# sanity: all subsets should be found; if not, print which
+if (any(!is.finite(anno$mini_effect))) {
+  missing <- anno %>% filter(!is.finite(mini_effect)) %>% pull(subset)
+  warning("Missing mini-clock effect for: ", paste(missing, collapse = " | "))
+}
+if (any(!is.finite(anno$mini_FDR))) {
+  missing <- anno %>% filter(!is.finite(mini_FDR)) %>% pull(subset)
+  warning("Missing mini-clock FDR for: ", paste(missing, collapse = " | "))
+}
+if (any(!is.finite(anno$fixed_d_medDS))) {
+  missing <- anno %>% filter(!is.finite(fixed_d_medDS)) %>% pull(subset)
+  warning("Missing fixed-dropout ΔDS median for: ", paste(missing, collapse = " | "))
+}
+
+write_csv(anno, file.path(out_tbl, "CorrMatrix_annotations_merged.csv"))
+
+# pheatmap expects annotation data with rownames matching columns of matrix
+anno_col <- anno %>%
+  mutate(
+    # transform FDR to something that maps nicely: -log10(FDR)
+    mini_neglogFDR = -log10(pmax(mini_FDR, 1e-300))
+  ) %>%
+  select(
+    subset,
+    mini_effect,
+    mini_neglogFDR,
+    fixed_d_medDS
+  ) %>%
+  as.data.frame()
+
+rownames(anno_col) <- anno_col$subset
+anno_col$subset <- NULL
+
+# ---------------------------
+# Annotation color maps
+# ---------------------------
+# Correlation heatmap colors
+col_cor <- colorRampPalette(c("#3B4CC0","white","#B40426"))(101)
+
+# Diverging for mini_effect and fixed_d_medDS
+lim_mini  <- as.numeric(quantile(abs(anno_col$mini_effect), probs = 0.98, na.rm = TRUE))
+lim_fixed <- as.numeric(quantile(abs(anno_col$fixed_d_medDS), probs = 0.98, na.rm = TRUE))
+if (!is.finite(lim_mini)  || lim_mini  == 0) lim_mini  <- max(abs(anno_col$mini_effect),  na.rm = TRUE)
+if (!is.finite(lim_fixed) || lim_fixed == 0) lim_fixed <- max(abs(anno_col$fixed_d_medDS), na.rm = TRUE)
+
+# continuous annotation color functions (pheatmap wants named list of palettes for numeric)
+anno_colors <- list(
+  mini_effect = colorRampPalette(c("#3B4CC0","white","#B40426"))(101),
+  mini_neglogFDR = colorRampPalette(c("white","black"))(101),
+  fixed_d_medDS = colorRampPalette(c("#3B4CC0","white","#B40426"))(101)
+)
+
+# To get proper numeric scaling in pheatmap, we bin numeric values into 101 levels
+bin_to_levels <- function(x, lim) {
+  brks <- seq(-lim, lim, length.out = 101)
+  idx <- findInterval(pmax(pmin(x, lim), -lim), brks, all.inside = TRUE)
+  idx
+}
+bin_to_levels_pos <- function(x) {
+  lim <- max(x, na.rm = TRUE)
+  brks <- seq(0, lim, length.out = 101)
+  idx <- findInterval(pmax(pmin(x, lim), 0), brks, all.inside = TRUE)
+  idx
+}
+
+anno_col_binned <- anno_col
+anno_col_binned$mini_effect     <- bin_to_levels(anno_col$mini_effect, lim_mini)
+anno_col_binned$fixed_d_medDS   <- bin_to_levels(anno_col$fixed_d_medDS, lim_fixed)
+anno_col_binned$mini_neglogFDR  <- bin_to_levels_pos(anno_col$mini_neglogFDR)
+
+# Convert to factors so pheatmap uses discrete palette mapping
+anno_col_binned <- anno_col_binned %>%
+  mutate(
+    mini_effect    = factor(mini_effect, levels = 1:101),
+    mini_neglogFDR = factor(mini_neglogFDR, levels = 1:101),
+    fixed_d_medDS  = factor(fixed_d_medDS, levels = 1:101)
+  )
+
+annotation_colors <- list(
+  mini_effect    = setNames(anno_colors$mini_effect,    as.character(1:101)),
+  mini_neglogFDR = setNames(anno_colors$mini_neglogFDR, as.character(1:101)),
+  fixed_d_medDS  = setNames(anno_colors$fixed_d_medDS,  as.character(1:101))
+)
+
+# ---------------------------
+# Draw and save heatmap
+# ---------------------------
+out_pdf <- file.path(out_plt, "CorrMatrix_heatmap_Spearman_controlsT1_withAnnotations.pdf")
+pdf(out_pdf, width = 11.5, height = 9.5)
+
+pheatmap(
+  C_ord,
+  color = col_cor,
+  breaks = seq(-1, 1, length.out = 102),
+  border_color = NA,
+  cluster_rows = FALSE,
+  cluster_cols = FALSE,
+  annotation_col = anno_col_binned,
+  annotation_colors = annotation_colors,
+  show_colnames = TRUE,
+  show_rownames = TRUE,
+  fontsize = 7,
+  fontsize_col = 5.2,
+  fontsize_row = 5.2,
+  main = paste0(
+    "Controls@T1 Spearman correlation (raw z) + annotations | mini_effect=",
+    mini_effect_mode
+  )
+)
+
+dev.off()
+
+message("Wrote: ", out_pdf)
+message("Wrote merged annotation table: ", file.path(out_tbl, "CorrMatrix_annotations_merged.csv"))
+
+
+
+
+```
+
+## corr_heatmap_with_top_annotation 27 enero 2026 - MAD decent version?
+
+```{r corr_heatmap_with_3top_tracks_FIXED, message=FALSE}
+# ============================================================
+# Correlation heatmap + 3 TOP annotation tracks (continuous legends)
+# Tracks:
+#   1) mini-clock DS median DiffAge (med_DS)
+#   2) mini-clock -log10(FDR)
+#   3) fixed-dropout Δ DS median DiffAge vs FULL (d_med_DS_vs_FULL)
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+})
+
+# ---------------------------
+# Paths
+# ---------------------------
+base_unf  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered"
+z_ctrl_fp <- file.path(base_unf, "z_ctrl.csv")
+cache2_fp <- file.path(base_unf, "STEP2_cache.rds")
+
+mini_fp  <- file.path(base_unf, "miniclock_DiffAge_by_subset_UNFILTERED.csv")
+fixed_fp <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO/ImmuneAge_2025/fixed_dropout/tables/FixedModel_dropout_feature_impact_summary.csv"
+
+out_root <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO/corr_annotated_v2"
+out_tbl  <- file.path(out_root, "tables")
+out_plt  <- file.path(out_root, "plots")
+dir.create(out_tbl, showWarnings = FALSE, recursive = TRUE)
+dir.create(out_plt, showWarnings = FALSE, recursive = TRUE)
+
+# ---------------------------
+# Small helper: normalize subset names (unicode minus -> ascii hyphen; trim)
+# ---------------------------
+norm_subset <- function(x) {
+  x <- as.character(x)
+  x <- trimws(x)
+  x <- chartr("−", "-", x)  # unicode minus to hyphen
+  x
+}
+
+# ---------------------------
+# 1) Load z_ctrl and restrict to T1 samples known to cache (no guessing labels)
+# ---------------------------
+Zc_df <- read_csv(z_ctrl_fp, show_col_types = FALSE) %>%
+  rename(subset = feature) %>%
+  mutate(subset = norm_subset(subset))
+
+cache2 <- readRDS(cache2_fp)
+src_cache <- cache2$src_cache
+
+ctrl_samples_all <- setdiff(names(Zc_df), "subset")
+
+# Get any T1 rows from design for these samples (do not assume patientType string)
+D_anyT1 <- bind_rows(lapply(names(src_cache), function(sf) {
+  src_cache[[sf]]$design %>%
+    filter(sampleName %in% ctrl_samples_all, timePoint == "T1") %>%
+    transmute(sampleName = as.character(sampleName))
+})) %>% distinct(sampleName, .keep_all = TRUE)
+
+ctrl_samples <- intersect(ctrl_samples_all, D_anyT1$sampleName)
+if (length(ctrl_samples) < 5) {
+  warning("Very few samples matched cache at T1; falling back to all columns in z_ctrl.csv.")
+  ctrl_samples <- ctrl_samples_all
+}
+
+# feature x sample numeric matrix
+Zc0 <- Zc_df %>%
+  select(subset, all_of(ctrl_samples)) %>%
+  mutate(across(-subset, ~ suppressWarnings(as.numeric(.x))))
+
+M0 <- as.matrix(Zc0 %>% select(-subset))
+rownames(M0) <- Zc0$subset
+colnames(M0) <- ctrl_samples
+storage.mode(M0) <- "double"
+
+# complete-case across all 26 features
+keep_ctrl <- apply(M0, 2, function(v) all(is.finite(v)))
+M <- M0[, keep_ctrl, drop = FALSE]
+
+# ---------------------------
+# 2) Spearman correlation and ordering
+# ---------------------------
+C <- cor(t(M), use = "pairwise.complete.obs", method = "spearman")
+D <- as.dist(1 - C)
+hc <- hclust(D, method = "complete")
+ord <- rownames(C)[hc$order]
+
+C_ord <- C[ord, ord, drop = FALSE]
+
+# Long for ggplot heatmap
+df_cor <- as.data.frame(C_ord) %>%
+  tibble::rownames_to_column("subset_y") %>%
+  pivot_longer(-subset_y, names_to = "subset_x", values_to = "rho") %>%
+  mutate(
+    subset_x = factor(norm_subset(subset_x), levels = ord),
+    subset_y = factor(norm_subset(subset_y), levels = rev(ord))
+  )
+
+# ---------------------------
+# 3) Load annotations and merge to ord
+# ---------------------------
+mini <- read_csv(mini_fp, show_col_types = FALSE) %>%
+  mutate(subset = norm_subset(subset))
+
+# You asked explicitly: mini row should be MEDIAN DiffAge (DS) from mini-clock table
+stopifnot(all(c("subset","med_DS","FDR") %in% names(mini)))
+
+mini_anno <- mini %>%
+  transmute(
+    subset,
+    mini_medDS = as.numeric(med_DS),
+    mini_FDR   = as.numeric(FDR),
+    mini_neglogFDR = -log10(pmax(as.numeric(FDR), 1e-300))
+  )
+
+fixed <- read_csv(fixed_fp, show_col_types = FALSE) %>%
+  mutate(left_out = norm_subset(left_out))
+
+fixed_col <- dplyr::case_when(
+  "d_med_DS_vs_FULL" %in% names(fixed) ~ "d_med_DS_vs_FULL",
+  "d_med_DS_DiffAge_vs_FULL" %in% names(fixed) ~ "d_med_DS_DiffAge_vs_FULL",
+  TRUE ~ NA_character_
+)
+if (is.na(fixed_col)) stop("Fixed-dropout summary missing d_med_DS_vs_FULL (or d_med_DS_DiffAge_vs_FULL).")
+
+fixed_anno <- fixed %>%
+  filter(left_out != "FULL") %>%
+  transmute(
+    subset = left_out,
+    fixed_d_medDS = as.numeric(.data[[fixed_col]])
+  )
+
+anno <- tibble(subset = ord) %>%
+  left_join(mini_anno,  by = "subset") %>%
+  left_join(fixed_anno, by = "subset")
+
+write_csv(anno, file.path(out_tbl, "CorrMatrix_annotations_merged_forPlot.csv"))
+
+# ---------------------------
+# 4) Build TOP annotation tracks as 3 one-row heatmaps (continuous legends)
+# ---------------------------
+anno_long <- anno %>%
+  pivot_longer(
+    cols = c(mini_medDS, mini_neglogFDR, fixed_d_medDS),
+    names_to = "track",
+    values_to = "value"
+  ) %>%
+  mutate(
+    subset = factor(subset, levels = ord),
+    track = factor(track, levels = c("mini_medDS","mini_neglogFDR","fixed_d_medDS"),
+                   labels = c("Mini-clock DS median DiffAge",
+                              "-log10(FDR) mini-clock",
+                              "Fixed drop-out Δ DS median DiffAge"))
+  )
+
+# Choose sensible limits for diverging tracks (robust to outliers)
+lim_med <- as.numeric(quantile(abs(anno$mini_medDS), probs = 0.98, na.rm = TRUE))
+lim_fix <- as.numeric(quantile(abs(anno$fixed_d_medDS), probs = 0.98, na.rm = TRUE))
+if (!is.finite(lim_med) || lim_med == 0) lim_med <- max(abs(anno$mini_medDS), na.rm = TRUE)
+if (!is.finite(lim_fix) || lim_fix == 0) lim_fix <- max(abs(anno$fixed_d_medDS), na.rm = TRUE)
+
+# Split tracks so each can have its own correct scale + legend
+df_tr1 <- anno_long %>% filter(track == "Mini-clock DS median DiffAge")
+df_tr2 <- anno_long %>% filter(track == "-log10(FDR) mini-clock")
+df_tr3 <- anno_long %>% filter(track == "Fixed drop-out Δ DS median DiffAge")
+
+track_theme <- theme_classic(base_size = 8) +
+  theme(
+    axis.title = element_blank(),
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.text.y = element_text(size = 8),
+    axis.ticks.y = element_blank(),
+    axis.line = element_blank(),
+    plot.margin = margin(0, 5, 0, 5)
+  )
+library("grid")
+# ---- Legend layout controls (prevents overlap) ----
+track_legend_theme <- theme(
+  legend.position = "bottom",
+  legend.direction = "horizontal",
+  legend.box = "horizontal",
+  legend.key.width = unit(1.2, "cm"),
+  legend.key.height = unit(0.25, "cm"),
+  legend.title = element_text(size = 7),
+  legend.text  = element_text(size = 7)
+)
+
+cor_legend_theme <- theme(
+  legend.position = "right",
+  legend.key.height = unit(0.35, "cm"),
+  legend.title = element_text(size = 7),
+  legend.text  = element_text(size = 7)
+)
+
+p_tr1 <- ggplot(df_tr1, aes(x = subset, y = track, fill = value)) +
+  geom_tile() +
+  scale_fill_gradient2(
+    midpoint = 0,
+    limits = c(-lim_med, lim_med),
+    oob = scales::squish,
+    low = "#3B4CC0", mid = "white", high = "#B40426",
+    name = "years"
+  ) +
+  track_theme +
+  track_legend_theme
+
+
+p_tr2 <- ggplot(df_tr2, aes(x = subset, y = track, fill = value)) +
+  geom_tile() +
+  scale_fill_gradient(
+    low = "white", high = "black",
+    name = expression(-log[10]*"(FDR)")
+  ) +
+  track_theme +
+  track_legend_theme
+
+
+p_tr3 <- ggplot(df_tr3, aes(x = subset, y = track, fill = value)) +
+  geom_tile() +
+  scale_fill_gradient2(
+    midpoint = 0,
+    limits = c(-lim_fix, lim_fix),
+    oob = scales::squish,
+    low = "#3B4CC0", mid = "white", high = "#B40426",
+    name = "years"
+  ) +
+  track_theme +
+  track_legend_theme
+
+
+# ---------------------------
+# 5) Correlation heatmap (main panel)
+# ---------------------------
+p_cor <- ggplot(df_cor, aes(x = subset_x, y = subset_y, fill = rho)) +
+  geom_tile() +
+  scale_fill_gradient2(
+    midpoint = 0, limits = c(-1, 1), oob = scales::squish,
+    low = "#3B4CC0", mid = "white", high = "#B40426",
+    name = expression(rho)
+  ) +
+  theme_classic(base_size = 8) +
+  theme(
+    axis.title = element_blank(),
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.2),
+    axis.text.y = element_text(size = 5.2),
+    plot.margin = margin(2, 5, 5, 5)
+  ) +
+  cor_legend_theme
+
+# ---------------------------
+# 6) Combine into one figure (prefer patchwork; fallback gridExtra)
+# ---------------------------
+out_pdf <- file.path(out_plt, "CorrMatrix_heatmap_Spearman_controlsT1_with3TopTracks.pdf")
+
+if (requireNamespace("patchwork", quietly = TRUE)) {
+  p_all <- (p_tr1 / p_tr2 / p_tr3 / p_cor) +
+  patchwork::plot_layout(heights = c(0.25, 0.25, 0.25, 4), guides = "collect") &
+  theme(legend.position = "bottom")
+  ggsave(out_pdf, plot = p_all, width = 12.2, height = 10.2, device = cairo_pdf)
+} else if (requireNamespace("gridExtra", quietly = TRUE)) {
+  g <- gridExtra::arrangeGrob(p_tr1, p_tr2, p_tr3, p_cor,
+                             ncol = 1,
+                             heights = c(0.25, 0.25, 0.25, 4))
+  ggsave(out_pdf, plot = g, width = 12.2, height = 10.2, device = cairo_pdf)
+} else {
+  stop("Need either patchwork or gridExtra installed to stack panels.")
+}
+
+message("Wrote: ", out_pdf)
+message("Wrote: ", file.path(out_tbl, "CorrMatrix_annotations_merged_forPlot.csv"))
+
+```
+
+### What you’ll get (files)
+**Tables (`tables/`)**
+- `LOO_feature_impact_summary.csv`  
+  Each left-out feature: ΔRMSE_loo, ΔR2_loo, Δ separation, Wilcoxon p + BH-FDR, Cliff’s delta, plus coefficients.
+- `LOO_per_subject_predictions_long.csv`  
+  Every subject × every run: PC1, ControlAge, DiffAge.
+- `LOO_effective_feature_weights.csv`  
+  For each run: PC1 loadings, beta_PC1, and effective weight.
+- `FULL_effective_feature_weights_ranked.csv`  
+  Ranked feature weights for the FULL model.
+
+**Plots (`plots/`)**
+- `LOO_deltaRMSE_lollipop.pdf`
+- `LOO_sensitivity_heatmap.pdf`
+- `LOO_deltaSeparation_DiffAge.pdf`
+- `LOO_effectiveWeight_heatmap_topFeatures.pdf`
+
+---
+
+### Two important “tell it like it is” notes
+1) The LOO-CV here is **for the regression step** (`Age ~ PC1 + sex`) with PC1 computed from the full TC set for that run. A fully nested CV that refits PCA inside each subject hold-out is possible, but it’s a different beast (and slower). 
+
+2) This answers “which subset matters” in **three orthogonal ways**: predictive accuracy, DS–TC separation, and weight reallocation. If a feature is “important” in only one of these, that’s not a bug — it’s bioloy.
+
+
+## corr_heatmap_with_3top_tracks_BINS7_delta_FIXED 09 feb 2026 - NOW with correct dendrogram!
+
+```{r corr_heatmap_with_3top_tracks_BINS7_delta_FIXED, message=FALSE}
+
+# ============================================================
+# Correlation heatmap + 3 TOP annotation tracks (7-bin discrete legends)
+# Tracks:
+#   1) mini-clock delta = med_DS - med_TC  (column: delta)
+#   2) mini-clock -log10(FDR)             (column: neglogFDR)
+#   3) fixed-dropout Δ DS median DiffAge vs FULL (d_med_DS_vs_FULL)
+#
+# Correlation + clustering: unchanged from your current code.
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  library(scales)
+})
+library(grid)   # for unit()
+library(cowplot)
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  library(scales)
+  library(ggdendro)
+})
+
+# ---------------------------
+# Paths
+# ---------------------------
+base_unf  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered"
+z_ctrl_fp <- file.path(base_unf, "z_ctrl.csv")
+cache2_fp <- file.path(base_unf, "STEP2_cache.rds")
+
+mini_fp  <- file.path(base_unf, "miniclock_DiffAge_by_subset_UNFILTERED.csv")
+fixed_fp <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO/ImmuneAge_2025/fixed_dropout/tables/FixedModel_dropout_feature_impact_summary.csv"
+
+out_root <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/LOO/corr_annotated_v2"
+out_tbl  <- file.path(out_root, "tables")
+out_plt  <- file.path(out_root, "plots")
+dir.create(out_tbl, showWarnings = FALSE, recursive = TRUE)
+dir.create(out_plt, showWarnings = FALSE, recursive = TRUE)
+
+# ---------------------------
+# Helper: normalize subset names (unicode minus -> ascii hyphen; trim)
+# ---------------------------
+norm_subset <- function(x) {
+  x <- as.character(x)
+  x <- trimws(x)
+  x <- chartr("−", "-", x)
+  x
+}
+
+# ---------------------------
+# Helper: 7-bin diverging (symmetric around 0) from abs-quantiles
+# Produces bins: (-Inf,-q3], (-q3,-q2], (-q2,-q1], (-q1,q1],
+#                 (q1,q2], (q2,q3], (q3,Inf)
+# ---------------------------
+bin7_diverging <- function(x, q_probs = c(1/3, 2/3, 0.98), digits = 2) {
+  x <- as.numeric(x)
+  ax <- abs(x)
+  
+  qs <- suppressWarnings(as.numeric(stats::quantile(ax, probs = q_probs, na.rm = TRUE, names = FALSE)))
+  qs <- qs[is.finite(qs)]
+  if (length(qs) == 0) qs <- c(0, 0, 0)
+  if (length(qs) == 1) qs <- c(qs[1], qs[1], qs[1])
+  if (length(qs) == 2) qs <- c(qs[1], qs[2], qs[2])
+  
+  q1 <- qs[1]; q2 <- qs[2]; q3 <- qs[3]
+  
+  # guard monotone / degenerate
+  q1 <- max(q1, 0)
+  q2 <- max(q2, q1)
+  q3 <- max(q3, q2)
+  
+  brks <- c(-Inf, -q3, -q2, -q1,  q1,  q2,  q3, Inf)
+  
+  # If all breaks collapse to 0, just make a single bin
+  if (all(is.finite(brks[-c(1, length(brks))])) && length(unique(brks)) <= 3) {
+    out <- factor(ifelse(is.na(x), NA_character_, "all"),
+                  levels = "all",
+                  labels = "all")
+    return(list(bin = out, breaks = brks, labels = levels(out)))
+  }
+  
+  # pretty labels
+  fmt <- function(v) formatC(v, format = "f", digits = digits)
+  labs <- c(
+    paste0("≤ ", fmt(-q3)),
+    paste0(fmt(-q3), " to ", fmt(-q2)),
+    paste0(fmt(-q2), " to ", fmt(-q1)),
+    paste0(fmt(-q1), " to ", fmt( q1)),
+    paste0(fmt( q1), " to ", fmt( q2)),
+    paste0(fmt( q2), " to ", fmt( q3)),
+    paste0("≥ ", fmt( q3))
+  )
+  
+  b <- cut(x, breaks = brks, include.lowest = TRUE, right = TRUE, labels = labs)
+  list(bin = b, breaks = brks, labels = labs)
+}
+
+# ---------------------------
+# Helper: 7-bin monotone by quantiles
+# ---------------------------
+bin7_monotone <- function(x, digits = 2) {
+  x <- as.numeric(x)
+  qs <- suppressWarnings(as.numeric(stats::quantile(x, probs = seq(0, 1, length.out = 8),
+                                                    na.rm = TRUE, names = FALSE)))
+  qs <- qs[is.finite(qs)]
+  qs <- unique(qs)
+  
+  if (length(qs) < 2) {
+    out <- factor(ifelse(is.na(x), NA_character_, "all"),
+                  levels = "all",
+                  labels = "all")
+    return(list(bin = out, breaks = qs, labels = levels(out)))
+  }
+  
+  # ensure -Inf/Inf coverage
+  brks <- c(-Inf, qs[-c(1, length(qs))], Inf)
+  # If quantiles collapse too much, fallback to pretty breaks
+  if (length(brks) < 3) {
+    brks <- pretty(x[is.finite(x)], n = 7)
+    brks <- unique(brks)
+    brks <- c(-Inf, brks[-c(1, length(brks))], Inf)
+  }
+  
+  # labels from internal cutpoints
+  fmt <- function(v) formatC(v, format = "f", digits = digits)
+  inner <- brks[-c(1, length(brks))]
+  if (length(inner) < 1) {
+    labs <- "all"
+  } else {
+    # produce 7 labels
+    cuts <- c(min(x, na.rm = TRUE), inner, max(x, na.rm = TRUE))
+    # but stable labels tied to inner breaks:
+    labs <- c(
+      paste0("≤ ", fmt(inner[1])),
+      paste0(fmt(inner[1]), " to ", fmt(inner[2])),
+      paste0(fmt(inner[2]), " to ", fmt(inner[3])),
+      paste0(fmt(inner[3]), " to ", fmt(inner[4])),
+      paste0(fmt(inner[4]), " to ", fmt(inner[5])),
+      paste0(fmt(inner[5]), " to ", fmt(inner[6])),
+      paste0("≥ ", fmt(inner[6]))
+    )
+  }
+  
+  b <- cut(x, breaks = brks, include.lowest = TRUE, right = TRUE, labels = labs)
+  list(bin = b, breaks = brks, labels = labs)
+}
+
+# ---------------------------
+# 1) Load z_ctrl and restrict to T1 samples known to cache
+# ---------------------------
+Zc_df <- read_csv(z_ctrl_fp, show_col_types = FALSE) %>%
+  rename(subset = feature) %>%
+  mutate(subset = norm_subset(subset))
+
+cache2 <- readRDS(cache2_fp)
+src_cache <- cache2$src_cache
+
+ctrl_samples_all <- setdiff(names(Zc_df), "subset")
+
+D_anyT1 <- bind_rows(lapply(names(src_cache), function(sf) {
+  src_cache[[sf]]$design %>%
+    dplyr::filter(sampleName %in% ctrl_samples_all, timePoint == "T1") %>%
+    transmute(sampleName = as.character(sampleName))
+})) %>% distinct(sampleName, .keep_all = TRUE)
+
+ctrl_samples <- intersect(ctrl_samples_all, D_anyT1$sampleName)
+if (length(ctrl_samples) < 5) {
+  warning("Very few samples matched cache at T1; falling back to all columns in z_ctrl.csv.")
+  ctrl_samples <- ctrl_samples_all
+}
+
+Zc0 <- Zc_df %>%
+  select(subset, all_of(ctrl_samples)) %>%
+  mutate(across(-subset, ~ suppressWarnings(as.numeric(.x))))
+
+M0 <- as.matrix(Zc0 %>% select(-subset))
+rownames(M0) <- Zc0$subset
+colnames(M0) <- ctrl_samples
+storage.mode(M0) <- "double"
+
+keep_ctrl <- apply(M0, 2, function(v) all(is.finite(v)))
+M <- M0[, keep_ctrl, drop = FALSE]
+
+# ---------------------------
+# 2) Spearman correlation and ordering (unchanged)
+# ---------------------------
+C <- cor(t(M), use = "pairwise.complete.obs", method = "spearman")
+D <- as.dist(1 - C)
+hc <- hclust(D, method = "complete")
+ord <- rownames(C)[hc$order]
+
+C_ord <- C[ord, ord, drop = FALSE]
+
+# ---------------------------
+# DENDROGRAMS (from existing hc; do NOT change clustering)
+# - Top dendro: aligns to ord (columns)
+# - Left dendro: aligns to rev(ord) shown on heatmap y-axis
+# ---------------------------
+n_sub <- length(ord)
+dd <- ggdendro::dendro_data(as.dendrogram(hc), type = "rectangle")
+
+# Top dendrogram (x = 1..n matches ord)
+# Top dendrogram (nudge outer branches inward slightly)
+p_dend_top <- ggplot(dd$segments) +
+  geom_segment(aes(x = x, y = y, xend = xend, yend = yend), linewidth = 0.25) +
+  scale_x_continuous(limits = c(1, n_sub), expand = c(0, 0)) +
+  scale_y_continuous(expand = c(0, 0)) +
+  coord_cartesian(xlim = c(.5, n_sub +0.5), clip = "off") +
+  theme_void() +
+  theme(plot.margin = margin(0,0,0,0))
+
+
+# Left dendrogram:
+# - y positions must match heatmap row display (top = ord[1], bottom = ord[n])
+# - heatmap uses subset_y factor levels = rev(ord), so we flip positions (n+1-x)
+seg_left <- dd$segments %>%
+  mutate(
+    y_pos    = n_sub + 1 - x,
+    y_posend = n_sub + 1 - xend
+  ) %>%
+  transmute(
+    x    = y,        # dendrogram "height" becomes horizontal axis
+    y    = y_pos,    # position becomes vertical axis
+    xend = yend,
+    yend = y_posend
+  )
+
+p_dend_left <- ggplot(seg_left) +
+  geom_segment(aes(x = x, y = y, xend = xend, yend = yend), linewidth = 0.25) +
+  scale_x_reverse(expand = c(0, 0)) +              # extend to the LEFT
+  scale_y_continuous(limits = c(1, n_sub), expand = c(0, 0)) +
+  theme_void() +
+  theme(plot.margin = margin(0,0,0,0))
+
+df_cor <- as.data.frame(C_ord) %>%
+  tibble::rownames_to_column("subset_y") %>%
+  pivot_longer(-subset_y, names_to = "subset_x", values_to = "rho") %>%
+  mutate(
+    subset_x = factor(norm_subset(subset_x), levels = ord),
+    subset_y = factor(norm_subset(subset_y), levels = rev(ord))
+  )
+
+# ---------------------------
+# 3) Load annotations and merge to ord
+# ---------------------------
+mini <- read_csv(mini_fp, show_col_types = FALSE) %>%
+  mutate(subset = norm_subset(subset))
+
+stopifnot(all(c("subset","delta","neglogFDR","FDR","med_TC","med_DS") %in% names(mini)))
+
+mini_anno <- mini %>%
+  transmute(
+    subset,
+    mini_delta    = as.numeric(delta),      # <-- THIS is med_DS - med_TC
+    mini_neglogFDR = as.numeric(neglogFDR), # use provided column (no recompute drift)
+    mini_FDR      = as.numeric(FDR),
+    mini_medTC    = as.numeric(med_TC),
+    mini_medDS    = as.numeric(med_DS)
+  )
+
+fixed <- read_csv(fixed_fp, show_col_types = FALSE) %>%
+  mutate(left_out = norm_subset(left_out))
+
+fixed_col <- dplyr::case_when(
+  "d_med_DS_vs_FULL" %in% names(fixed) ~ "d_med_DS_vs_FULL",
+  "d_med_DS_DiffAge_vs_FULL" %in% names(fixed) ~ "d_med_DS_DiffAge_vs_FULL",
+  TRUE ~ NA_character_
+)
+if (is.na(fixed_col)) stop("Fixed-dropout summary missing d_med_DS_vs_FULL (or d_med_DS_DiffAge_vs_FULL).")
+
+fixed_anno <- fixed %>%
+  dplyr::filter(left_out != "FULL") %>%
+  transmute(
+    subset = left_out,
+    fixed_d_medDS = as.numeric(.data[[fixed_col]])
+  )
+
+anno <- tibble(subset = ord) %>%
+  left_join(mini_anno,  by = "subset") %>%
+  left_join(fixed_anno, by = "subset")
+
+# =========================
+# DEBUG: confirm clustering + ordering + factor enforcement
+# (paste console output back)
+# =========================
+suppressPackageStartupMessages({
+  library(dplyr)
+})
+
+cat("\n--- BASIC SHAPES ---\n")
+cat("n subsets in C:", nrow(C), "\n")
+cat("n ord:", length(ord), "\n")
+cat("ord unique:", length(unique(ord)), "\n")
+
+cat("\n--- ORDER CONSISTENCY ---\n")
+cat("ord matches rownames(C):", setequal(ord, rownames(C)), "\n")
+cat("ord matches colnames(C):", setequal(ord, colnames(C)), "\n")
+cat("C_ord dim:", paste(dim(C_ord), collapse=" x "), "\n")
+cat("C_ord rownames identical to ord:", identical(rownames(C_ord), ord), "\n")
+cat("C_ord colnames identical to ord:", identical(colnames(C_ord), ord), "\n")
+
+cat("\n--- HEATMAP FACTOR LEVELS ---\n")
+cat("df_cor subset_x levels == ord:", identical(levels(df_cor$subset_x), ord), "\n")
+cat("df_cor subset_y levels == rev(ord):", identical(levels(df_cor$subset_y), rev(ord)), "\n")
+
+cat("\n--- ANNOTATION MERGE COVERAGE ---\n")
+cat("anno rows:", nrow(anno), "\n")
+cat("anno subset levels == ord (after factor): (will check after you set factor)\n")
+cat("mini_delta missing:", sum(is.na(anno$mini_delta)), "\n")
+cat("mini_neglogFDR missing:", sum(is.na(anno$mini_neglogFDR)), "\n")
+cat("fixed_d_medDS missing:", sum(is.na(anno$fixed_d_medDS)), "\n")
+
+cat("\n--- PACKAGE AVAILABILITY FOR DENDROGRAM ---\n")
+cat("ggdendro installed:", requireNamespace("ggdendro", quietly = TRUE), "\n")
+cat("dendextend installed:", requireNamespace("dendextend", quietly = TRUE), "\n")
+
+write_csv(anno, file.path(out_tbl, "CorrMatrix_annotations_merged_forPlot.csv"))
+
+# ---------------------------
+# 4) 7-bin tracks (discrete legends)
+# ---------------------------
+b1 <- bin7_diverging(anno$mini_delta, digits = 2)
+b2 <- bin7_monotone(anno$mini_neglogFDR, digits = 2)
+b3 <- bin7_diverging(anno$fixed_d_medDS, digits = 2)
+
+anno_tracks <- anno %>%
+  mutate(
+    subset = factor(subset, levels = ord),
+    tr1_bin = b1$bin,
+    tr2_bin = b2$bin,
+    tr3_bin = b3$bin
+  )
+
+# palettes (7 steps). Using your existing diverging endpoints.
+pal_div7 <- c(
+  "#313695", "#4575B4", "#74ADD1",
+  "#F7F7F7",
+  "#F46D43", "#D73027", "#A50026"
+)
+
+pal_mono7 <- c("#FFFFFF","#E0E0E0","#C0C0C0","#A0A0A0","#707070","#404040","#000000")
+
+
+# Long for plotting as one-row heatmaps
+df_tr1 <- anno_tracks %>%
+  transmute(subset, track = "Mini-clock Δ median DiffAge (DS − TC)", bin = tr1_bin)
+df_tr2 <- anno_tracks %>%
+  transmute(subset, track = "-log10(FDR) mini-clock", bin = tr2_bin)
+df_tr3 <- anno_tracks %>%
+  transmute(subset, track = "Fixed drop-out Δ DS median DiffAge", bin = tr3_bin)
+
+track_theme <- theme_classic(base_size = 8) +
+  theme(
+    axis.title   = element_blank(),
+    axis.text.x  = element_blank(),
+    axis.ticks.x = element_blank(),
+    axis.text.y  = element_text(size = 8),
+    axis.ticks.y = element_blank(),
+    axis.line    = element_blank(),
+    plot.margin  = margin(0, 0, 0, 0),   # <- KEY: no padding around the tracks
+    legend.position = "none"             # <- legends handled separately
+  )
+
+p_tr1 <- ggplot(df_tr1, aes(x = subset, y = track, fill = bin)) +
+  geom_tile() +
+  scale_fill_manual(values = setNames(pal_div7, levels(df_tr1$bin)),  name = "Δ years") +
+  scale_x_discrete(expand = c(0, 0)) +
+  scale_y_discrete(expand = c(0, 0)) +
+  track_theme
+
+p_tr2 <- ggplot(df_tr2, aes(x = subset, y = track, fill = bin)) +
+  geom_tile() +
+  scale_fill_manual(values = setNames(pal_mono7, levels(df_tr2$bin)),  name = "-log10(FDR)") +
+  scale_x_discrete(expand = c(0, 0)) +
+  scale_y_discrete(expand = c(0, 0)) +
+  track_theme
+
+p_tr3 <- ggplot(df_tr3, aes(x = subset, y = track, fill = bin)) +
+  geom_tile() +
+  scale_fill_manual(values = setNames(pal_div7, levels(df_tr3$bin)), name = "Δ years") +
+  scale_x_discrete(expand = c(0, 0)) +
+  scale_y_discrete(expand = c(0, 0)) +
+  track_theme
+
+# ---------------------------
+# 5) Correlation heatmap (main panel, unchanged)
+# ---------------------------
+cor_legend_theme <- theme(
+  legend.position = "right",
+  legend.key.height = grid::unit(0.35, "cm"),
+  legend.title = element_text(size = 7),
+  legend.text  = element_text(size = 7)
+)
+
+p_cor <- ggplot(df_cor, aes(x = subset_x, y = subset_y, fill = rho)) +
+  geom_tile() +
+  scale_fill_gradient2(
+    midpoint = 0, limits = c(-1, 1), oob = scales::squish,
+    low = "#3B4CC0", mid = "white", high = "#B40426",
+    name = expression(rho)
+  ) +
+  theme_classic(base_size = 8) +
+  theme(
+    axis.title = element_blank(),
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.2),
+    axis.text.y = element_text(size = 5.2),
+    plot.margin = margin(2, 5, 5, 5)
+  ) +
+  cor_legend_theme
+
+
+## ---------------------------
+# 6) Combine into one figure
+# - Top dendrogram only
+# - Tracks + heatmap unchanged
+# - Legends on the far right
+## ---------------------------
+out_pdf <- file.path(out_plt, "CorrMatrix_heatmap_Spearman_controlsT1_with3TopTracks_BINS7_delta_TOPDENDRO_ONLY.pdf")
+
+# Panels: no legends, zero margins
+p_tr1_panel <- p_tr1 + theme(legend.position = "none", plot.margin = margin(0,0,0,0))
+p_tr2_panel <- p_tr2 + theme(legend.position = "none", plot.margin = margin(0,0,0,0))
+p_tr3_panel <- p_tr3 + theme(legend.position = "none", plot.margin = margin(0,0,0,0))
+p_cor_panel <- p_cor + theme(legend.position = "none", plot.margin = margin(0,0,0,0))
+
+# Legend-only plots (vertical legends)
+leg_theme <- theme(
+  legend.position = "right",
+  legend.direction = "vertical",
+  legend.box = "vertical",
+  legend.key.width  = unit(0.45, "cm"),
+  legend.key.height = unit(0.30, "cm"),
+  legend.title = element_text(size = 7),
+  legend.text  = element_text(size = 6.2),
+  plot.margin  = margin(0,0,0,0)
+)
+
+leg_tr1 <- cowplot::get_legend(p_tr1 + leg_theme)
+leg_tr2 <- cowplot::get_legend(p_tr2 + leg_theme)
+leg_tr3 <- cowplot::get_legend(p_tr3 + leg_theme)
+leg_cor <- cowplot::get_legend(p_cor + leg_theme)
+
+leg_col <- cowplot::plot_grid(
+  leg_tr1, leg_tr2, leg_tr3, leg_cor,
+  ncol = 1,
+  align = "v",
+  rel_heights = c(0.55, 0.55, 0.55, 1.1)
+)
+
+# Center stack: top dendrogram + tracks + heatmap
+p_stack <- cowplot::plot_grid(
+  p_dend_top,
+  p_tr1_panel, p_tr2_panel, p_tr3_panel,
+  p_cor_panel,
+  ncol = 1,
+  align = "v",
+  axis  = "lr",
+  rel_heights = c(0.12, 0.03, 0.03, 0.03, 1)
+)
+
+final <- cowplot::plot_grid(
+  p_stack, leg_col,
+  ncol = 2,
+  rel_widths = c(1, 0.45)
+)
+
+ggsave(out_pdf, plot = final, width = 18, height = 10, device = cairo_pdf, limitsize = FALSE)
+
+message("Wrote: ", out_pdf)
+message("Wrote: ", file.path(out_tbl, "CorrMatrix_annotations_merged_forPlot.csv"))
+
+# ============================================================
+# 7) Morpheus-style k=6 cluster "cuts" as separator lines
+# - Uses EXISTING hc + ord (no reclustering)
+# - Does NOT modify your current plot objects; exports a second PDF
+# ============================================================
+k_cuts <- 6
+
+# cluster membership from existing clustering
+cl_k <- cutree(hc, k = k_cuts)
+
+# order along x (columns) is ord
+cl_x <- as.integer(cl_k[ord])
+
+# order along y (rows) is rev(ord) in your heatmap
+cl_y <- as.integer(cl_k[rev(ord)])
+
+# boundaries occur between adjacent items where cluster id changes
+xb <- which(cl_x[-1] != cl_x[-length(cl_x)])   # indices between tiles on x
+yb <- which(cl_y[-1] != cl_y[-length(cl_y)])   # indices between tiles on y
+
+# positions between tiles (ggplot discrete tile centers are at 1..n; boundaries are at i + 0.5)
+x_lines <- xb + 0.5
+y_lines <- yb + 0.5
+
+# OPTIONAL: save membership table for Morpheus / sanity checks
+cut_tbl <- tibble::tibble(
+  subset = ord,
+  cluster_k6 = as.integer(cl_k[ord])
+)
+write_csv(cut_tbl, file.path(out_tbl, "CorrMatrix_cluster_k6_by_ord.csv"))
+
+# Make a cut-lined version of the correlation heatmap (copy only)
+p_cor_k6 <- p_cor +
+  geom_vline(xintercept = x_lines, linewidth = 0.35) +
+  geom_hline(yintercept = y_lines, linewidth = 0.35)
+
+# Use the SAME layout + dendrogram + tracks + legends; only swap the heatmap panel
+p_cor_panel_k6 <- p_cor_k6 + theme(legend.position = "none", plot.margin = margin(0,0,0,0))
+
+p_stack_k6 <- cowplot::plot_grid(
+  p_dend_top,
+  p_tr1_panel, p_tr2_panel, p_tr3_panel,
+  p_cor_panel_k6,
+  ncol = 1,
+  align = "v",
+  axis  = "lr",
+  rel_heights = c(0.12, 0.03, 0.03, 0.03, 1)
+)
+
+final_k6 <- cowplot::plot_grid(
+  p_stack_k6, leg_col,
+  ncol = 2,
+  rel_widths = c(1, 0.45)
+)
+
+out_pdf_k6 <- file.path(out_plt, "CorrMatrix_heatmap_Spearman_controlsT1_with3TopTracks_BINS7_delta_TOPDENDRO_k6cuts.pdf")
+ggsave(out_pdf_k6, plot = final_k6, width = 18, height = 10, device = cairo_pdf, limitsize = FALSE)
+
+message("Wrote (k=6 cuts): ", out_pdf_k6)
+message("Wrote: ", file.path(out_tbl, "CorrMatrix_cluster_k6_by_ord.csv"))
+
+
+
+
+#===========================================================================================================
+# ============================================================
+# 8) PI version: k=6 vertical-only WHITE "gaps" that extend through annotation tracks + matrix
+# - Uses EXISTING hc + ord (no reclustering)
+# - Leaves your prior exports unchanged; writes a new PDF
+# ============================================================
+k_cuts <- 6
+
+# cluster membership from existing clustering
+cl_k <- cutree(hc, k = k_cuts)
+
+# order along x (columns) is ord
+cl_x <- as.integer(cl_k[ord])
+
+# boundaries occur between adjacent items where cluster id changes
+xb <- which(cl_x[-1] != cl_x[-length(cl_x)])   # indices between tiles on x
+
+# positions between tiles (tile centers at 1..n; boundaries at i + 0.5)
+x_lines <- xb + 0.5
+
+# thickness of the "white space" separators (tune this)
+gap_lw <- 2.0   # try 1.2 (subtle) to 3.5 (chunky)
+
+# helper layer (reused on tracks + matrix)
+gap_layer <- geom_vline(xintercept = x_lines, color = "white", linewidth = gap_lw)
+
+# Apply vertical gaps to annotation tracks + matrix (NO horizontal lines anywhere)
+p_tr1_k6gap <- p_tr1 + gap_layer
+p_tr2_k6gap <- p_tr2 + gap_layer
+p_tr3_k6gap <- p_tr3 + gap_layer
+p_cor_k6gap <- p_cor + gap_layer
+
+# Panels: no legends, zero margins (match your existing assembly)
+p_tr1_panel_k6gap <- p_tr1_k6gap + theme(legend.position = "none", plot.margin = margin(0,0,0,0))
+p_tr2_panel_k6gap <- p_tr2_k6gap + theme(legend.position = "none", plot.margin = margin(0,0,0,0))
+p_tr3_panel_k6gap <- p_tr3_k6gap + theme(legend.position = "none", plot.margin = margin(0,0,0,0))
+p_cor_panel_k6gap <- p_cor_k6gap + theme(legend.position = "none", plot.margin = margin(0,0,0,0))
+
+# Center stack: SAME dendrogram + SAME geometry; only swap in the gap versions
+p_stack_k6gap <- cowplot::plot_grid(
+  p_dend_top,
+  p_tr1_panel_k6gap, p_tr2_panel_k6gap, p_tr3_panel_k6gap,
+  p_cor_panel_k6gap,
+  ncol = 1,
+  align = "v",
+  axis  = "lr",
+  rel_heights = c(0.12, 0.03, 0.03, 0.03, 1)
+)
+
+final_k6gap <- cowplot::plot_grid(
+  p_stack_k6gap, leg_col,
+  ncol = 2,
+  rel_widths = c(1, 0.45)
+)
+
+out_pdf_k6gap <- file.path(out_plt, "CorrMatrix_heatmap_Spearman_controlsT1_with3TopTracks_BINS7_delta_TOPDENDRO_k6_VERTICAL_WHITEGAPS.pdf")
+ggsave(out_pdf_k6gap, plot = final_k6gap, width = 18, height = 10, device = cairo_pdf, limitsize = FALSE)
+
+message("Wrote (k=6 vertical white gaps): ", out_pdf_k6gap)
+
+#===========================================================================================================
+# ============================================================
+# 7) Morpheus-style k=7 cluster "cuts" as separator lines
+# - Uses EXISTING hc + ord (no reclustering)
+# - Does NOT modify your current plot objects; exports a second PDF
+# ============================================================
+k_cuts <- 7
+
+# cluster membership from existing clustering
+cl_k <- cutree(hc, k = k_cuts)
+
+# order along x (columns) is ord
+cl_x <- as.integer(cl_k[ord])
+
+# order along y (rows) is rev(ord) in your heatmap
+cl_y <- as.integer(cl_k[rev(ord)])
+
+# boundaries occur between adjacent items where cluster id changes
+xb <- which(cl_x[-1] != cl_x[-length(cl_x)])   # indices between tiles on x
+yb <- which(cl_y[-1] != cl_y[-length(cl_y)])   # indices between tiles on y
+
+# positions between tiles (tile centers are at 1..n; boundaries are at i + 0.5)
+x_lines <- xb + 0.5
+y_lines <- yb + 0.5
+
+# Save membership table (useful for Morpheus + sanity checks)
+cut_tbl <- tibble::tibble(
+  subset = ord,
+  cluster_k7 = as.integer(cl_k[ord])
+)
+write_csv(cut_tbl, file.path(out_tbl, "CorrMatrix_cluster_k7_by_ord.csv"))
+
+# Make a cut-lined version of the correlation heatmap (copy only)
+p_cor_k7 <- p_cor +
+  geom_vline(xintercept = x_lines, linewidth = 0.35) +
+  geom_hline(yintercept = y_lines, linewidth = 0.35)
+
+# Use the SAME layout + dendrogram + tracks + legends; only swap the heatmap panel
+p_cor_panel_k7 <- p_cor_k7 + theme(legend.position = "none", plot.margin = margin(0,0,0,0))
+
+p_stack_k7 <- cowplot::plot_grid(
+  p_dend_top,
+  p_tr1_panel, p_tr2_panel, p_tr3_panel,
+  p_cor_panel_k7,
+  ncol = 1,
+  align = "v",
+  axis  = "lr",
+  rel_heights = c(0.12, 0.03, 0.03, 0.03, 1)
+)
+
+final_k7 <- cowplot::plot_grid(
+  p_stack_k7, leg_col,
+  ncol = 2,
+  rel_widths = c(1, 0.45)
+)
+
+out_pdf_k7 <- file.path(out_plt, "CorrMatrix_heatmap_Spearman_controlsT1_with3TopTracks_BINS7_delta_TOPDENDRO_k7cuts.pdf")
+ggsave(out_pdf_k7, plot = final_k7, width = 18, height = 10, device = cairo_pdf, limitsize = FALSE)
+
+message("Wrote (k=7 cuts): ", out_pdf_k7)
+message("Wrote: ", file.path(out_tbl, "CorrMatrix_cluster_k7_by_ord.csv"))
+
+
+```
+
+

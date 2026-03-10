@@ -1,0 +1,1124 @@
+---
+title: "NETWORK_ANALYSIS_AG_SPECIFIC_TB_PARTIAL_PARENT_ONLY"
+author: "Rebecca Gomez"
+date: "2026-02-26"
+output: html_document
+---
+
+```{r net_000_setup, message=FALSE}
+# ============================================================
+# TB COMBINED NETWORK (PARTIAL-PARENT ONLY)
+# T3; T spike for CD4RO+; B tetramer T3 (Full_object_Bcells)
+#
+# This Rmd DOES ONLY ONE THING:
+#   - Build TB_combined matrix (T + B; prefixed node IDs)
+#   - Drop redundant B::antigen_specific/Q3: IgD..., CD27...
+#   - Partial-parent residualization (within group):
+#       * B CD95 children residualized by B CD95 parent (TC + DS)
+#       * T CD127 children residualized by T CD127 parent (TC + DS; parent pulled from full matrix)
+#       * DS-only: T CD25 children residualized by T CD25 parent (parent pulled from full matrix)
+#   - Compute RAW Spearman correlations on the partially residualized matrix (no age residualization)
+#   - Export: CorrDist, CorrPairs, CorrPerFeature, Edges, ThresholdSummary, Heatmap+TopDendro (TC + DS)
+#   - Permutation validation: global mean(|ρ_DS − ρ_TC|) with correct refit-per-permutation
+#
+# Outputs ONLY to:
+#   <out_root>/TB_combined_partialParent/{tables,plots,logs}
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(stringr)
+  library(ggplot2)
+  library(scales)
+  library(readxl)
+})
+
+suppressPackageStartupMessages({
+  library(ggdendro)
+  library(cowplot)
+  library(grid)   # unit()
+})
+
+# ---------------------------
+# Paths
+# ---------------------------
+rdata_T_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/CD4RO+.Rdata"
+rdata_B_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/Full_object_Bcells.Rdata"
+
+# T: hits tables
+mod_T_fp  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/antigen_specific_T3_spike/modifierAnalysis/CD4RO+_antigen_specific_T3_spike_modifierAnalysis.xlsx"
+lvl1_T_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/antigen_specific_T3_spike/level1/CD4RO+_antigen_specific_T3_spike_level1.xlsx"
+
+# B: hits tables
+mod_B_fp  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/antigen_specific_T3/modifierAnalysis/nonPB_Bcells_antigen_specific_T3_modifierAnalysis.xlsx"
+lvl1_B_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/antigen_specific_T3/level1/nonPB_Bcells_antigen_specific_T3_level1.xlsx"
+
+out_root <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Feb_2026/network_analysis"
+
+# SINGLE output set (partial-parent only)
+out_sets <- list(
+  TB_partialParent = list(root = file.path(out_root, "TB_combined_partialParent"))
+)
+
+for (nm in names(out_sets)) {
+  out_sets[[nm]]$tables <- file.path(out_sets[[nm]]$root, "tables")
+  out_sets[[nm]]$plots  <- file.path(out_sets[[nm]]$root, "plots")
+  out_sets[[nm]]$logs   <- file.path(out_sets[[nm]]$root, "logs")
+  dir.create(out_sets[[nm]]$tables, showWarnings = FALSE, recursive = TRUE)
+  dir.create(out_sets[[nm]]$plots,  showWarnings = FALSE, recursive = TRUE)
+  dir.create(out_sets[[nm]]$logs,   showWarnings = FALSE, recursive = TRUE)
+}
+
+out_tbl <- out_sets$TB_partialParent$tables
+out_plt <- out_sets$TB_partialParent$plots
+out_log <- out_sets$TB_partialParent$logs
+
+# ---------------------------
+# Lightweight plot theme + PDF saver
+# ---------------------------
+base_size <- 8
+axis_lw   <- 0.20
+
+theme_paper <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black")
+  )
+
+ggsave_pdf <- function(path, plot, w=12.0, h=9.0) {
+  ggsave(filename = path, plot = plot, width = w, height = h, device = cairo_pdf, limitsize = FALSE)
+}
+
+# ---------------------------
+# Helpers (NO regex for feature identity)
+# ---------------------------
+upper_long <- function(Cmat) {
+  stopifnot(nrow(Cmat) == ncol(Cmat))
+  feats <- rownames(Cmat)
+  idx <- which(upper.tri(Cmat, diag = FALSE), arr.ind = TRUE)
+  tibble(
+    subset_1 = feats[idx[,1]],
+    subset_2 = feats[idx[,2]],
+    r = as.numeric(Cmat[idx])
+  )
+}
+
+summ_dist <- function(L) {
+  tibble(
+    n_pairs = nrow(L),
+    mean_r  = mean(L$r, na.rm = TRUE),
+    median_r= median(L$r, na.rm = TRUE),
+    sd_r    = sd(L$r, na.rm = TRUE),
+    p10     = quantile(L$r, 0.10, na.rm = TRUE),
+    p25     = quantile(L$r, 0.25, na.rm = TRUE),
+    p75     = quantile(L$r, 0.75, na.rm = TRUE),
+    p90     = quantile(L$r, 0.90, na.rm = TRUE),
+    frac_abs_ge_0.5  = mean(abs(L$r) >= 0.5, na.rm = TRUE),
+    frac_abs_ge_0.75 = mean(abs(L$r) >= 0.75, na.rm = TRUE)
+  )
+}
+
+per_feat_stats <- function(Cmat) {
+  feats <- rownames(Cmat)
+  purrr::map_dfr(feats, function(f) {
+    rv <- Cmat[f, feats]
+    rv <- rv[feats != f]
+    tibble(
+      subset = f,
+      mean_abs_r = mean(abs(rv), na.rm = TRUE),
+      max_abs_r  = max(abs(rv), na.rm = TRUE),
+      frac_abs_ge_0.5  = mean(abs(rv) >= 0.5, na.rm = TRUE),
+      frac_abs_ge_0.75 = mean(abs(rv) >= 0.75, na.rm = TRUE),
+      mean_r = mean(rv, na.rm = TRUE),
+      median_r = median(rv, na.rm = TRUE)
+    )
+  }) %>% arrange(desc(mean_abs_r))
+}
+
+pick_fdr_col <- function(df) {
+  f <- intersect(c("fdr", "FDR"), names(df))
+  if (length(f) == 0) stop("No FDR column found. Expected one of: fdr, FDR. Have: ", paste(names(df), collapse=" | "))
+  f[1]
+}
+
+# ---------------------------
+# pctParent -> numeric matrix (features x samples)
+# Supports:
+#   (A) tibble/data.frame with 'subset' column + sample columns
+#   (B) data.frame with subset rownames + sample columns
+# ---------------------------
+pct_to_matrix <- function(pct_df, subset_col = "subset") {
+  stopifnot(is.data.frame(pct_df))
+
+  if (subset_col %in% names(pct_df)) {
+    subs <- as.character(pct_df[[subset_col]])
+    if (any(is.na(subs) | subs == "")) stop("pctParent has missing/blank subset values in column: ", subset_col)
+    if (any(duplicated(subs))) stop("pctParent subset column contains duplicated subset strings (cannot set rownames uniquely).")
+
+    X <- pct_df %>% dplyr::select(-all_of(subset_col))
+    P <- as.matrix(X)
+    storage.mode(P) <- "double"
+    rownames(P) <- subs
+
+    if (is.null(colnames(P)) || any(colnames(P) == "")) stop("pctParent sample columns must have non-empty colnames.")
+    return(P)
+  }
+
+  if (is.null(rownames(pct_df))) stop("pctParent has no 'subset' column and no rownames; cannot identify features.")
+  if (any(rownames(pct_df) == "")) stop("pctParent has blank rownames; cannot identify features.")
+
+  P <- as.matrix(pct_df)
+  storage.mode(P) <- "double"
+  if (is.null(colnames(P)) || any(colnames(P) == "")) stop("pctParent sample columns must have non-empty colnames.")
+  P
+}
+
+# ---------------------------
+# Map matrix rownames to a nodes field (e.g., compartment, root)
+# ---------------------------
+get_nodes_field_vec <- function(P_mat, nodes_df, field) {
+  stopifnot(is.matrix(P_mat))
+  stopifnot(is.data.frame(nodes_df))
+  if (!(field %in% names(nodes_df))) stop("nodes is missing field: ", field)
+
+  feats <- rownames(P_mat)
+  if (is.null(feats)) stop("P_mat must have rownames (subset strings).")
+
+  nodes_rn <- rownames(nodes_df)
+
+  if (!is.null(nodes_rn) && all(feats %in% nodes_rn)) {
+    return(nodes_df[feats, field])
+  }
+
+  if ("subset" %in% names(nodes_df) && all(feats %in% nodes_df$subset)) {
+    return(nodes_df[[field]][match(feats, nodes_df$subset)])
+  }
+
+  stop("Cannot map P_mat rownames to nodes (neither nodes rownames nor nodes$subset contain all feature names).")
+}
+
+# Prefix subset IDs so T/B nodes cannot collide
+prefix_feats <- function(x, prefix) paste0(prefix, "::", as.character(x))
+
+# Edge metadata from prefixed node ids
+node_type_from_pref <- function(x) {
+  x <- as.character(x)
+  ifelse(startsWith(x, "T::"), "T",
+         ifelse(startsWith(x, "B::"), "B", NA_character_))
+}
+edge_class_from_nodes <- function(t1, t2) {
+  dplyr::case_when(
+    t1 == "T" & t2 == "T" ~ "T-T",
+    t1 == "B" & t2 == "B" ~ "B-B",
+    (t1 == "T" & t2 == "B") | (t1 == "B" & t2 == "T") ~ "T-B",
+    TRUE ~ NA_character_
+  )
+}
+
+# Delta stat for permutation
+delta_stat <- function(C1, C2) {
+  idx <- upper.tri(C1, diag = FALSE)
+  mean(abs(C1[idx] - C2[idx]), na.rm = TRUE)
+}
+
+# ---------------------------
+# Heatmap helper: ggplot tiles + top dendrogram from SAME hc (no reclustering drift)
+# ---------------------------
+plot_corr_with_top_dendro <- function(Cmat, title, subtitle=NULL) {
+  stopifnot(nrow(Cmat) == ncol(Cmat))
+  stopifnot(identical(rownames(Cmat), colnames(Cmat)))
+
+  D <- as.dist(1 - Cmat)
+  hc <- hclust(D, method = "complete")
+  ord <- rownames(Cmat)[hc$order]
+  ord_lab <- short_label(ord)
+names(ord_lab) <- ord
+  C_ord <- Cmat[ord, ord, drop = FALSE]
+
+  n_sub <- length(ord)
+  dd <- ggdendro::dendro_data(as.dendrogram(hc), type = "rectangle")
+
+  p_dend_top <- ggplot(dd$segments) +
+    geom_segment(aes(x = x, y = y, xend = xend, yend = yend), linewidth = 0.25) +
+    scale_x_continuous(limits = c(1, n_sub), expand = c(0, 0)) +
+    scale_y_continuous(expand = c(0, 0)) +
+    coord_cartesian(xlim = c(0.5, n_sub + 0.5), clip = "off") +
+    theme_void() +
+    theme(plot.margin = margin(0,0,0,0))
+
+  df_cor <- as.data.frame(C_ord) %>%
+    tibble::rownames_to_column("subset_y") %>%
+    pivot_longer(-subset_y, names_to = "subset_x", values_to = "rho") %>%
+    mutate(
+      subset_x = factor(ord_lab[subset_x], levels = ord_lab[ord]),
+subset_y = factor(ord_lab[subset_y], levels = rev(ord_lab[ord]))
+    )
+
+  p_cor <- ggplot(df_cor, aes(x = subset_x, y = subset_y, fill = rho)) +
+    geom_tile() +
+    scale_fill_gradient2(
+      midpoint = 0, limits = c(-1, 1), oob = scales::squish,
+      low = "#3B4CC0", mid = "white", high = "#B40426",
+      name = expression(rho)
+    ) +
+    labs(title = title, subtitle = subtitle, x = NULL, y = NULL) +
+    theme_paper +
+    theme(
+      axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 7.5),
+      axis.text.y = element_text(size = 7.5),
+      plot.margin = margin(0, 0, 0, 0)
+    )
+
+  p_stack <- cowplot::plot_grid(
+    p_dend_top,
+    p_cor + theme(legend.position = "right"),
+    ncol = 1,
+    align = "v",
+    axis  = "lr",
+    rel_heights = c(0.12, 1)
+  )
+
+  list(plot = p_stack, ord = ord, hc = hc, C_ord = C_ord)
+}
+
+
+short_label <- function(x) {
+  x <- as.character(x)
+
+  # Keep prefix, shorten rest
+  x <- gsub("T::CD4RO\\+/antigen_specific/", "T::", x, fixed = TRUE)
+  x <- gsub("T::antigen_specific/", "T::", x, fixed = TRUE)  # just in case
+  x <- gsub("B::antigen_specific/", "B::", x, fixed = TRUE)
+
+  # If any stray 'antigen_specific/' remains, drop it
+  x <- gsub("antigen_specific/", "", x, fixed = TRUE)
+
+  x
+}
+
+# ---------------------------
+# Drop a feature by exact name if present
+# ---------------------------
+drop_feat_if_present <- function(M, feat_name) {
+  if (!is.matrix(M)) stop("M must be a matrix")
+  if (!is.null(rownames(M)) && (feat_name %in% rownames(M))) {
+    M <- M[setdiff(rownames(M), feat_name), , drop = FALSE]
+  }
+  M
+}
+
+# ---------------------------
+# Residualize a child feature by a parent vector (within one group matrix)
+# ---------------------------
+resid_child_by_parentvec <- function(M, child_name, parent_vec, group_label, parent_name_for_audit) {
+  if (!(child_name %in% rownames(M))) {
+    return(list(M = M, audit = tibble(
+      group = group_label, child = child_name, parent = parent_name_for_audit,
+      n_ok = 0, r2 = NA_real_, slope = NA_real_, p_value = NA_real_,
+      note = "child_not_in_matrix"
+    )))
+  }
+
+  y <- as.numeric(M[child_name, ])
+  x <- as.numeric(parent_vec)
+
+  ok <- is.finite(y) & is.finite(x)
+  n_ok <- sum(ok)
+
+  if (n_ok < 10) {
+    M[child_name, ] <- NA_real_
+    return(list(M = M, audit = tibble(
+      group = group_label, child = child_name, parent = parent_name_for_audit,
+      n_ok = n_ok, r2 = NA_real_, slope = NA_real_, p_value = NA_real_,
+      note = "too_few_points_set_NA"
+    )))
+  }
+
+  fit <- lm(y[ok] ~ x[ok])
+  res <- rep(NA_real_, length(y))
+  res[ok] <- as.numeric(residuals(fit))
+  M[child_name, ] <- res
+
+  s <- summary(fit)
+  slope <- unname(coef(fit)[2])
+  r2 <- unname(s$r.squared)
+  pval <- tryCatch(unname(coef(s)[2, 4]), error = function(e) NA_real_)
+
+  list(M = M, audit = tibble(
+    group = group_label, child = child_name, parent = parent_name_for_audit,
+    n_ok = n_ok, r2 = r2, slope = slope, p_value = pval,
+    note = "residualized_child_on_parentvec"
+  ))
+}
+
+resid_child_by_two_parentvec <- function(M, child_name, parent1_vec, parent2_vec,
+                                        group_label, parent1_name_for_audit, parent2_name_for_audit) {
+  if (!(child_name %in% rownames(M))) {
+    return(list(M = M, audit = tibble(
+      group = group_label, child = child_name,
+      parent = paste(parent1_name_for_audit, parent2_name_for_audit, sep = " + "),
+      n_ok = 0, r2 = NA_real_, slope_parent1 = NA_real_, slope_parent2 = NA_real_,
+      p_parent1 = NA_real_, p_parent2 = NA_real_,
+      note = "child_not_in_matrix"
+    )))
+  }
+
+  y <- as.numeric(M[child_name, ])
+  x1 <- as.numeric(parent1_vec)
+  x2 <- as.numeric(parent2_vec)
+
+  ok <- is.finite(y) & is.finite(x1) & is.finite(x2)
+  n_ok <- sum(ok)
+
+  if (n_ok < 10) {
+    M[child_name, ] <- NA_real_
+    return(list(M = M, audit = tibble(
+      group = group_label, child = child_name,
+      parent = paste(parent1_name_for_audit, parent2_name_for_audit, sep = " + "),
+      n_ok = n_ok, r2 = NA_real_, slope_parent1 = NA_real_, slope_parent2 = NA_real_,
+      p_parent1 = NA_real_, p_parent2 = NA_real_,
+      note = "too_few_points_set_NA"
+    )))
+  }
+
+  fit <- lm(y[ok] ~ x1[ok] + x2[ok])
+  res <- rep(NA_real_, length(y))
+  res[ok] <- as.numeric(residuals(fit))
+  M[child_name, ] <- res
+
+  s <- summary(fit)
+  r2 <- unname(s$r.squared)
+
+  # slopes/p-values; if something weird happens, keep NA
+  slope1 <- tryCatch(unname(coef(fit)[2]), error = function(e) NA_real_)
+  slope2 <- tryCatch(unname(coef(fit)[3]), error = function(e) NA_real_)
+  p1 <- tryCatch(unname(coef(s)[2, 4]), error = function(e) NA_real_)
+  p2 <- tryCatch(unname(coef(s)[3, 4]), error = function(e) NA_real_)
+
+  list(M = M, audit = tibble(
+    group = group_label, child = child_name,
+    parent = paste(parent1_name_for_audit, parent2_name_for_audit, sep = " + "),
+    n_ok = n_ok, r2 = r2, slope_parent1 = slope1, slope_parent2 = slope2,
+    p_parent1 = p1, p_parent2 = p2,
+    note = "residualized_child_on_two_parents"
+  ))
+}
+
+# ---------------------------
+# RAW-only correlation pack (no age residualization)
+# ---------------------------
+run_corr_pack_rawonly <- function(M_feat_x_samp, group_label, set_tag, out_tbl, out_plt) {
+  keep_feat <- vapply(seq_len(nrow(M_feat_x_samp)), function(i) {
+    y <- as.numeric(M_feat_x_samp[i, ])
+    ok <- is.finite(y)
+    if (sum(ok) < 10) return(FALSE)
+    stats::sd(y[ok]) > 0
+  }, logical(1))
+
+  M1 <- M_feat_x_samp[keep_feat, , drop = FALSE]
+  cat(set_tag, group_label, "kept features:", nrow(M1), "/", nrow(M_feat_x_samp), "\n")
+
+  C_raw <- cor(t(M1), use = "pairwise.complete.obs", method = "spearman")
+  L_raw <- upper_long(C_raw)
+
+  dist_raw <- summ_dist(L_raw) %>% mutate(group = group_label, method = "spearman_raw", set = set_tag)
+  feat_raw <- per_feat_stats(C_raw) %>% mutate(group = group_label, method = "spearman_raw", set = set_tag)
+
+  write_csv(dist_raw, file.path(out_tbl, paste0(set_tag, "_", group_label, "_CorrDist_spearman_raw.csv")))
+  write_csv(L_raw %>% mutate(group = group_label, method = "spearman_raw", set = set_tag),
+            file.path(out_tbl, paste0(set_tag, "_", group_label, "_CorrPairs_spearman_raw_upperTriangle.csv")))
+  write_csv(feat_raw, file.path(out_tbl, paste0(set_tag, "_", group_label, "_CorrPerFeature_spearman_raw.csv")))
+
+  E_raw <- L_raw %>%
+    mutate(
+      abs_r = abs(r),
+      nodeType_1 = node_type_from_pref(subset_1),
+      nodeType_2 = node_type_from_pref(subset_2),
+      edgeClass  = edge_class_from_nodes(nodeType_1, nodeType_2),
+      group = group_label,
+      method = "spearman_raw",
+      set = set_tag
+    )
+
+  write_csv(E_raw, file.path(out_tbl, paste0(set_tag, "_", group_label, "_Edges_spearman_raw_upperTriangle.csv")))
+
+  TS_raw <- tibble(cutoff = c(0.50, 0.75)) %>%
+    tidyr::expand_grid(edgeClass = c("T-T","B-B","T-B")) %>%
+    rowwise() %>%
+    mutate(n_edges = sum(E_raw$edgeClass == edgeClass & is.finite(E_raw$abs_r) & E_raw$abs_r >= cutoff)) %>%
+    ungroup() %>%
+    mutate(group = group_label, method = "spearman_raw", set = set_tag)
+
+  write_csv(TS_raw, file.path(out_tbl, paste0(set_tag, "_", group_label, "_EdgeThresholdSummary_spearman_raw.csv")))
+
+  h_raw <- plot_corr_with_top_dendro(
+    C_raw,
+    title = paste0(set_tag, " | ", group_label, " @ T3: Spearman correlation (partial-parent)"),
+    subtitle = "Selected children replaced by residuals from lm(child ~ parent) within group"
+  )
+  ggsave_pdf(file.path(out_plt, paste0(set_tag, "_", group_label, "_Heatmap_spearman_raw_TOPDENDRO.pdf")),
+             h_raw$plot, w=12, h=9)
+
+  list(C_raw = C_raw, kept_features = rownames(M1))
+}
+
+set_tag <- "TB_partialParent"
+```
+
+```{r net_010_load_T_and_B_rdata_and_filter_antigen_specific, message=FALSE}
+# ============================================================
+# Load matrices from Rdata (T and B), build pctParent numeric matrices,
+# and enforce antigen_specific via nodes (T: compartment; B: root)
+# ============================================================
+
+# ---- Load T ----
+eT <- new.env(parent = emptyenv())
+load(rdata_T_fp, envir = eT)
+stopifnot(exists("matrices", envir = eT, inherits = FALSE))
+matrices_T <- get("matrices", envir = eT)
+
+stopifnot(all(c("pctParent","nodes","design") %in% names(matrices_T)))
+pctT_df  <- matrices_T$pctParent
+nodes_T  <- matrices_T$nodes
+design_T <- matrices_T$design
+
+P0_T <- pct_to_matrix(pctT_df, subset_col = "subset")
+
+comp_T <- get_nodes_field_vec(P0_T, nodes_T, field = "compartment")
+keep_T <- !is.na(comp_T) & (as.character(comp_T) == "antigen_specific")
+P_T_antigen <- P0_T[keep_T, , drop = FALSE]
+
+cat("T pctParent dims (all):     ", paste(dim(P0_T), collapse=" x "), "\n")
+cat("T pctParent dims (antigen): ", paste(dim(P_T_antigen), collapse=" x "), "\n")
+
+# ---- Load B ----
+eB <- new.env(parent = emptyenv())
+load(rdata_B_fp, envir = eB)
+stopifnot(exists("New_matrices_Bcells", envir = eB, inherits = FALSE))
+matrices_B <- get("New_matrices_Bcells", envir = eB)
+
+stopifnot(all(c("pctParent","nodes","design") %in% names(matrices_B)))
+pctB_df  <- matrices_B$pctParent
+nodes_B  <- matrices_B$nodes
+design_B <- matrices_B$design
+
+P0_B <- pct_to_matrix(pctB_df, subset_col = "subset")
+
+root_B <- get_nodes_field_vec(P0_B, nodes_B, field = "root")
+keep_B <- !is.na(root_B) & (as.character(root_B) == "antigen_specific")
+P_B_antigen <- P0_B[keep_B, , drop = FALSE]
+
+cat("B pctParent dims (all):     ", paste(dim(P0_B), collapse=" x "), "\n")
+cat("B pctParent dims (antigen): ", paste(dim(P_B_antigen), collapse=" x "), "\n")
+
+stopifnot(all(c("sampleName","patientType","ageAtDraw","timePoint","conditionLong","ALId") %in% names(design_T)))
+stopifnot(all(c("ALId","patientType","ageAtDraw","timePoint") %in% names(design_B)))
+
+log_fp <- file.path(out_log, "inspect_postfix_T_and_B_antigen_specific.txt")
+sink(log_fp)
+on.exit(sink(), add = TRUE)
+cat("T dim(P0_T):", paste(dim(P0_T), collapse=" x "), "\n")
+cat("T dim(P_T_antigen):", paste(dim(P_T_antigen), collapse=" x "), "\n")
+cat("B dim(P0_B):", paste(dim(P0_B), collapse=" x "), "\n")
+cat("B dim(P_B_antigen):", paste(dim(P_B_antigen), collapse=" x "), "\n")
+cat("\nunique(T nodes$compartment):\n"); print(unique(nodes_T$compartment))
+cat("\nunique(B nodes$root):\n"); print(unique(nodes_B$root))
+cat("\nunique(T design$timePoint):\n"); print(unique(design_T$timePoint))
+cat("\nunique(T design$conditionLong):\n"); print(unique(design_T$conditionLong))
+cat("\nunique(B design$timePoint):\n"); print(unique(design_B$timePoint))
+cat("\nunique(B design$patientType):\n"); print(unique(design_B$patientType))
+```
+
+```{r net_002_feature_selection, message=FALSE}
+# ============================================================
+# Feature selection for T and B separately:
+# - modifier hits tab "DS vs TC hits" + level1 sheet
+# - filter FDR < 0.05, dedupe by exact subset
+# - enforce presence in antigen_specific pctParent rownames
+# - apply detectability thresholds:
+#     TC: medianCountsControl >= 10
+#     DS: medianCountsStudy   >= 10
+# ============================================================
+
+mod_tab <- "DS vs TC hits"
+
+# ---------- T ----------
+modT0 <- readxl::read_xlsx(mod_T_fp, sheet = mod_tab)
+stopifnot("subset" %in% names(modT0))
+fdr_col_modT <- pick_fdr_col(modT0)
+
+modT <- modT0 %>%
+  transmute(
+    subset = as.character(.data$subset),
+    fdr = as.numeric(.data[[fdr_col_modT]]),
+    medianCountsControl = as.numeric(.data$medianCountsControl),
+    medianCountsStudy   = as.numeric(.data$medianCountsStudy),
+    source = "modifier"
+  )
+
+lvlT0 <- readxl::read_xlsx(lvl1_T_fp)
+stopifnot("subset" %in% names(lvlT0))
+fdr_col_lvlT <- pick_fdr_col(lvlT0)
+
+lvlT <- lvlT0 %>%
+  transmute(
+    subset = as.character(.data$subset),
+    fdr = as.numeric(.data[[fdr_col_lvlT]]),
+    medianCountsControl = as.numeric(.data$medianCountsControl),
+    medianCountsStudy   = as.numeric(.data$medianCountsStudy),
+    source = "level1"
+  )
+
+hitsT_all <- bind_rows(modT, lvlT) %>%
+  dplyr::filter(is.finite(fdr), fdr < 0.05) %>%
+  dplyr::filter(!is.na(subset), subset != "") %>%
+  arrange(source) %>%
+  distinct(subset, .keep_all = TRUE) %>%
+  mutate(in_data = subset %in% rownames(P_T_antigen))
+
+hitsT_TC <- hitsT_all %>%
+  dplyr::filter(in_data) %>%
+  dplyr::filter(is.finite(medianCountsControl), medianCountsControl >= 10)
+
+hitsT_DS <- hitsT_all %>%
+  dplyr::filter(in_data) %>%
+  dplyr::filter(is.finite(medianCountsStudy), medianCountsStudy >= 10)
+
+# ---------- B ----------
+modB0 <- readxl::read_xlsx(mod_B_fp, sheet = mod_tab)
+stopifnot("subset" %in% names(modB0))
+fdr_col_modB <- pick_fdr_col(modB0)
+
+modB <- modB0 %>%
+  transmute(
+    subset = as.character(.data$subset),
+    fdr = as.numeric(.data[[fdr_col_modB]]),
+    medianCountsControl = as.numeric(.data$medianCountsControl),
+    medianCountsStudy   = as.numeric(.data$medianCountsStudy),
+    source = "modifier"
+  )
+
+lvlB0 <- readxl::read_xlsx(lvl1_B_fp)
+stopifnot("subset" %in% names(lvlB0))
+fdr_col_lvlB <- pick_fdr_col(lvlB0)
+
+lvlB <- lvlB0 %>%
+  transmute(
+    subset = as.character(.data$subset),
+    fdr = as.numeric(.data[[fdr_col_lvlB]]),
+    medianCountsControl = as.numeric(.data$medianCountsControl),
+    medianCountsStudy   = as.numeric(.data$medianCountsStudy),
+    source = "level1"
+  )
+
+hitsB_all <- bind_rows(modB, lvlB) %>%
+  dplyr::filter(is.finite(fdr), fdr < 0.05) %>%
+  dplyr::filter(!is.na(subset), subset != "") %>%
+  arrange(source) %>%
+  distinct(subset, .keep_all = TRUE) %>%
+  mutate(in_data = subset %in% rownames(P_B_antigen))
+
+hitsB_TC <- hitsB_all %>%
+  dplyr::filter(in_data) %>%
+  dplyr::filter(is.finite(medianCountsControl), medianCountsControl >= 10)
+
+hitsB_DS <- hitsB_all %>%
+  dplyr::filter(in_data) %>%
+  dplyr::filter(is.finite(medianCountsStudy), medianCountsStudy >= 10)
+
+# Export audits (partial-parent only folder)
+write_csv(hitsT_all, file.path(out_tbl, "T_featureHits_FDRlt0.05_dedup.csv"))
+write_csv(hitsT_TC,  file.path(out_tbl, "T_features_used_for_TC_corr.csv"))
+write_csv(hitsT_DS,  file.path(out_tbl, "T_features_used_for_DS_corr.csv"))
+
+write_csv(hitsB_all, file.path(out_tbl, "B_featureHits_FDRlt0.05_dedup.csv"))
+write_csv(hitsB_TC,  file.path(out_tbl, "B_features_used_for_TC_corr.csv"))
+write_csv(hitsB_DS,  file.path(out_tbl, "B_features_used_for_DS_corr.csv"))
+
+cat("T candidates:", nrow(hitsT_all), " | T TC:", nrow(hitsT_TC), " | T DS:", nrow(hitsT_DS), "\n")
+cat("B candidates:", nrow(hitsB_all), " | B TC:", nrow(hitsB_TC), " | B DS:", nrow(hitsB_DS), "\n")
+```
+
+```{r net_003_build_matrices, message=FALSE}
+# ============================================================
+# Build donor-level (ALId) matrices WITHOUT collapsing:
+# - T: filter design to T3 + spike; enforce exactly one sampleName per ALId
+#      then rename pctParent columns from sampleName -> ALId
+# - B: filter design to T3; columns are ALId
+# - Enforce that all ALIds exist in both modalities (error if not)
+# ============================================================
+
+# ---- T: filter to T3 spike ----
+DT0 <- design_T %>%
+  dplyr::filter(!is.na(patientType)) %>%
+  dplyr::filter(timePoint == "T3") %>%
+  dplyr::filter(conditionLong == "spike") %>%
+  transmute(
+    sampleName = as.character(sampleName),
+    ALId = as.character(ALId),
+    patientType = as.character(patientType),
+    ageAtDraw = suppressWarnings(as.numeric(ageAtDraw))
+  )
+
+samples_T_all <- colnames(P_T_antigen)
+DT <- DT0 %>%
+  dplyr::filter(sampleName %in% samples_T_all) %>%
+  distinct(sampleName, .keep_all = TRUE)
+
+dup_AL <- DT %>%
+  count(ALId, name = "n_rows") %>%
+  dplyr::filter(n_rows != 1)
+
+if (nrow(dup_AL) > 0) {
+  bad <- paste0(dup_AL$ALId, " (n=", dup_AL$n_rows, ")", collapse = "; ")
+  stop("T design has ALIds with != 1 spike sampleName after filtering. Offenders: ", bad)
+}
+
+if (any(is.na(DT$ALId) | DT$ALId == "")) stop("Missing/blank ALId in T design after filtering to T3 spike.")
+
+DT <- DT %>% arrange(match(sampleName, samples_T_all))
+P_T_T3spike <- P_T_antigen[, DT$sampleName, drop = FALSE]
+stopifnot(identical(colnames(P_T_T3spike), DT$sampleName))
+colnames(P_T_T3spike) <- DT$ALId
+stopifnot(length(unique(colnames(P_T_T3spike))) == ncol(P_T_T3spike))
+
+DT <- DT %>%
+  mutate(Group = dplyr::case_when(
+    patientType == "Down Syndrome" ~ "DS",
+    patientType == "Control"       ~ "TC",
+    TRUE ~ NA_character_
+  )) %>%
+  dplyr::filter(!is.na(Group))
+
+# ---- B: filter design to T3 ----
+DB0 <- design_B %>%
+  dplyr::filter(!is.na(patientType)) %>%
+  dplyr::filter(timePoint == "T3") %>%
+  transmute(
+    ALId = as.character(ALId),
+    patientType = as.character(patientType),
+    ageAtDraw = suppressWarnings(as.numeric(ageAtDraw))
+  )
+
+samples_B_all <- colnames(P_B_antigen)
+DB <- DB0 %>%
+  dplyr::filter(ALId %in% samples_B_all) %>%
+  distinct(ALId, .keep_all = TRUE)
+
+dupB <- DB %>% count(ALId, name="n_rows") %>% dplyr::filter(n_rows != 1)
+if (nrow(dupB) > 0) stop("B design has ALIds with != 1 row at T3. Offenders: ", paste(dupB$ALId, collapse=", "))
+
+stopifnot(all(unique(DB$patientType) %in% c("Down Syndrome","Control")))
+
+DB <- DB %>%
+  mutate(Group = dplyr::case_when(
+    patientType == "Down Syndrome" ~ "DS",
+    patientType == "Control"       ~ "TC",
+    TRUE ~ NA_character_
+  )) %>%
+  dplyr::filter(!is.na(Group))
+
+# ---- Cross-modality ALId enforcement ----
+AL_T <- sort(unique(colnames(P_T_T3spike)))
+AL_B <- sort(unique(DB$ALId))
+
+missing_in_B <- setdiff(AL_T, AL_B)
+missing_in_T <- setdiff(AL_B, AL_T)
+
+if (length(missing_in_B) > 0 || length(missing_in_T) > 0) {
+  msg <- c()
+  if (length(missing_in_B) > 0) msg <- c(msg, paste0("ALIds in T but not in B: ", paste(missing_in_B, collapse=", ")))
+  if (length(missing_in_T) > 0) msg <- c(msg, paste0("ALIds in B but not in T: ", paste(missing_in_T, collapse=", ")))
+  stop("ALId mismatch across modalities (you said all ALIds should have both). ", paste(msg, collapse=" | "))
+}
+
+AL_all <- AL_T
+
+P_B_T3 <- P_B_antigen[, AL_all, drop = FALSE]
+DB <- DB %>% arrange(match(ALId, AL_all))
+
+P_T_T3spike <- P_T_T3spike[, AL_all, drop = FALSE]
+DT <- DT %>% arrange(match(ALId, AL_all))
+
+grp_T <- DT$Group; names(grp_T) <- DT$ALId
+grp_B <- DB$Group; names(grp_B) <- DB$ALId
+if (!identical(grp_T[AL_all], grp_B[AL_all])) {
+  bad <- AL_all[grp_T[AL_all] != grp_B[AL_all]]
+  stop("Group label mismatch between T and B designs for ALIds: ", paste(bad, collapse=", "))
+}
+
+D_canon <- tibble(
+  ALId = AL_all,
+  Group = grp_T[AL_all]
+)
+
+write_csv(D_canon, file.path(out_tbl, "T3_design_ALId_roster_used_T_and_B.csv"))
+
+cat("ALIds total:", length(AL_all),
+    " | TC:", sum(D_canon$Group=="TC"),
+    " | DS:", sum(D_canon$Group=="DS"), "\n")
+```
+
+```{r net_004partial_parent_rules, message=FALSE}
+# ============================================================
+# Build TB matrices, then apply YOUR partial-parent rules, then run RAW-only network
+# ============================================================
+
+AL_TC <- D_canon$ALId[D_canon$Group == "TC"]
+AL_DS <- D_canon$ALId[D_canon$Group == "DS"]
+
+featT_TC <- hitsT_TC$subset
+featT_DS <- hitsT_DS$subset
+featB_TC <- hitsB_TC$subset
+featB_DS <- hitsB_DS$subset
+
+# TB raw matrices (prefixed)
+M_TB_TC <- rbind(
+  P_T_T3spike[featT_TC, AL_TC, drop=FALSE],
+  P_B_T3[featB_TC, AL_TC, drop=FALSE]
+)
+rownames(M_TB_TC) <- c(prefix_feats(featT_TC, "T"), prefix_feats(featB_TC, "B"))
+
+M_TB_DS <- rbind(
+  P_T_T3spike[featT_DS, AL_DS, drop=FALSE],
+  P_B_T3[featB_DS, AL_DS, drop=FALSE]
+)
+rownames(M_TB_DS) <- c(prefix_feats(featT_DS, "T"), prefix_feats(featB_DS, "B"))
+
+# ---- Drop redundant IgD bucket (both groups) ----
+drop_igd_q3 <- "B::antigen_specific/Q3: IgD_BUV615+ , CD27_APCR700-"
+M_TB_TC_pp <- drop_feat_if_present(M_TB_TC, drop_igd_q3)
+M_TB_DS_pp <- drop_feat_if_present(M_TB_DS, drop_igd_q3)
+
+# ---- Parent subset IDs (unprefixed, for pulling from underlying matrices) ----
+b_parent_subset    <- "antigen_specific/CD95+"
+t127_parent_subset <- "CD4RO+/antigen_specific/CD127+"
+t25_parent_subset  <- "CD4RO+/antigen_specific/CD25+"
+
+if (!(b_parent_subset %in% rownames(P_B_T3))) stop("Missing B parent subset in P_B_T3: ", b_parent_subset)
+if (!(t127_parent_subset %in% rownames(P_T_T3spike))) stop("Missing T CD127 parent subset in P_T_T3spike: ", t127_parent_subset)
+if (!(t25_parent_subset %in% rownames(P_T_T3spike))) stop("Missing T CD25 parent subset in P_T_T3spike: ", t25_parent_subset)
+
+b_parent_TC <- as.numeric(P_B_T3[b_parent_subset, AL_TC])
+b_parent_DS <- as.numeric(P_B_T3[b_parent_subset, AL_DS])
+
+t127_parent_TC <- as.numeric(P_T_T3spike[t127_parent_subset, AL_TC])
+t127_parent_DS <- as.numeric(P_T_T3spike[t127_parent_subset, AL_DS])
+t127_icos_parent_subset <- "CD4RO+/antigen_specific/ICOS+/CD127+"
+if (!(t127_icos_parent_subset %in% rownames(P_T_T3spike))) {
+  stop("Missing T ICOS/CD127 parent in P_T_T3spike: ", t127_icos_parent_subset)
+}
+t127_icos_parent_TC <- as.numeric(P_T_T3spike[t127_icos_parent_subset, AL_TC])
+t127_icos_parent_DS <- as.numeric(P_T_T3spike[t127_icos_parent_subset, AL_DS])
+t25_parent_DS <- as.numeric(P_T_T3spike[t25_parent_subset, AL_DS])
+
+# DS-only parent for CD38+/CXCR3_dim+/CD25+:
+# use CXCR3_dim+/CD25+ as the parent (not CD25+)
+t25_cxcr3dim_parent_subset <- "CD4RO+/antigen_specific/CXCR3_dim+/CD25+"
+if (!(t25_cxcr3dim_parent_subset %in% rownames(P_T_T3spike))) {
+  stop("Missing DS parent CXCR3_dim+/CD25+ in P_T_T3spike: ", t25_cxcr3dim_parent_subset)
+}
+t25_cxcr3dim_parent_DS <- as.numeric(P_T_T3spike[t25_cxcr3dim_parent_subset, AL_DS])
+# ---- Exact prefixed children (as YOU specified) ----
+b_child_1 <- "B::antigen_specific/CD71+/CD95+"
+b_child_2 <- "B::antigen_specific/CXCR3+/CD95+"
+
+t127_child_1 <- "T::CD4RO+/antigen_specific/CD16+/CD127+"
+t127_child_2 <- "T::CD4RO+/antigen_specific/CXCR3_dim+/ICOS+/CD127+"
+t127_child_3 <- "T::CD4RO+/antigen_specific/ICOS+/CD127+"
+
+t25_child_1 <- "T::CD4RO+/antigen_specific/CXCR3_dim+/CD25+"
+t25_child_2 <- "T::CD4RO+/antigen_specific/CD38+/CXCR3_dim+/CD25+"
+t25_child_3 <- "T::CD4RO+/antigen_specific/CD16+/CD25+"
+
+# ---- Apply residualization within TC ----
+aud_TC <- list()
+
+tmp <- resid_child_by_parentvec(M_TB_TC_pp, b_child_1, b_parent_TC, "TC", "B::antigen_specific/CD95+"); M_TB_TC_pp <- tmp$M; aud_TC[[length(aud_TC)+1]] <- tmp$audit
+tmp <- resid_child_by_parentvec(M_TB_TC_pp, b_child_2, b_parent_TC, "TC", "B::antigen_specific/CD95+"); M_TB_TC_pp <- tmp$M; aud_TC[[length(aud_TC)+1]] <- tmp$audit
+
+tmp <- resid_child_by_parentvec(M_TB_TC_pp, t127_child_1, t127_parent_TC, "TC", "T::CD4RO+/antigen_specific/CD127+"); M_TB_TC_pp <- tmp$M; aud_TC[[length(aud_TC)+1]] <- tmp$audit
+#tmp <- resid_child_by_parentvec(M_TB_TC_pp, t127_child_2, t127_parent_TC, "TC", "T::CD4RO+/antigen_specific/CD127+"); M_TB_TC_pp <- tmp$M; aud_TC[[length(aud_TC)+1]] <- tmp$audit
+tmp <- resid_child_by_two_parentvec(
+  M_TB_TC_pp,
+  t127_child_2,
+  parent1_vec = t127_parent_TC,
+  parent2_vec = t127_icos_parent_TC,
+  group_label = "TC",
+  parent1_name_for_audit = "T::CD4RO+/antigen_specific/CD127+",
+  parent2_name_for_audit = "T::CD4RO+/antigen_specific/ICOS+/CD127+"
+)
+M_TB_TC_pp <- tmp$M
+aud_TC[[length(aud_TC)+1]] <- tmp$audit
+tmp <- resid_child_by_parentvec(M_TB_TC_pp, t127_child_3, t127_parent_TC, "TC", "T::CD4RO+/antigen_specific/CD127+"); M_TB_TC_pp <- tmp$M; aud_TC[[length(aud_TC)+1]] <- tmp$audit
+
+audit_TC <- bind_rows(aud_TC)
+write_csv(audit_TC, file.path(out_tbl, "PartialParentResidualization_AUDIT_TC.csv"))
+
+# ---- Apply residualization within DS ----
+aud_DS <- list()
+
+tmp <- resid_child_by_parentvec(M_TB_DS_pp, b_child_1, b_parent_DS, "DS", "B::antigen_specific/CD95+"); M_TB_DS_pp <- tmp$M; aud_DS[[length(aud_DS)+1]] <- tmp$audit
+tmp <- resid_child_by_parentvec(M_TB_DS_pp, b_child_2, b_parent_DS, "DS", "B::antigen_specific/CD95+"); M_TB_DS_pp <- tmp$M; aud_DS[[length(aud_DS)+1]] <- tmp$audit
+
+tmp <- resid_child_by_parentvec(M_TB_DS_pp, t127_child_1, t127_parent_DS, "DS", "T::CD4RO+/antigen_specific/CD127+"); M_TB_DS_pp <- tmp$M; aud_DS[[length(aud_DS)+1]] <- tmp$audit
+#tmp <- resid_child_by_parentvec(M_TB_DS_pp, t127_child_2, t127_parent_DS, "DS", "T::CD4RO+/antigen_specific/CD127+"); M_TB_DS_pp <- tmp$M; aud_DS[[length(aud_DS)+1]] <- tmp$audit
+tmp <- resid_child_by_two_parentvec(
+  M_TB_DS_pp,
+  t127_child_2,
+  parent1_vec = t127_parent_DS,
+  parent2_vec = t127_icos_parent_DS,
+  group_label = "DS",
+  parent1_name_for_audit = "T::CD4RO+/antigen_specific/CD127+",
+  parent2_name_for_audit = "T::CD4RO+/antigen_specific/ICOS+/CD127+"
+)
+M_TB_DS_pp <- tmp$M
+aud_DS[[length(aud_DS)+1]] <- tmp$audit
+tmp <- resid_child_by_parentvec(M_TB_DS_pp, t127_child_3, t127_parent_DS, "DS", "T::CD4RO+/antigen_specific/CD127+"); M_TB_DS_pp <- tmp$M; aud_DS[[length(aud_DS)+1]] <- tmp$audit
+
+# DS-only CD25 residualization
+tmp <- resid_child_by_parentvec(M_TB_DS_pp, t25_child_1, t25_parent_DS, "DS", "T::CD4RO+/antigen_specific/CD25+"); M_TB_DS_pp <- tmp$M; aud_DS[[length(aud_DS)+1]] <- tmp$audit
+#tmp <- resid_child_by_parentvec(M_TB_DS_pp, t25_child_2, t25_parent_DS, "DS", "T::CD4RO+/antigen_specific/CD25+"); M_TB_DS_pp <- tmp$M; aud_DS[[length(aud_DS)+1]] <- tmp$audit
+tmp <- resid_child_by_parentvec(
+  M_TB_DS_pp,
+  t25_child_2,
+  parent_vec = t25_cxcr3dim_parent_DS,
+  group_label = "DS",
+  parent_name_for_audit = "T::CD4RO+/antigen_specific/CXCR3_dim+/CD25+"
+)
+M_TB_DS_pp <- tmp$M
+aud_DS[[length(aud_DS)+1]] <- tmp$audit
+tmp <- resid_child_by_parentvec(M_TB_DS_pp, t25_child_3, t25_parent_DS, "DS", "T::CD4RO+/antigen_specific/CD25+"); M_TB_DS_pp <- tmp$M; aud_DS[[length(aud_DS)+1]] <- tmp$audit
+
+audit_DS <- bind_rows(aud_DS)
+write_csv(audit_DS, file.path(out_tbl, "PartialParentResidualization_AUDIT_DS.csv"))
+
+# ---- Run RAW-only network on partial-parent matrices ----
+pack_TC_pp <- run_corr_pack_rawonly(M_TB_TC_pp, "TC", set_tag, out_tbl, out_plt)
+pack_DS_pp <- run_corr_pack_rawonly(M_TB_DS_pp, "DS", set_tag, out_tbl, out_plt)
+```
+
+```{r net_005_permutation, message=FALSE}
+# ============================================================
+# Permutation validation (correct for partial-parent):
+# Because residualization is group-fitted, permutations must refit the parent regressions each shuffle.
+#
+# Statistic: mean(|ρ_DS − ρ_TC|) over upper triangle, using feature intersection per permutation.
+# ============================================================
+
+set.seed(1)
+
+# Shared features from observed partial-parent runs (used for reporting)
+shared_feats_obs <- intersect(pack_TC_pp$kept_features, pack_DS_pp$kept_features)
+cat("Observed shared features (post-QC) for reference:", length(shared_feats_obs), "\n")
+
+# Build a raw (un-partialed) TB matrix across ALL donors for the union of features
+# We'll use union of kept features (so we don't accidentally omit)
+feats_union <- union(pack_TC_pp$kept_features, pack_DS_pp$kept_features)
+
+is_T <- startsWith(feats_union, "T::")
+is_B <- startsWith(feats_union, "B::")
+sub_T <- substr(feats_union[is_T], nchar("T::") + 1, nchar(feats_union[is_T]))
+sub_B <- substr(feats_union[is_B], nchar("B::") + 1, nchar(feats_union[is_B]))
+
+M_raw_all <- matrix(NA_real_, nrow = length(feats_union), ncol = length(D_canon$ALId),
+                    dimnames = list(feats_union, D_canon$ALId))
+if (any(is_T)) M_raw_all[feats_union[is_T], ] <- P_T_T3spike[sub_T, D_canon$ALId, drop = FALSE]
+if (any(is_B)) M_raw_all[feats_union[is_B], ] <- P_B_T3[sub_B, D_canon$ALId, drop = FALSE]
+
+# Group labels by ALId
+grp0 <- D_canon$Group
+names(grp0) <- D_canon$ALId
+n_TC <- sum(grp0 == "TC")
+n_DS <- sum(grp0 == "DS")
+cat("Permutation sizes: n_TC=", n_TC, " n_DS=", n_DS, "\n")
+
+# Observed statistic (from observed partial-parent matrices)
+C_TC_obs <- cor(t(M_TB_TC_pp[shared_feats_obs, , drop=FALSE]), use="pairwise.complete.obs", method="spearman")
+C_DS_obs <- cor(t(M_TB_DS_pp[shared_feats_obs, , drop=FALSE]), use="pairwise.complete.obs", method="spearman")
+stat_obs <- delta_stat(C_DS_obs, C_TC_obs)
+cat("Observed mean(|Δρ|) (partial-parent):", stat_obs, "\n")
+
+# Helper: apply your partial-parent rules to a raw matrix given a group assignment
+apply_partial_parent_rules <- function(M_in, grp_vec) {
+  # M_in: feats_union x AL_all raw
+  # grp_vec: named by AL_all with values "TC"/"DS"
+  M_TC <- M_in[, grp_vec == "TC", drop = FALSE]
+  M_DS <- M_in[, grp_vec == "DS", drop = FALSE]
+
+  # Drop IgD Q3 if present
+  M_TC <- drop_feat_if_present(M_TC, drop_igd_q3)
+  M_DS <- drop_feat_if_present(M_DS, drop_igd_q3)
+
+  # Parent vectors (raw) aligned to group columns
+  bpar_TC <- as.numeric(P_B_T3[b_parent_subset, colnames(M_TC)])
+  bpar_DS <- as.numeric(P_B_T3[b_parent_subset, colnames(M_DS)])
+  t127_TC <- as.numeric(P_T_T3spike[t127_parent_subset, colnames(M_TC)])
+  t127_DS <- as.numeric(P_T_T3spike[t127_parent_subset, colnames(M_DS)])
+  t25_DS  <- as.numeric(P_T_T3spike[t25_parent_subset, colnames(M_DS)])
+
+  # Residualize within TC
+  M_TC <- resid_child_by_parentvec(M_TC, b_child_1, bpar_TC, "TC", "B::antigen_specific/CD95+")$M
+  M_TC <- resid_child_by_parentvec(M_TC, b_child_2, bpar_TC, "TC", "B::antigen_specific/CD95+")$M
+  M_TC <- resid_child_by_parentvec(M_TC, t127_child_1, t127_TC, "TC", "T::CD4RO+/antigen_specific/CD127+")$M
+  M_TC <- resid_child_by_parentvec(M_TC, t127_child_2, t127_TC, "TC", "T::CD4RO+/antigen_specific/CD127+")$M
+  M_TC <- resid_child_by_parentvec(M_TC, t127_child_3, t127_TC, "TC", "T::CD4RO+/antigen_specific/CD127+")$M
+
+  # Residualize within DS
+  M_DS <- resid_child_by_parentvec(M_DS, b_child_1, bpar_DS, "DS", "B::antigen_specific/CD95+")$M
+  M_DS <- resid_child_by_parentvec(M_DS, b_child_2, bpar_DS, "DS", "B::antigen_specific/CD95+")$M
+  M_DS <- resid_child_by_parentvec(M_DS, t127_child_1, t127_DS, "DS", "T::CD4RO+/antigen_specific/CD127+")$M
+  M_DS <- resid_child_by_parentvec(M_DS, t127_child_2, t127_DS, "DS", "T::CD4RO+/antigen_specific/CD127+")$M
+  M_DS <- resid_child_by_parentvec(M_DS, t127_child_3, t127_DS, "DS", "T::CD4RO+/antigen_specific/CD127+")$M
+
+  # DS-only CD25
+  M_DS <- resid_child_by_parentvec(M_DS, t25_child_1, t25_DS, "DS", "T::CD4RO+/antigen_specific/CD25+")$M
+  M_DS <- resid_child_by_parentvec(M_DS, t25_child_2, t25_DS, "DS", "T::CD4RO+/antigen_specific/CD25+")$M
+  M_DS <- resid_child_by_parentvec(M_DS, t25_child_3, t25_DS, "DS", "T::CD4RO+/antigen_specific/CD25+")$M
+
+  list(M_TC = M_TC, M_DS = M_DS)
+}
+
+B <- 10000
+stats_perm <- numeric(B)
+
+for (b in seq_len(B)) {
+  perm <- sample(grp0)  # shuffle labels
+  names(perm) <- names(grp0)
+
+  tmp <- apply_partial_parent_rules(M_raw_all, perm)
+
+  # Apply the same "keep features" QC per perm group:
+  keep_feat_perm <- function(M) {
+    keep <- vapply(seq_len(nrow(M)), function(i) {
+      y <- as.numeric(M[i, ])
+      ok <- is.finite(y)
+      if (sum(ok) < 10) return(FALSE)
+      stats::sd(y[ok]) > 0
+    }, logical(1))
+    rownames(M)[keep]
+  }
+
+  feats_TC <- keep_feat_perm(tmp$M_TC)
+  feats_DS <- keep_feat_perm(tmp$M_DS)
+  feats_shared <- intersect(feats_TC, feats_DS)
+
+  if (length(feats_shared) < 5) {
+    stats_perm[b] <- NA_real_
+    next
+  }
+
+  C_TC <- cor(t(tmp$M_TC[feats_shared, , drop=FALSE]), use="pairwise.complete.obs", method="spearman")
+  C_DS <- cor(t(tmp$M_DS[feats_shared, , drop=FALSE]), use="pairwise.complete.obs", method="spearman")
+  stats_perm[b] <- delta_stat(C_DS, C_TC)
+}
+
+stats_perm <- stats_perm[is.finite(stats_perm)]
+p_emp <- mean(stats_perm >= stat_obs)
+cat("Empirical p-value (partial-parent):", p_emp, "\n")
+
+write_csv(
+  tibble(stat_obs = stat_obs, p_empirical = p_emp, B = B, n_TC = n_TC, n_DS = n_DS),
+  file.path(out_tbl, "Permutation_globalDifferentialCorrelation_summary.csv")
+)
+write_csv(tibble(stat_perm = stats_perm),
+          file.path(out_tbl, "Permutation_globalDifferentialCorrelation_nullStats.csv"))
+
+p_perm <- ggplot(tibble(stat = stats_perm), aes(x = stat)) +
+  geom_histogram(bins = 50, color = "black", fill = "grey75") +
+  geom_vline(xintercept = stat_obs, linewidth = 0.6) +
+  labs(
+    title = "Permutation null: global DS–TC differential correlation (TB_partialParent)",
+    subtitle = paste0("Statistic = mean(|ρ_DS − ρ_TC|); B=", B,
+                      "; observed=", signif(stat_obs, 3),
+                      "; empirical p=", signif(p_emp, 3)),
+    x = "mean(|Δρ|)",
+    y = "Count"
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "Permutation_globalDifferentialCorrelation_nullHistogram.pdf"),
+           p_perm, w=7, h=5)
+```
+
+```{r net_007_done, message=FALSE}
+message("DONE.")
+message("T_only tables: ", out_sets$T_only$tables)
+message("T_only plots : ", out_sets$T_only$plots)
+message("B_only tables: ", out_sets$B_only$tables)
+message("B_only plots : ", out_sets$B_only$plots)
+message("TB tables    : ", out_sets$TB_combined$tables)
+message("TB plots     : ", out_sets$TB_combined$plots)
+```
+
+
+```{r net_008_troubleshooting, message=FALSE}
+
+#======================= keep commented out unless things go pear shaped ==================================
+
+# Why is the B cells analysis returning 0 subsets that meet inclusion filters for both TC and DS?
+
+# cat("\n--- B modifier table column names ---\n")
+# print(names(modB0))
+# 
+# cat("\n--- B level1 table column names ---\n")
+# print(names(lvlB0))
+# 
+# cat("\n--- hitsB_all (key columns) ---\n")
+# print(
+#   hitsB_all %>%
+#     select(subset, source, fdr, medianCountsControl, medianCountsStudy, in_data),
+#   n = Inf
+# )
+# 
+# cat("\n--- medianCountsControl / Study: type + NA count + range ---\n")
+# cat("medianCountsControl class:", class(hitsB_all$medianCountsControl), "\n")
+# cat("medianCountsStudy   class:", class(hitsB_all$medianCountsStudy), "\n")
+# 
+# cat("NA medianCountsControl:", sum(!is.finite(hitsB_all$medianCountsControl)), "/", nrow(hitsB_all), "\n")
+# cat("NA medianCountsStudy  :", sum(!is.finite(hitsB_all$medianCountsStudy)), "/", nrow(hitsB_all), "\n")
+# 
+# cat("range Control:", paste(range(hitsB_all$medianCountsControl, na.rm = TRUE), collapse=" to "), "\n")
+# cat("range Study  :", paste(range(hitsB_all$medianCountsStudy, na.rm = TRUE), collapse=" to "), "\n")
+# 
+# cat("\n--- How many B candidates meet thresholds? ---\n")
+# cat(">=10 Control:", sum(is.finite(hitsB_all$medianCountsControl) & hitsB_all$medianCountsControl >= 10), "\n")
+# cat(">=10 Study  :", sum(is.finite(hitsB_all$medianCountsStudy)   & hitsB_all$medianCountsStudy   >= 10), "\n")
+# 
+# 
+# cat("\n--- in_data summary (B) ---\n")
+# print(table(hitsB_all$in_data, useNA = "ifany"))
+# cat("n in_data TRUE:", sum(hitsB_all$in_data), "of", nrow(hitsB_all), "\n")
+# 
+# cat("\n--- hitsB_all rows (all 10) ---\n")
+# print(hitsB_all %>% select(subset, source, fdr, medianCountsControl, medianCountsStudy, in_data), n = Inf)
+# 
+# cat("\n--- Example rownames(P_B_antigen) ---\n")
+# print(head(rownames(P_B_antigen), 30))
+# 
+# # Show the 10 hit subset strings + their first ~40 characters
+# cat("\n--- hit subset strings (first 40 chars) ---\n")
+# print(substr(hitsB_all$subset, 1, 40))
+# 
+# # Show whether they contain hyphen or underscore in the antigen_specific token
+# cat("\n--- token presence checks ---\n")
+# cat("hits contain 'antigen_specific':", sum(grepl("antigen_specific", hitsB_all$subset, fixed = TRUE)), "\n")
+# cat("hits contain 'antigen_specific':", sum(grepl("antigen_specific", hitsB_all$subset, fixed = TRUE)), "\n")
+# cat("data contain 'antigen_specific':", sum(grepl("antigen_specific", rownames(P_B_antigen), fixed = TRUE)), "\n")
+# cat("data contain 'antigen_specific':", sum(grepl("antigen_specific", rownames(P_B_antigen), fixed = TRUE)), "\n")
+# 
+# # If none match, show 5 example hit subsets that don't exist in the data
+# cat("\n--- first 5 hit subsets that are not in rownames(P_B_antigen) ---\n")
+# print(head(hitsB_all$subset[!hitsB_all$in_data], 5))
+```
+
+# Notas about dendrogram correctness:
+
+No reclustering drift:
+Every dendrogram is built from hc <- hclust(as.dist(1 - Cmat)) where Cmat is the exact correlation matrix used for the exported tables. The ordering ord comes from that same hc, and the plotted matrix is C[ord, ord]. No alternative clustering ever happens.
+
+Residual vs raw ordering:
+In the code above, the residualAge heatmap dendrogram/order comes from the residual correlation matrix (because that’s what is being plotted). If you instead want residual heatmaps to use the raw ordering (like your older network code did), say so and I’ll make that change surgically.

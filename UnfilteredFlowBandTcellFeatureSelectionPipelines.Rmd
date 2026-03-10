@@ -2691,7 +2691,7 @@ for (screen_dir in screen_dirs) {
 ```
 
 
-## Unfiltered flow Bcell antigen-specific T3 titre feature selection pipeline
+## Unfiltered flow Bcell antigen-specific T3 titre feature selection pipeline EDITED 09 FEB 2026
 
 ```{r Bcell T3 titre screen}
 # ============================
@@ -2721,7 +2721,8 @@ titre_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age
 out_base <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Bcell/Unfiltered"
 dir.create(out_base, recursive = TRUE, showWarnings = FALSE)
 
-compartments <- c("antigen_specific", "global")
+#compartments <- c("antigen_specific", "global")
+compartments <- c("antigen_specific")
 timepoints   <- c("T1", "T2", "T3")
 
 alpha_screen <- 0.05  # FDR_screen threshold
@@ -3019,7 +3020,7 @@ for (comp in compartments) {
       arrange(FDR_screen, p_titre)
     
     all_out_path <- file.path(screen_dir, "titre_screen_all_results.csv")
-    sig_out_path <- file.path(screen_dir, "titre_screen_significant_FDRlt005.csv")
+    sig_out_path <- file.path(screen_dir, "titre_screen_significant_FDRlt05.csv")
     
     readr::write_csv(res_df, all_out_path)
     
@@ -3042,7 +3043,7 @@ suppressPackageStartupMessages({ library(readr); library(dplyr) })
 
 b_base  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Bcell/Unfiltered"
 screen  <- "antigen_specific_T2"
-sig_path <- file.path(b_base, screen, "titre_screen_significant_FDRlt005.csv")
+sig_path <- file.path(b_base, screen, "titre_screen_significant_FDRlt05.csv")
 
 if (file.exists(sig_path)) {
   message("Pruning Bcell antigen_specific_T2 to unique (terminal_node, modifier_1) pairs")
@@ -3076,6 +3077,81 @@ if (file.exists(sig_path)) {
           " rows with non-NA terminal_node/modifier_1 (unique pairs).")
 } else {
   message("⚠️ Bcell titre sig file not found for antigen_specific_T2: ", sig_path)
+}
+
+# ============================
+# 09 febrero 2026
+# MASTER: combine antigen_specific hits across T1/T2/T3 (TC only)
+# Keep only FDR_screen < 0.05
+# Writes: antigen_specific_ALL_T1T2T3_significant_FDRlt005_MASTER.csv
+# ============================
+
+# ============================
+# MASTER: combine antigen_specific hits across T1/T2/T3 (TC only)
+# Keep only FDR_screen < 0.05
+# ============================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(purrr)
+  library(glue)
+})
+
+b_base <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Bcell/Unfiltered"
+tps    <- c("T1","T2","T3")
+
+master_list <- purrr::map(tps, function(tp) {
+  screen   <- paste0("antigen_specific_", tp)
+  sig_path <- file.path(b_base, screen, "titre_screen_significant_FDRlt05.csv")
+
+  if (!file.exists(sig_path)) {
+    message("⚠️ Missing sig file for ", screen, ": ", sig_path)
+    return(NULL)
+  }
+
+  df <- readr::read_csv(sig_path, show_col_types = FALSE)
+
+  # Hard type normalization (prevents bind_rows type conflicts)
+  df <- df %>%
+    mutate(
+      n_controls              = as.integer(n_controls),
+      median_popCount_control = as.numeric(median_popCount_control),
+      slope_titre             = as.numeric(slope_titre),
+      se_titre                = as.numeric(se_titre),
+      t_titre                 = as.numeric(t_titre),
+      p_titre                 = as.numeric(p_titre),
+      FDR_screen              = as.numeric(FDR_screen),
+      depth                   = as.integer(depth)
+    )
+
+  if (!"FDR_screen" %in% names(df)) {
+    stop("Expected column 'FDR_screen' not found in: ", sig_path)
+  }
+
+  df %>%
+    mutate(
+      compartment = "antigen_specific",
+      timePoint   = tp
+    ) %>%
+    dplyr::filter(FDR_screen < 0.05)
+})
+
+master_df <- dplyr::bind_rows(master_list)
+
+master_out <- file.path(
+  b_base,
+  "antigen_specific_ALL_T1T2T3_significant_FDRlt05_MASTER.csv"
+)
+
+if (nrow(master_df) == 0) {
+  message("⚠️ MASTER file not written: no rows found with FDR_screen < 0.05 across T1/T2/T3.")
+} else {
+  master_df <- master_df %>%
+    arrange(match(timePoint, c("T1","T2","T3")), FDR_screen, p_titre)
+
+  readr::write_csv(master_df, master_out)
+  message("✅ Wrote MASTER: ", master_out, " (n=", nrow(master_df), ")")
 }
 
 

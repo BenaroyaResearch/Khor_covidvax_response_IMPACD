@@ -1,0 +1,1865 @@
+---
+title: "Covidvax_Manuscript_plots_II_RG_2026_01"
+output: html_document
+date: "2026-01-15"
+---
+
+```{r set up directories, echo = FALSE, message = FALSE, warning = FALSE}
+# baseDir = "/Users/rgomez/Khor_covidvax_response_IMPACD"  #getwd()
+# dataDir = file.path(baseDir,'data')
+# plotsDir = file.path(baseDir,'plots_RG_2025_05')
+# resultsDir = file.path(baseDir, 'results_RG_2025_05')
+# tablesDir = file.path(baseDir, 'tables_RG_2025_05')
+# fcsDir = file.path(baseDir, "fcs_files_RG_2025_05")
+# 
+# dir.create(dataDir, recursive = T, showWarnings = F)
+# dir.create(plotsDir, recursive = T, showWarnings = F)
+# dir.create(resultsDir, recursive = T, showWarnings = F)
+# dir.create(tablesDir, recursive = T, showWarnings = F)
+# dir.create(fcsDir, recursive = T, showWarnings = F)
+```
+
+## libraries
+
+```{r load libraries, echo = FALSE, message = FALSE, warning = FALSE}
+library(tidyverse)
+library(data.table)
+library(knitr)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+library(stringr) 
+library(tibble)
+
+library(readxl) # open excels
+library(circlize) # color gradients
+
+library(flowWorkspace)
+library(CytoML)
+# library(tidyverse)
+library(IMPACD)
+library(UpSetR)
+
+library(tidyverse)
+library(betareg)
+library(limma)
+library(emmeans)
+library(circlize)
+library(ComplexHeatmap)
+library(openxlsx)
+library(VennDiagram)
+```
+
+## knitr
+
+```{r knitr defaults}
+# opts_chunk$set(fig.width=6, fig.height=4.0, cache = TRUE, echo=FALSE, warning=FALSE, message=FALSE, results='hide')
+opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=FALSE, fig.align = 'center')
+
+```
+# Setup colors
+
+```{r colors}
+
+# color map
+# pal <- c(TC = "#0533ff", DS = "#ff2600")
+```
+
+```{r 001}
+# ============================================================
+
+# Radial driver plots (B cells) — DS vs TC
+
+# Metric: share_sig (fraction of significant hits per terminal_node)
+
+# Direction: none (all positive bars)
+
+# Compartment: file type (global vs antigen_specific), NOT root
+
+# Timepoints: T1–T3 (6 total plots)
+
+# ============================================================
+
+suppressPackageStartupMessages({
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(purrr)
+library(readxl)
+library(ggplot2)
+library(RColorBrewer)
+library(openxlsx)
+})
+
+# ---------------------------
+
+# User paths
+
+# ---------------------------
+
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/Flow_pca_radial_plots"
+
+# in_files <- c(
+# "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/antigen_specific_T1/stats/nonPB_Bcells_antigen_specific_T1_stats.xlsx",
+# "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/antigen_specific_T2/stats/nonPB_Bcells_antigen_specific_T2_stats.xlsx",
+# "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/antigen_specific_T3/stats/nonPB_Bcells_antigen_specific_T3_stats.xlsx",
+# "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/global_T1/stats/nonPB_Bcells_global_T1_stats.xlsx",
+# "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/global_T2/stats/nonPB_Bcells_global_T2_stats.xlsx",
+# "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/global_T3/stats/nonPB_Bcells_global_T3_stats.xlsx"
+# )
+
+#### modifier analysis in files
+in_files <- c(
+  # global (T1–T3)
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/global_T1/modifierAnalysis/nonPB_Bcells_global_T1_modifierAnalysis.xlsx",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/global_T2/modifierAnalysis/nonPB_Bcells_global_T2_modifierAnalysis.xlsx",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/global_T3/modifierAnalysis/nonPB_Bcells_global_T3_modifierAnalysis.xlsx",
+
+  # antigen_specific (T2–T3 only; no T1 file exists)
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/antigen_specific_T2/modifierAnalysis/nonPB_Bcells_antigen_specific_T2_modifierAnalysis.xlsx",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/nonPB_Bcells/antigen_specific_T3/modifierAnalysis/nonPB_Bcells_antigen_specific_T3_modifierAnalysis.xlsx"
+)
+
+# ---------------------------
+
+# Hard rules
+
+# ---------------------------
+
+fdr_cutoff <- 0.05
+count_cut  <- 10
+
+# ---------------------------
+
+# Create output dir
+
+# ---------------------------
+
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# ---------------------------
+
+# Helper: parse compartment/timepoint from filename
+
+# ---------------------------
+
+parse_meta_from_path <- function(path) {
+bn <- basename(path)
+
+# compartment from filename
+
+compartment <- case_when(
+str_detect(bn, "antigen_specific") ~ "antigen_specific",
+str_detect(bn, "global")          ~ "global",
+TRUE ~ NA_character_
+)
+
+# timePoint from filename (T1/T2/T3)
+
+timePoint <- str_match(bn, "(T[123])")[,2]
+
+if (is.na(compartment) || is.na(timePoint)) {
+stop("Could not parse compartment/timePoint from filename: ", bn)
+}
+
+tibble(file = path, file_tag = bn, compartment = compartment, timePoint = timePoint)
+}
+
+meta_tbl <- map_dfr(in_files, parse_meta_from_path)
+meta_tbl
+
+```
+
+```{r 002}
+
+# ============================================================
+# Read all modifierAnalysis tables (sheet = "DS vs TC hits") and validate required columns
+# ============================================================
+
+required_cols <- c(
+  "terminal_node", "modifier_1", "modifier_2",
+  "foldChange", "p.value", "fdr",
+  "medianCountsControl", "medianCountsStudy",
+  "medianPctParentControl", "medianPctParentStudy"
+)
+
+read_one_hits <- function(path) {
+
+  x <- readxl::read_excel(path, sheet = "DS vs TC hits")
+
+  missing <- setdiff(required_cols, names(x))
+  if (length(missing) > 0) {
+    stop(
+      "Missing required columns in: ", basename(path), "\n",
+      "Missing: ", paste(missing, collapse = ", "), "\n",
+      "Present: ", paste(names(x), collapse = ", ")
+    )
+  }
+
+  # normalize key fields (no guessing; just standardize blanks)
+  x <- x %>%
+    dplyr::mutate(
+      terminal_node = stringr::str_squish(as.character(terminal_node)),
+      modifier_1    = stringr::str_squish(dplyr::if_else(is.na(modifier_1), "", as.character(modifier_1))),
+      modifier_2    = stringr::str_squish(dplyr::if_else(is.na(modifier_2), "", as.character(modifier_2)))
+    )
+
+  x
+}
+
+hits_all <- meta_tbl %>%
+  dplyr::mutate(tbl = purrr::map(file, read_one_hits)) %>%
+  tidyr::unnest(tbl)
+
+# sanity
+hits_all %>%
+  dplyr::count(compartment, timePoint) %>%
+  dplyr::arrange(compartment, timePoint)
+
+```
+
+```{r 003}
+# ============================================================
+
+# Deterministic terminal_node color mapping (union across all files)
+
+# Alphabetical ordering for stable mapping across timepoints/compartments
+
+# ============================================================
+
+terminal_levels <- hits_all %>%
+distinct(terminal_node) %>%
+arrange(terminal_node) %>%
+pull(terminal_node)
+
+# Set3 palette expanded deterministically
+
+pal_terminal <- colorRampPalette(brewer.pal(12, "Set3"))(length(terminal_levels))
+terminal_colors <- setNames(pal_terminal, terminal_levels)
+
+# Save mapping for reproducibility
+
+color_map_out <- file.path(out_dir, "terminal_node_color_map.csv")
+write.csv(
+tibble(terminal_node = terminal_levels, color = unname(terminal_colors)),
+color_map_out,
+row.names = FALSE
+)
+
+color_map_out
+
+```
+
+
+```{r 004}
+
+# ============================================================
+# Driver summary per file-bin: share_sig per terminal_node
+# Source: modifierAnalysis sheet "DS vs TC hits" (already filtered upstream)
+# Metric: fractionPopulated = n_sig(node) / sum(n_sig(all nodes))
+# Missing terminal nodes are kept with 0 counts so positions are identical across plots.
+# ============================================================
+
+sig_tbl <- hits_all  # already hits only; no extra filtering
+
+# bins present from input files (note: B cells has no antigen_specific T1)
+bins_bc <- meta_tbl %>%
+  dplyr::distinct(compartment, timePoint)
+
+# count hits per terminal_node per bin
+node_counts <- sig_tbl %>%
+  dplyr::group_by(compartment, timePoint, terminal_node) %>%
+  dplyr::summarise(n_sig = dplyr::n(), .groups = "drop")
+
+# build full grid so every terminal node exists in every plot (0 if absent)
+driver_summary <- tidyr::crossing(
+    bins_bc,
+    terminal_node = terminal_levels
+  ) %>%
+  dplyr::left_join(node_counts, by = c("compartment", "timePoint", "terminal_node")) %>%
+  dplyr::mutate(
+    n_sig = tidyr::replace_na(n_sig, 0L)
+  ) %>%
+  dplyr::group_by(compartment, timePoint) %>%
+  dplyr::mutate(
+    n_sig_total = sum(n_sig),
+    fractionPopulated = dplyr::if_else(n_sig_total > 0, n_sig / n_sig_total, 0)
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(
+    terminal_node = factor(terminal_node, levels = terminal_levels),
+    compartment   = factor(compartment, levels = c("global", "antigen_specific")),
+    timePoint     = factor(timePoint, levels = c("T1", "T2", "T3"))
+  ) %>%
+  dplyr::arrange(compartment, timePoint, terminal_node)
+
+# Export master combined table
+master_out <- file.path(out_dir, "Bcells_driver_summary_share_sig_ALL_from_modifierAnalysis_hits.csv")
+utils::write.csv(driver_summary, master_out, row.names = FALSE)
+
+master_out
+
+
+```
+
+
+```{r 005}
+# ============================================================
+
+# Write 1 XLSX per compartment x timePoint (6 files)
+
+# Each XLSX includes:
+
+# - stats_sig: all significant rows passing count+FDR filters
+
+# - terminal_node_share_sig: the driver summary table used for plotting
+
+# ============================================================
+
+write_one_xlsx <- function(compartment_i, timePoint_i) {
+
+# filtered significant raw rows for this bin
+
+stats_sig_i <- sig_tbl %>%
+dplyr::filter(compartment == compartment_i, timePoint == timePoint_i) %>%
+#arrange(fdr, desc(abs(estimate)), terminal_node)
+dplyr::arrange(fdr, dplyr::desc(abs(foldChange)), terminal_node)
+
+
+# driver summary for this bin
+
+summ_i <- driver_summary %>%
+dplyr::filter(compartment == compartment_i, timePoint == timePoint_i) %>%
+arrange(desc(fractionPopulated), terminal_node)
+
+out_name <- paste0("Bcells_", compartment_i, "_", timePoint_i, "_driver_share_sig.xlsx")
+out_path <- file.path(out_dir, out_name)
+
+wb <- createWorkbook()
+addWorksheet(wb, "stats_sig")
+writeDataTable(wb, "stats_sig", stats_sig_i)
+
+addWorksheet(wb, "terminal_node_share_sig")
+writeDataTable(wb, "terminal_node_share_sig", summ_i)
+
+saveWorkbook(wb, out_path, overwrite = TRUE)
+out_path
+}
+
+xlsx_paths <- driver_summary %>%
+distinct(compartment, timePoint) %>%
+mutate(out = pmap_chr(list(as.character(compartment), as.character(timePoint)), write_one_xlsx))
+
+xlsx_paths$out
+
+```
+
+
+```{r 006}
+# ============================================================
+
+# Plot styling to match the attached reference (minimal polar, no legend)
+
+# ============================================================
+
+# ============================================================
+# FIX: Unified radial axis for ALL B-cell plots (shared limits + rings)
+# ============================================================
+ymax_bcells <- max(driver_summary$fractionPopulated, na.rm = TRUE)
+
+breaks_bcells <- pretty(c(0, ymax_bcells), n = 4)  # shared rings across all B-cell plots
+breaks_bcells <- breaks_bcells[breaks_bcells >= 0]
+
+# (optional) if you want a hard top ring exactly at ymax:
+# ymax_bcells <- max(breaks_bcells)
+
+radial_theme <- theme_minimal(base_size = 9) +
+theme(
+legend.position = "none",
+axis.title = element_blank(),
+axis.text  = element_blank(),
+axis.ticks = element_blank(),
+panel.grid.minor = element_line(linewidth = 0.2),
+panel.grid.major = element_line(linewidth = 0.2),
+plot.title = element_blank(),
+strip.text = element_blank()
+)
+
+make_radial_plot <- function(compartment_i, timePoint_i) {
+df <- driver_summary %>%
+dplyr::filter(compartment == compartment_i, timePoint == timePoint_i) %>%
+dplyr::filter(!is.na(fractionPopulated)) %>%
+mutate(
+# keep deterministic alphabetical order around the circle
+terminal_node = factor(terminal_node, levels = terminal_levels)
+)
+
+ggplot(df, aes(x = terminal_node, y = fractionPopulated, fill = terminal_node)) +
+geom_col(width = 1, linewidth = 0) +
+coord_polar(start = pi/2) +
+scale_fill_manual(values = terminal_colors, drop = FALSE) +
+  scale_y_continuous(
+    limits = c(0, ymax_bcells),
+    breaks = breaks_bcells,
+    expand = c(0, 0)
+  ) +
+radial_theme
+}
+
+```
+
+
+```{r 007}
+#============================================================
+# Export 6 PDFs (dpi argument included; PDF is vector but keep for consistency)
+#============================================================
+
+plot_meta <- driver_summary %>%
+distinct(compartment, timePoint) %>%
+arrange(compartment, timePoint)
+
+pdf_paths <- pmap_chr(
+list(as.character(plot_meta$compartment), as.character(plot_meta$timePoint)),
+function(compartment_i, timePoint_i) {
+p <- make_radial_plot(compartment_i, timePoint_i)
+out_pdf <- file.path(out_dir, paste0("Radial_driver_share_sig_", compartment_i, "_", timePoint_i, ".pdf"))
+
+ggsave(
+  filename = out_pdf,
+  plot = p,
+  device = cairo_pdf,  # good text rendering
+  width = 6,
+  height = 4,
+  dpi = 300
+)
+out_pdf
+
+}
+)
+
+pdf_paths
+
+```
+
+```{r Bcell  export-labeled-radials}
+# ============================================================
+# Labeled radial plots: terminal_node labels + numeric radial scale
+# Add-on chunk (does not modify earlier pipeline)
+# ============================================================
+
+# ---- Labeled theme (keeps legend off, restores axis text) ----
+radial_theme_labeled <- theme_minimal(base_size = 9) +
+  theme(
+    legend.position = "none",
+    axis.title = element_blank(),
+
+    # terminal_node labels around the circle
+    axis.text.x = element_text(size = 6, color = "black"),
+    axis.ticks.x = element_blank(),
+
+    # radial scale numbers (0.00, 0.05, ...)
+    axis.text.y = element_text(size = 7, color = "black"),
+    axis.ticks.y = element_blank(),
+
+    panel.grid.minor = element_line(linewidth = 0.2),
+    panel.grid.major = element_line(linewidth = 0.2)
+  )
+
+make_radial_plot_labeled <- function(compartment_i, timePoint_i) {
+  df <- driver_summary %>%
+    dplyr::filter(compartment == compartment_i, timePoint == timePoint_i) %>%
+    dplyr::filter(!is.na(fractionPopulated)) %>%
+    mutate(terminal_node = factor(terminal_node, levels = terminal_levels))
+
+  # Choose readable breaks for radial axis based on max value in this plot
+  # ymax <- max(df$fractionPopulated, na.rm = TRUE)
+  # breaks_y <- pretty(c(0, ymax), n = 4)          # 4-ish rings
+  # breaks_y <- breaks_y[breaks_y >= 0]
+
+  ggplot(df, aes(x = terminal_node, y = fractionPopulated, fill = terminal_node)) +
+    geom_col(width = 1, linewidth = 0) +
+    coord_polar(start = pi/2) +
+    scale_fill_manual(values = terminal_colors, drop = FALSE) +
+    scale_y_continuous(
+  limits = c(0, ymax_bcells),
+  breaks = breaks_bcells,
+  labels = sprintf("%.2f", breaks_bcells),
+  expand = c(0, 0)
+)+
+    radial_theme_labeled
+}
+
+# ---- Export labeled PDFs ----
+plot_meta <- driver_summary %>%
+  distinct(compartment, timePoint) %>%
+  arrange(compartment, timePoint)
+
+pdf_paths_labeled <- pmap_chr(
+  list(as.character(plot_meta$compartment), as.character(plot_meta$timePoint)),
+  function(compartment_i, timePoint_i) {
+    p <- make_radial_plot_labeled(compartment_i, timePoint_i)
+
+    out_pdf <- file.path(
+      out_dir,
+      paste0("Radial_driver_share_sig_LABELED_", compartment_i, "_", timePoint_i, ".pdf")
+    )
+
+    ggsave(
+      filename = out_pdf,
+      plot = p,
+      device = cairo_pdf,
+      width = 8,   # wider helps labels
+      height = 8,  # square gives room for circular labels
+      dpi = 300
+    )
+    out_pdf
+  }
+)
+
+pdf_paths_labeled
+
+
+```
+
+```{r Bcells_008_counts_and_overlap_summaries}
+
+# ============================================================
+# B cells: summary tables (modifierAnalysis "DS vs TC hits")
+# 1) counts of hit rows per (filetype compartment x timePoint)
+# 2) overlap of hit signatures between global vs antigen_specific at T2 and T3
+# Overlap key: terminal_node + modifier_1 + modifier_2 (handles blanks)
+# Uses existing objects: hits_all, sig_tbl, out_dir
+# ============================================================
+
+# --- counts per bin (hits only; sheet already filtered upstream) ---
+counts_bc <- sig_tbl %>%
+  dplyr::count(compartment, timePoint, name = "n_hit_rows") %>%
+  dplyr::mutate(
+    compartment = as.character(compartment),
+    timePoint   = as.character(timePoint)
+  ) %>%
+  dplyr::arrange(compartment, timePoint)
+
+# --- overlap key: terminal_node + modifier_1 + modifier_2 ---
+sig_tbl_bc2 <- sig_tbl %>%
+  dplyr::mutate(
+    terminal_node = stringr::str_squish(as.character(terminal_node)),
+    mod1 = stringr::str_squish(dplyr::if_else(is.na(modifier_1), "", as.character(modifier_1))),
+    mod2 = stringr::str_squish(dplyr::if_else(is.na(modifier_2), "", as.character(modifier_2))),
+    overlap_id = paste(terminal_node, mod1, mod2, sep = "||")
+  )
+
+overlap_bc_fix <- sig_tbl_bc2 %>%
+  dplyr::filter(timePoint %in% c("T2", "T3")) %>%
+  dplyr::select(compartment, timePoint, overlap_id) %>%
+  dplyr::distinct() %>%
+  dplyr::group_by(timePoint) %>%
+  dplyr::summarise(
+    n_global = dplyr::n_distinct(overlap_id[compartment == "global"]),
+    n_antigen_specific = dplyr::n_distinct(overlap_id[compartment == "antigen_specific"]),
+    n_overlap = length(intersect(
+      overlap_id[compartment == "global"],
+      overlap_id[compartment == "antigen_specific"]
+    )),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(timePoint)
+
+# --- write outputs ---
+csv_counts_bc  <- file.path(out_dir, "Bcells_hits_counts_by_compartment_timePoint.csv")
+csv_overlap_bc <- file.path(out_dir, "Bcells_hits_overlap_GLOBAL_vs_ANTIGENSPEC_T2_T3_by_terminalNode_modifier1_modifier2.csv")
+
+utils::write.csv(counts_bc,  csv_counts_bc,  row.names = FALSE)
+utils::write.csv(overlap_bc_fix, csv_overlap_bc, row.names = FALSE)
+
+xlsx_bc <- file.path(out_dir, "Bcells_hits_summary_counts_and_overlap.xlsx")
+wb <- openxlsx::createWorkbook()
+openxlsx::addWorksheet(wb, "counts_by_bin")
+openxlsx::writeDataTable(wb, "counts_by_bin", counts_bc)
+openxlsx::addWorksheet(wb, "overlap_T2_T3")
+openxlsx::writeDataTable(wb, "overlap_T2_T3", overlap_bc_fix)
+openxlsx::saveWorkbook(wb, xlsx_bc, overwrite = TRUE)
+
+list(csv_counts_bc = csv_counts_bc, csv_overlap_bc = csv_overlap_bc, xlsx_bc = xlsx_bc)
+
+
+
+
+```
+
+
+```{r Bcells_overlap_xlsx_only_with_stats}
+
+# ============================================================
+# B cells: Overlap (global vs antigen_specific) at T2 and T3
+# Overlap key: terminal_node + modifier_1 + modifier_2
+# Output: XLSX only, includes overlap counts + full overlapping hit rows (both compartments)
+# Requires objects: sig_tbl, out_dir
+# ============================================================
+
+stopifnot(all(c(
+  "terminal_node","modifier_1","modifier_2",
+  "foldChange","p.value","fdr",
+  "medianCountsControl","medianCountsStudy",
+  "medianPctParentControl","medianPctParentStudy"
+) %in% names(sig_tbl)))
+
+sig_bc <- sig_tbl %>%
+  dplyr::mutate(
+    terminal_node = stringr::str_squish(as.character(terminal_node)),
+    modifier_1 = stringr::str_squish(dplyr::if_else(is.na(modifier_1), "", as.character(modifier_1))),
+    modifier_2 = stringr::str_squish(dplyr::if_else(is.na(modifier_2), "", as.character(modifier_2))),
+    overlap_id = paste(terminal_node, modifier_1, modifier_2, sep = "||")
+  )
+
+# summary counts
+overlap_summary_bc <- sig_bc %>%
+  dplyr::filter(timePoint %in% c("T2","T3")) %>%
+  dplyr::select(compartment, timePoint, overlap_id) %>%
+  dplyr::distinct() %>%
+  dplyr::group_by(timePoint) %>%
+  dplyr::summarise(
+    n_global = dplyr::n_distinct(overlap_id[compartment == "global"]),
+    n_antigen_specific = dplyr::n_distinct(overlap_id[compartment == "antigen_specific"]),
+    n_overlap = length(intersect(
+      overlap_id[compartment == "global"],
+      overlap_id[compartment == "antigen_specific"]
+    )),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(timePoint)
+
+build_overlap_list_bc <- function(tp) {
+
+  g <- sig_bc %>%
+    dplyr::filter(timePoint == tp, compartment == "global") %>%
+    dplyr::select(
+      overlap_id,
+      terminal_node, modifier_1, modifier_2,
+      foldChange, p.value, fdr,
+      medianCountsControl, medianCountsStudy,
+      medianPctParentControl, medianPctParentStudy
+    ) %>%
+    dplyr::distinct() %>%
+    dplyr::rename_with(~ paste0("global__", .x), -overlap_id)
+
+  a <- sig_bc %>%
+    dplyr::filter(timePoint == tp, compartment == "antigen_specific") %>%
+    dplyr::select(
+      overlap_id,
+      terminal_node, modifier_1, modifier_2,
+      foldChange, p.value, fdr,
+      medianCountsControl, medianCountsStudy,
+      medianPctParentControl, medianPctParentStudy
+    ) %>%
+    dplyr::distinct() %>%
+    dplyr::rename_with(~ paste0("antigen_specific__", .x), -overlap_id)
+
+  overlap_ids <- intersect(g$overlap_id, a$overlap_id)
+
+  tibble::tibble(overlap_id = overlap_ids) %>%
+    dplyr::left_join(g, by = "overlap_id") %>%
+    dplyr::left_join(a, by = "overlap_id") %>%
+    dplyr::arrange(overlap_id)
+}
+
+overlap_list_T2_bc <- build_overlap_list_bc("T2")
+overlap_list_T3_bc <- build_overlap_list_bc("T3")
+
+xlsx_bc_fix <- file.path(out_dir, "Bcells_overlap_GLOBAL_vs_ANTIGENSPEC_T2_T3_by_terminalNode_modifier1_modifier2_WITH_STATS.xlsx")
+
+wb <- openxlsx::createWorkbook()
+openxlsx::addWorksheet(wb, "overlap_summary_T2_T3")
+openxlsx::writeDataTable(wb, "overlap_summary_T2_T3", overlap_summary_bc)
+
+openxlsx::addWorksheet(wb, "overlap_list_T2")
+openxlsx::writeDataTable(wb, "overlap_list_T2", overlap_list_T2_bc)
+
+openxlsx::addWorksheet(wb, "overlap_list_T3")
+openxlsx::writeDataTable(wb, "overlap_list_T3", overlap_list_T3_bc)
+
+openxlsx::saveWorkbook(wb, xlsx_bc_fix, overwrite = TRUE)
+
+xlsx_bc_fix
+
+
+```
+
+######## T cells, biyttle!!!!!
+
+```{r Tcells_001_setup}
+# ============================================================
+# Radial driver plots (T cells: CD4RO+) — DS vs TC
+# Metric: share_sig (fraction of significant hits per terminal_node)
+# Direction: none (all positive bars)
+# Compartment: file type (global vs antigen_specific), NOT root
+# Timepoints: T1–T3 (6 total plots)
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(stringr)
+  library(purrr)
+  library(readxl)
+  library(ggplot2)
+  library(RColorBrewer)
+  library(openxlsx)
+})
+
+# ---------------------------
+# User paths
+# ---------------------------
+out_dir_Tcells <- "/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/Flow_pca_radial_plots/Tcells_CD4RO"
+
+# in_files_Tcells <- c(
+#   "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/antigen_specific_T1_spike/stats/CD4RO+_antigen_specific_T1_spike_stats.xlsx",
+#   "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/antigen_specific_T2_spike/stats/CD4RO+_antigen_specific_T2_spike_stats.xlsx",
+#   "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/antigen_specific_T3_spike/stats/CD4RO+_antigen_specific_T3_spike_stats.xlsx",
+#   "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/global_T1_spike/stats/CD4RO+_global_T1_spike_stats.xlsx",
+#   "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/global_T2_spike/stats/CD4RO+_global_T2_spike_stats.xlsx",
+#   "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/global_T3_spike/stats/CD4RO+_global_T3_spike_stats.xlsx"
+# )
+
+
+# in files are modifier analysis:
+
+in_files_Tcells <- c(
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/antigen_specific_T1_spike/modifierAnalysis/CD4RO+_antigen_specific_T1_spike_modifierAnalysis.xlsx",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/antigen_specific_T2_spike/modifierAnalysis/CD4RO+_antigen_specific_T2_spike_modifierAnalysis.xlsx",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/antigen_specific_T3_spike/modifierAnalysis/CD4RO+_antigen_specific_T3_spike_modifierAnalysis.xlsx",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/global_T1_spike/modifierAnalysis/CD4RO+_global_T1_spike_modifierAnalysis.xlsx",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/global_T2_spike/modifierAnalysis/CD4RO+_global_T2_spike_modifierAnalysis.xlsx",
+  "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/global_T3_spike/modifierAnalysis/CD4RO+_global_T3_spike_modifierAnalysis.xlsx"
+)
+
+# ---------------------------
+# Hard rules
+# ---------------------------
+fdr_cutoff <- 0.05
+count_cut  <- 10
+
+# ---------------------------
+# Create output dir
+# ---------------------------
+dir.create(out_dir_Tcells, recursive = TRUE, showWarnings = FALSE)
+
+# ---------------------------
+# Helper: parse compartment/timepoint from filename
+# Works for: CD4RO+_global_T2_spike_stats.xlsx
+#            CD4RO+_antigen_specific_T2_spike_stats.xlsx
+# ---------------------------
+parse_meta_from_path_Tcells <- function(path) {
+  bn <- basename(path)
+
+  compartment <- dplyr::case_when(
+    str_detect(bn, "antigen_specific") ~ "antigen_specific",
+    str_detect(bn, "global")          ~ "global",
+    TRUE ~ NA_character_
+  )
+
+  # capture T1/T2/T3 anywhere in basename
+  timePoint <- str_match(bn, "(T[123])")[,2]
+
+  if (is.na(compartment) || is.na(timePoint)) {
+    stop("Could not parse compartment/timePoint from filename: ", bn)
+  }
+
+  tibble(file = path, file_tag = bn, compartment = compartment, timePoint = timePoint)
+}
+
+meta_tbl_Tcells <- map_dfr(in_files_Tcells, parse_meta_from_path_Tcells)
+
+print(meta_tbl_Tcells)
+stopifnot(!any(is.na(meta_tbl_Tcells$compartment)))
+stopifnot(!any(is.na(meta_tbl_Tcells$timePoint)))
+
+```
+
+
+```{r Tcells_002_read_and_validate_FIX}
+
+# ============================================================
+# Read all T-cell modifierAnalysis tables (sheet = "DS vs TC hits") and validate required columns
+# ============================================================
+
+required_cols <- c(
+  "terminal_node", "modifier_1", "modifier_2",
+  "foldChange", "p.value", "fdr",
+  "medianCountsControl", "medianCountsStudy",
+  "medianPctParentControl", "medianPctParentStudy"
+)
+
+read_one_hits_Tcells <- function(path) {
+  x <- readxl::read_excel(path, sheet = "DS vs TC hits")
+
+  missing <- setdiff(required_cols, names(x))
+  if (length(missing) > 0) {
+    stop(
+      "Missing required columns in: ", basename(path), "\n",
+      "Missing: ", paste(missing, collapse = ", "), "\n",
+      "Present: ", paste(names(x), collapse = ", ")
+    )
+  }
+
+  x <- x %>%
+    dplyr::mutate(
+      terminal_node = stringr::str_squish(as.character(terminal_node)),
+      modifier_1    = stringr::str_squish(dplyr::if_else(is.na(modifier_1), "", as.character(modifier_1))),
+      modifier_2    = stringr::str_squish(dplyr::if_else(is.na(modifier_2), "", as.character(modifier_2)))
+    )
+
+  x
+}
+
+hits_all_Tcells <- meta_tbl_Tcells %>%
+  dplyr::mutate(tbl = purrr::map(file, read_one_hits_Tcells)) %>%
+  tidyr::unnest(tbl)
+
+hits_all_Tcells %>%
+  dplyr::count(compartment, timePoint) %>%
+  dplyr::arrange(compartment, timePoint)
+
+```
+
+```{r Tcells_003_build_color_map}
+# ============================================================
+# Deterministic terminal_node color mapping (union across all T-cell files)
+# Alphabetical ordering for stable mapping across timepoints/compartments
+# ============================================================
+
+#terminal_levels_Tcells <- stats_all_Tcells %>%
+terminal_levels_Tcells <- hits_all_Tcells %>%
+  distinct(terminal_node) %>%
+  arrange(terminal_node) %>%
+  pull(terminal_node)
+
+pal_terminal_Tcells <- colorRampPalette(brewer.pal(12, "Set3"))(length(terminal_levels_Tcells))
+terminal_colors_Tcells <- setNames(pal_terminal_Tcells, terminal_levels_Tcells)
+
+# Save mapping for reproducibility
+color_map_out_Tcells <- file.path(out_dir_Tcells, "terminal_node_color_map_Tcells.csv")
+write.csv(
+  tibble(terminal_node = terminal_levels_Tcells, color = unname(terminal_colors_Tcells)),
+  color_map_out_Tcells,
+  row.names = FALSE
+)
+
+color_map_out_Tcells
+
+
+```
+
+
+```{r Tcells_004_driver_summary}
+
+
+# ============================================================
+# Driver summary per file-bin: share_sig per terminal_node
+# Source: modifierAnalysis sheet "DS vs TC hits" (already filtered upstream)
+# Missing terminal nodes are kept with 0 counts so positions are identical across plots.
+# ============================================================
+
+sig_tbl_Tcells <- hits_all_Tcells
+
+bins_tc <- meta_tbl_Tcells %>%
+  dplyr::distinct(compartment, timePoint)
+
+node_counts_Tcells <- sig_tbl_Tcells %>%
+  dplyr::group_by(compartment, timePoint, terminal_node) %>%
+  dplyr::summarise(n_sig = dplyr::n(), .groups = "drop")
+
+driver_summary_Tcells <- tidyr::crossing(
+    bins_tc,
+    terminal_node = terminal_levels_Tcells
+  ) %>%
+  dplyr::left_join(node_counts_Tcells, by = c("compartment", "timePoint", "terminal_node")) %>%
+  dplyr::mutate(n_sig = tidyr::replace_na(n_sig, 0L)) %>%
+  dplyr::group_by(compartment, timePoint) %>%
+  dplyr::mutate(
+    n_sig_total = sum(n_sig),
+    fractionPopulated = dplyr::if_else(n_sig_total > 0, n_sig / n_sig_total, 0)
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(
+    terminal_node = factor(terminal_node, levels = terminal_levels_Tcells),
+    compartment   = factor(compartment, levels = c("global", "antigen_specific")),
+    timePoint     = factor(timePoint, levels = c("T1", "T2", "T3"))
+  ) %>%
+  dplyr::arrange(compartment, timePoint, terminal_node)
+
+master_out_Tcells <- file.path(out_dir_Tcells, "Tcells_CD4RO_driver_summary_share_sig_ALL_from_modifierAnalysis_hits.csv")
+utils::write.csv(driver_summary_Tcells, master_out_Tcells, row.names = FALSE)
+
+master_out_Tcells
+
+```
+
+
+```{r Tcells_005_write_per_file_tables}
+# ============================================================
+# Write 1 XLSX per compartment x timePoint (6 files)
+# Each XLSX includes:
+#  - stats_sig: all significant rows passing count+FDR filters
+#  - terminal_node_share_sig: the driver summary table used for plotting
+# ============================================================
+
+write_one_xlsx_Tcells <- function(compartment_i, timePoint_i) {
+
+  stats_sig_i <- sig_tbl_Tcells %>%
+    dplyr::filter(compartment == compartment_i, timePoint == timePoint_i) %>%
+    #arrange(fdr, desc(abs(estimate)), terminal_node)
+    dplyr::arrange(fdr, dplyr::desc(abs(foldChange)), terminal_node)
+
+
+  summ_i <- driver_summary_Tcells %>%
+    dplyr::filter(compartment == compartment_i, timePoint == timePoint_i) %>%
+    arrange(desc(fractionPopulated), terminal_node)
+
+  out_name <- paste0("Tcells_CD4RO_", compartment_i, "_", timePoint_i, "_driver_share_sig.xlsx")
+  out_path <- file.path(out_dir_Tcells, out_name)
+
+  wb <- createWorkbook()
+  addWorksheet(wb, "stats_sig")
+  writeDataTable(wb, "stats_sig", stats_sig_i)
+
+  addWorksheet(wb, "terminal_node_share_sig")
+  writeDataTable(wb, "terminal_node_share_sig", summ_i)
+
+  saveWorkbook(wb, out_path, overwrite = TRUE)
+  out_path
+}
+
+xlsx_paths_Tcells <- driver_summary_Tcells %>%
+  distinct(compartment, timePoint) %>%
+  mutate(out = pmap_chr(list(as.character(compartment), as.character(timePoint)), write_one_xlsx_Tcells))
+
+xlsx_paths_Tcells$out
+
+
+```
+
+
+```{r Tcells_006_plot_style_and_builder}
+# ============================================================
+# Plot styling (unlabeled) + plot builder
+# ============================================================
+# ============================================================
+# FIX: Unified radial axis for ALL T-cell plots (shared limits + rings)
+# ============================================================
+ymax_tcells <- max(driver_summary_Tcells$fractionPopulated, na.rm = TRUE)
+
+breaks_tcells <- pretty(c(0, ymax_tcells), n = 4)  # shared rings across all T-cell plots
+breaks_tcells <- breaks_tcells[breaks_tcells >= 0]
+
+# (optional) if you want a hard top ring exactly at ymax:
+# ymax_tcells <- max(breaks_tcells)
+
+radial_theme_Tcells <- theme_minimal(base_size = 9) +
+  theme(
+    legend.position = "none",
+    axis.title = element_blank(),
+    axis.text  = element_blank(),
+    axis.ticks = element_blank(),
+    panel.grid.minor = element_line(linewidth = 0.2),
+    panel.grid.major = element_line(linewidth = 0.2),
+    plot.title = element_blank(),
+    strip.text = element_blank()
+  )
+
+make_radial_plot_Tcells <- function(compartment_i, timePoint_i) {
+  df <- driver_summary_Tcells %>%
+    dplyr::filter(compartment == compartment_i, timePoint == timePoint_i) %>%
+    dplyr::filter(!is.na(fractionPopulated)) %>%
+    mutate(terminal_node = factor(terminal_node, levels = terminal_levels_Tcells))
+
+  ggplot(df, aes(x = terminal_node, y = fractionPopulated, fill = terminal_node)) +
+    geom_col(width = 1, linewidth = 0) +
+   coord_polar(start = pi/2) +
+    scale_fill_manual(values = terminal_colors_Tcells, drop = FALSE) +
+    scale_y_continuous(
+    limits = c(0, ymax_tcells),
+    breaks = breaks_tcells,
+    expand = c(0, 0)
+  ) +
+    radial_theme_Tcells
+}
+
+
+```
+
+
+```{r Tcells_007_export_unlabeled_pdfs}
+# ============================================================
+# Export 6 unlabeled PDFs
+# ============================================================
+
+plot_meta_Tcells <- driver_summary_Tcells %>%
+  distinct(compartment, timePoint) %>%
+  arrange(compartment, timePoint)
+
+pdf_paths_Tcells <- pmap_chr(
+  list(as.character(plot_meta_Tcells$compartment), as.character(plot_meta_Tcells$timePoint)),
+  function(compartment_i, timePoint_i) {
+    p <- make_radial_plot_Tcells(compartment_i, timePoint_i)
+    out_pdf <- file.path(out_dir_Tcells, paste0("Radial_driver_share_sig_Tcells_CD4RO_", compartment_i, "_", timePoint_i, ".pdf"))
+
+    ggsave(
+      filename = out_pdf,
+      plot = p,
+      device = cairo_pdf,
+      width = 6,
+      height = 4,
+      dpi = 300
+    )
+    out_pdf
+  }
+)
+
+pdf_paths_Tcells
+
+```
+
+
+```{r Tcells_008_export_labeled_pdfs}
+# ============================================================
+# Labeled radial plots: terminal_node labels + numeric radial scale
+# ============================================================
+
+radial_theme_labeled_Tcells <- theme_minimal(base_size = 9) +
+  theme(
+    legend.position = "none",
+    axis.title = element_blank(),
+    axis.text.x = element_text(size = 6, color = "black"),
+    axis.ticks.x = element_blank(),
+    axis.text.y = element_text(size = 7, color = "black"),
+    axis.ticks.y = element_blank(),
+    panel.grid.minor = element_line(linewidth = 0.2),
+    panel.grid.major = element_line(linewidth = 0.2)
+  )
+
+make_radial_plot_labeled_Tcells <- function(compartment_i, timePoint_i) {
+  df <- driver_summary_Tcells %>%
+    dplyr::filter(compartment == compartment_i, timePoint == timePoint_i) %>%
+    dplyr::filter(!is.na(fractionPopulated)) %>%
+    mutate(terminal_node = factor(terminal_node, levels = terminal_levels_Tcells))
+
+  # ymax <- max(df$fractionPopulated, na.rm = TRUE)
+  # breaks_y <- pretty(c(0, ymax), n = 4)
+  # breaks_y <- breaks_y[breaks_y >= 0]
+
+  ggplot(df, aes(x = terminal_node, y = fractionPopulated, fill = terminal_node)) +
+    geom_col(width = 1, linewidth = 0) +
+    coord_polar(start = pi/2) +
+    scale_fill_manual(values = terminal_colors_Tcells, drop = FALSE) +
+    scale_y_continuous(
+  limits = c(0, ymax_tcells),
+  breaks = breaks_tcells,
+  labels = sprintf("%.2f", breaks_tcells),
+  expand = c(0, 0)
+)+
+    radial_theme_labeled_Tcells
+}
+
+pdf_paths_labeled_Tcells <- pmap_chr(
+  list(as.character(plot_meta_Tcells$compartment), as.character(plot_meta_Tcells$timePoint)),
+  function(compartment_i, timePoint_i) {
+    p <- make_radial_plot_labeled_Tcells(compartment_i, timePoint_i)
+
+    out_pdf <- file.path(
+      out_dir_Tcells,
+      paste0("Radial_driver_share_sig_LABELED_Tcells_CD4RO_", compartment_i, "_", timePoint_i, ".pdf")
+    )
+
+    ggsave(
+      filename = out_pdf,
+      plot = p,
+      device = cairo_pdf,
+      width = 8,
+      height = 8,
+      dpi = 300
+    )
+    out_pdf
+  }
+)
+
+pdf_paths_labeled_Tcells
+
+
+```
+
+```{r Tcells_009_counts_and_overlap_summaries}
+
+
+# ============================================================
+# T cells (CD4RO+): summary tables (modifierAnalysis "DS vs TC hits")
+# 1) counts of hit rows per (filetype compartment x timePoint)
+# 2) overlap of hit signatures between global vs antigen_specific at T2 and T3
+# Overlap key: terminal_node + modifier_1 + modifier_2 (handles blanks)
+# Uses existing objects: sig_tbl_Tcells, out_dir_Tcells
+# ============================================================
+
+# --- counts per bin (hits only; sheet already filtered upstream) ---
+counts_tc <- sig_tbl_Tcells %>%
+  dplyr::count(compartment, timePoint, name = "n_hit_rows") %>%
+  dplyr::mutate(
+    compartment = as.character(compartment),
+    timePoint   = as.character(timePoint)
+  ) %>%
+  dplyr::arrange(compartment, timePoint)
+
+# --- overlap key: terminal_node + modifier_1 + modifier_2 ---
+sig_tbl_tc2 <- sig_tbl_Tcells %>%
+  dplyr::mutate(
+    terminal_node = stringr::str_squish(as.character(terminal_node)),
+    mod1 = stringr::str_squish(dplyr::if_else(is.na(modifier_1), "", as.character(modifier_1))),
+    mod2 = stringr::str_squish(dplyr::if_else(is.na(modifier_2), "", as.character(modifier_2))),
+    overlap_id = paste(terminal_node, mod1, mod2, sep = "||")
+  )
+
+overlap_tc_fix <- sig_tbl_tc2 %>%
+  dplyr::filter(timePoint %in% c("T2", "T3")) %>%
+  dplyr::select(compartment, timePoint, overlap_id) %>%
+  dplyr::distinct() %>%
+  dplyr::group_by(timePoint) %>%
+  dplyr::summarise(
+    n_global = dplyr::n_distinct(overlap_id[compartment == "global"]),
+    n_antigen_specific = dplyr::n_distinct(overlap_id[compartment == "antigen_specific"]),
+    n_overlap = length(intersect(
+      overlap_id[compartment == "global"],
+      overlap_id[compartment == "antigen_specific"]
+    )),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(timePoint)
+
+# --- write outputs ---
+csv_counts_tc  <- file.path(out_dir_Tcells, "Tcells_CD4RO_hits_counts_by_compartment_timePoint.csv")
+csv_overlap_tc <- file.path(out_dir_Tcells, "Tcells_CD4RO_hits_overlap_GLOBAL_vs_ANTIGENSPEC_T2_T3_by_terminalNode_modifier1_modifier2.csv")
+
+utils::write.csv(counts_tc,  csv_counts_tc,  row.names = FALSE)
+utils::write.csv(overlap_tc_fix, csv_overlap_tc, row.names = FALSE)
+
+xlsx_tc <- file.path(out_dir_Tcells, "Tcells_CD4RO_hits_summary_counts_and_overlap.xlsx")
+wb <- openxlsx::createWorkbook()
+openxlsx::addWorksheet(wb, "counts_by_bin")
+openxlsx::writeDataTable(wb, "counts_by_bin", counts_tc)
+openxlsx::addWorksheet(wb, "overlap_T2_T3")
+openxlsx::writeDataTable(wb, "overlap_T2_T3", overlap_tc_fix)
+openxlsx::saveWorkbook(wb, xlsx_tc, overwrite = TRUE)
+
+list(csv_counts_tc = csv_counts_tc, csv_overlap_tc = csv_overlap_tc, xlsx_tc = xlsx_tc)
+
+```
+
+
+```{r Tcells_overlap_xlsx_only_with_stats}
+
+
+# ============================================================
+# T cells (CD4RO+): Overlap (global vs antigen_specific) at T2 and T3
+# Overlap key: terminal_node + modifier_1 + modifier_2
+# Output: XLSX only, includes overlap counts + full overlapping hit stats (both compartments)
+# Requires objects: sig_tbl_Tcells, out_dir_Tcells
+# ============================================================
+
+stopifnot(all(c(
+  "terminal_node","modifier_1","modifier_2",
+  "foldChange","p.value","fdr",
+  "medianCountsControl","medianCountsStudy",
+  "medianPctParentControl","medianPctParentStudy"
+) %in% names(sig_tbl_Tcells)))
+
+sig_tc <- sig_tbl_Tcells %>%
+  dplyr::mutate(
+    terminal_node = stringr::str_squish(as.character(terminal_node)),
+    modifier_1 = stringr::str_squish(dplyr::if_else(is.na(modifier_1), "", as.character(modifier_1))),
+    modifier_2 = stringr::str_squish(dplyr::if_else(is.na(modifier_2), "", as.character(modifier_2))),
+    overlap_id = paste(terminal_node, modifier_1, modifier_2, sep = "||")
+  )
+
+# summary counts
+overlap_summary_tc <- sig_tc %>%
+  dplyr::filter(timePoint %in% c("T2","T3")) %>%
+  dplyr::select(compartment, timePoint, overlap_id) %>%
+  dplyr::distinct() %>%
+  dplyr::group_by(timePoint) %>%
+  dplyr::summarise(
+    n_global = dplyr::n_distinct(overlap_id[compartment == "global"]),
+    n_antigen_specific = dplyr::n_distinct(overlap_id[compartment == "antigen_specific"]),
+    n_overlap = length(intersect(
+      overlap_id[compartment == "global"],
+      overlap_id[compartment == "antigen_specific"]
+    )),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(timePoint)
+
+build_overlap_list_tc <- function(tp) {
+
+  g <- sig_tc %>%
+    dplyr::filter(timePoint == tp, compartment == "global") %>%
+    dplyr::select(
+      overlap_id,
+      terminal_node, modifier_1, modifier_2,
+      foldChange, p.value, fdr,
+      medianCountsControl, medianCountsStudy,
+      medianPctParentControl, medianPctParentStudy
+    ) %>%
+    dplyr::distinct() %>%
+    dplyr::rename_with(~ paste0("global__", .x), -overlap_id)
+
+  a <- sig_tc %>%
+    dplyr::filter(timePoint == tp, compartment == "antigen_specific") %>%
+    dplyr::select(
+      overlap_id,
+      terminal_node, modifier_1, modifier_2,
+      foldChange, p.value, fdr,
+      medianCountsControl, medianCountsStudy,
+      medianPctParentControl, medianPctParentStudy
+    ) %>%
+    dplyr::distinct() %>%
+    dplyr::rename_with(~ paste0("antigen_specific__", .x), -overlap_id)
+
+  overlap_ids <- intersect(g$overlap_id, a$overlap_id)
+
+  tibble::tibble(overlap_id = overlap_ids) %>%
+    dplyr::left_join(g, by = "overlap_id") %>%
+    dplyr::left_join(a, by = "overlap_id") %>%
+    dplyr::arrange(overlap_id)
+}
+
+overlap_list_T2_tc <- build_overlap_list_tc("T2")
+overlap_list_T3_tc <- build_overlap_list_tc("T3")
+
+xlsx_tc_fix <- file.path(out_dir_Tcells, "Tcells_CD4RO_overlap_GLOBAL_vs_ANTIGENSPEC_T2_T3_by_terminalNode_modifier1_modifier2_WITH_STATS.xlsx")
+
+wb <- openxlsx::createWorkbook()
+openxlsx::addWorksheet(wb, "overlap_summary_T2_T3")
+openxlsx::writeDataTable(wb, "overlap_summary_T2_T3", overlap_summary_tc)
+
+openxlsx::addWorksheet(wb, "overlap_list_T2")
+openxlsx::writeDataTable(wb, "overlap_list_T2", overlap_list_T2_tc)
+
+openxlsx::addWorksheet(wb, "overlap_list_T3")
+openxlsx::writeDataTable(wb, "overlap_list_T3", overlap_list_T3_tc)
+
+openxlsx::saveWorkbook(wb, xlsx_tc_fix, overwrite = TRUE)
+
+xlsx_tc_fix
+
+```
+
+# CyTOF Age-correlated subsets: Radial (radar-style) distributions 04 febrero 2026
+```{r # CyTOF Age-correlated subsets: Radial (radar-style) distributions}
+
+# ============================================================
+# CyTOF Age-correlated subsets: Radial (radar-style) distributions
+# - Terminal nodes: fractionPopulated within lineage2
+# - Modifier nodes: combine modifier_1 + modifier_2; fractionPopulated within lineage2
+# - Two plot sets: INCLUDE NKT vs EXCLUDE NKT
+# - Shared label positions across terminal + modifier plots (global union)
+# - Shared y-scale across ALL plots and sets (Option A)
+# - Lineage2 encoded by LINE COLOR (outline), not fill
+# - Cold-runnable: assumes nothing in environment
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(stringr)
+  library(ggplot2)
+  library(RColorBrewer)
+})
+
+# ---------------------------
+# Inputs / Outputs
+# ---------------------------
+in_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/MASTER_age_screen_significant_global_PRUNED.csv"
+
+out_root <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Feb_2026/Figure_1/Radial_plots_age_correlated_subsets_terminal_modifier_nodes"
+out_plots  <- file.path(out_root, "plots")
+out_tables <- file.path(out_root, "tables")
+
+dir.create(out_plots,  recursive = TRUE, showWarnings = FALSE)
+dir.create(out_tables, recursive = TRUE, showWarnings = FALSE)
+
+# ---------------------------
+# Read + validate
+# ---------------------------
+df <- readr::read_csv(in_csv, show_col_types = FALSE)
+
+req_cols <- c("lineage2", "terminal_node", "modifier_1", "modifier_2")
+missing <- setdiff(req_cols, names(df))
+if (length(missing) > 0) {
+  stop(
+    "Missing required columns in input CSV:\n",
+    paste(missing, collapse = ", "),
+    "\nPresent columns:\n",
+    paste(names(df), collapse = ", ")
+  )
+}
+
+df <- df %>%
+  dplyr::mutate(
+    lineage2      = stringr::str_squish(as.character(lineage2)),
+    terminal_node = stringr::str_squish(as.character(terminal_node)),
+    modifier_1    = stringr::str_squish(as.character(modifier_1)),
+    modifier_2    = stringr::str_squish(as.character(modifier_2))
+  )
+
+# Drop empty terminal_node rows (should be rare, but keep analysis clean)
+df <- df %>%
+  dplyr::filter(!is.na(lineage2), lineage2 != "") %>%
+  dplyr::filter(!is.na(terminal_node), terminal_node != "")
+
+# Known lineage2 ordering (deterministic)
+lineage2_levels <- c("Bcells", "CD4", "CD4_naive", "CD8", "CD8_naive", "NKT")
+present_lineages <- sort(unique(df$lineage2))
+# Keep only those present, but preserve intended order
+lineage2_levels <- lineage2_levels[lineage2_levels %in% present_lineages]
+if (length(lineage2_levels) < 2) stop("Not enough lineage2 groups found to plot.")
+
+# ---------------------------
+# Build modifier long table (drop blanks/NA entirely)
+# ---------------------------
+mods_long <- df %>%
+  dplyr::select(lineage2, modifier_1, modifier_2) %>%
+  tidyr::pivot_longer(
+    cols = c(modifier_1, modifier_2),
+    names_to = "modifier_col",
+    values_to = "modifier_value"
+  ) %>%
+  dplyr::mutate(modifier_value = stringr::str_squish(as.character(modifier_value))) %>%
+  dplyr::filter(!is.na(modifier_value), modifier_value != "")
+
+# ---------------------------
+# Global union of labels across TERMINAL and MODIFIER
+# This enforces identical angular positions across both plot types.
+# ---------------------------
+labels_terminal <- sort(unique(df$terminal_node))
+labels_modifier <- sort(unique(mods_long$modifier_value))
+label_union <- sort(unique(c(labels_terminal, labels_modifier)))
+
+if (length(label_union) < 3) {
+  stop("Too few unique labels in union of terminal_node + modifiers to make a meaningful radial plot.")
+}
+
+# Numeric position per label (for polar radar lines + angular offsets)
+label_index <- tibble::tibble(
+  label = label_union,
+  x_id  = seq_along(label_union)
+)
+
+# ---------------------------
+# Fraction tables
+# fractionPopulated = n(label, lineage2) / sum(n(*, lineage2))
+# ---------------------------
+
+# --- terminal counts + fractions ---
+terminal_counts <- df %>%
+  dplyr::count(lineage2, label = terminal_node, name = "n") %>%
+  dplyr::group_by(lineage2) %>%
+  dplyr::mutate(
+    denom = sum(n),
+    fractionPopulated = dplyr::if_else(denom > 0, n / denom, 0)
+  ) %>%
+  dplyr::ungroup()
+
+# --- modifier counts + fractions ---
+modifier_counts <- mods_long %>%
+  dplyr::count(lineage2, label = modifier_value, name = "n") %>%
+  dplyr::group_by(lineage2) %>%
+  dplyr::mutate(
+    denom = sum(n),
+    fractionPopulated = dplyr::if_else(denom > 0, n / denom, 0)
+  ) %>%
+  dplyr::ungroup()
+
+# ---------------------------
+# Expand to full grid (so missing labels exist with 0 in each lineage2)
+# This ensures label positions are identical and closed loops behave.
+# ---------------------------
+full_grid <- tidyr::crossing(
+  lineage2 = lineage2_levels,
+  label = label_union
+)
+
+terminal_frac_full <- full_grid %>%
+  dplyr::left_join(terminal_counts, by = c("lineage2", "label")) %>%
+  dplyr::mutate(
+    n = tidyr::replace_na(n, 0L),
+    denom = tidyr::replace_na(denom, 0L),
+    fractionPopulated = tidyr::replace_na(fractionPopulated, 0)
+  ) %>%
+  dplyr::left_join(label_index, by = "label") %>%
+  dplyr::mutate(
+    lineage2 = factor(lineage2, levels = lineage2_levels),
+    label    = factor(label, levels = label_union)
+  ) %>%
+  dplyr::arrange(lineage2, x_id)
+
+modifier_frac_full <- full_grid %>%
+  dplyr::left_join(modifier_counts, by = c("lineage2", "label")) %>%
+  dplyr::mutate(
+    n = tidyr::replace_na(n, 0L),
+    denom = tidyr::replace_na(denom, 0L),
+    fractionPopulated = tidyr::replace_na(fractionPopulated, 0)
+  ) %>%
+  dplyr::left_join(label_index, by = "label") %>%
+  dplyr::mutate(
+    lineage2 = factor(lineage2, levels = lineage2_levels),
+    label    = factor(label, levels = label_union)
+  ) %>%
+  dplyr::arrange(lineage2, x_id)
+
+# ---------------------------
+# Two plot sets: include vs exclude NKT
+# ---------------------------
+make_set <- function(df_long, include_nkt = TRUE) {
+  if (include_nkt) return(df_long)
+  df_long %>% dplyr::filter(as.character(lineage2) != "NKT")
+}
+
+terminal_incl <- make_set(terminal_frac_full, include_nkt = TRUE)
+terminal_excl <- make_set(terminal_frac_full, include_nkt = FALSE)
+
+modifier_incl <- make_set(modifier_frac_full, include_nkt = TRUE)
+modifier_excl <- make_set(modifier_frac_full, include_nkt = FALSE)
+
+
+
+# ---------------------------
+# Shared y-scale WITHIN each plot set (Include-NKT vs Exclude-NKT)
+# (Terminal + Modifier share scale within a set)
+# ---------------------------
+compute_scale <- function(d_terminal, d_modifier, n_breaks = 5) {
+  ymax <- max(d_terminal$fractionPopulated, d_modifier$fractionPopulated, na.rm = TRUE)
+  if (!is.finite(ymax) || ymax <= 0) ymax <- 1
+
+  brks <- pretty(c(0, ymax), n = n_breaks)
+  brks <- brks[brks >= 0]
+
+  list(ymax = max(brks), breaks = brks)
+}
+
+scale_incl <- compute_scale(terminal_incl, modifier_incl, n_breaks = 5)
+scale_excl <- compute_scale(terminal_excl, modifier_excl, n_breaks = 5)
+
+
+
+# ---------------------------
+# Lineage2 colors (outline) — muted, colorblind-safe (Okabe–Ito subset)
+# ---------------------------
+okabe_ito_6 <- c(
+  "#56B4E9", # sky blue
+  "#009E73", # bluish green
+  "#0072B2", # blue
+  "#E69F00", # orange
+  "#D55E00", # vermillion
+  "#CC79A7"  # purple
+)
+
+lineage_colors <- setNames(okabe_ito_6[seq_along(lineage2_levels)], lineage2_levels)
+
+# Export lineage color map
+write.csv(
+  tibble::tibble(lineage2 = names(lineage_colors), color = unname(lineage_colors)),
+  file.path(out_tables, "lineage2_color_map.csv"),
+  row.names = FALSE
+)
+
+# ---------------------------
+# Angular offset per lineage2 (for slight dodge)
+# ---------------------------
+make_offset_map <- function(levels_vec, epsilon = 0.08) {
+  # center offsets around 0 so the whole plot doesn't drift
+  idx <- seq_along(levels_vec)
+  center <- mean(idx)
+  off <- (idx - center) * epsilon
+  setNames(off, levels_vec)
+}
+
+offset_map_all <- make_offset_map(lineage2_levels, epsilon = 0.08)
+
+apply_offsets <- function(df_long, offset_map) {
+  df_long %>%
+    dplyr::mutate(
+      lineage2_chr = as.character(lineage2),
+      x_off = x_id + unname(offset_map[lineage2_chr])
+    )
+}
+
+# ---------------------------
+# Close the loop for radar lines (repeat first point at end per lineage2)
+# ---------------------------
+close_loop <- function(df_long, n_labels) {
+  df_long %>%
+    dplyr::group_by(lineage2) %>%
+    dplyr::arrange(x_id, .by_group = TRUE) %>%
+    dplyr::group_modify(function(.x, .g) {
+      first_row <- .x[1, , drop = FALSE]
+      # critical: close at x + n_labels so it wraps around the circle instead of cutting across it
+      first_row$x_off <- first_row$x_off + n_labels
+      dplyr::bind_rows(.x, first_row)
+    }) %>%
+    dplyr::ungroup()
+}
+
+
+
+# ---------------------------
+# Themes
+# ---------------------------
+theme_base <- theme_minimal(base_size = 10) +
+  theme(
+    panel.grid.minor = element_line(linewidth = 0.2),
+    panel.grid.major = element_line(linewidth = 0.2),
+    axis.title = element_blank(),
+    axis.ticks = element_blank(),
+    legend.title = element_blank(),
+    legend.position = "right"
+  )
+
+theme_labeled <- theme_base +
+  theme(
+    axis.text.x = element_text(size = 6, color = "black"),
+    axis.text.y = element_text(size = 7, color = "black")
+  )
+
+theme_unlabeled <- theme_base +
+  theme(
+    axis.text.x = element_blank(),
+    axis.text.y = element_text(size = 7, color = "black")
+  )
+
+
+make_radar_plot <- function(df_long, title_text = "", labeled = TRUE,
+                            offset_map = offset_map_all,
+                            ymax, breaks_y) {
+
+  n_labels <- length(label_union)
+
+  # apply offsets; keep zeros (NO NA breaks)
+  d0 <- apply_offsets(df_long, offset_map = offset_map) %>%
+    dplyr::arrange(lineage2, x_id)
+
+  # add anchor points (start=0, end=0) per lineage2
+  d1 <- d0 %>%
+    dplyr::group_by(lineage2) %>%
+    dplyr::group_modify(function(.x, .g) {
+      # offset for this lineage
+      off <- unname(offset_map[as.character(.g$lineage2)])
+
+      start_pt <- .x[1, , drop = FALSE]
+      start_pt$x_id <- 0
+      start_pt$x_off <- 0 + off
+      start_pt$fractionPopulated <- 0
+
+      end_pt <- .x[1, , drop = FALSE]
+      end_pt$x_id <- n_labels + 1
+      end_pt$x_off <- (n_labels + 1) + off
+      end_pt$fractionPopulated <- 0
+
+      dplyr::bind_rows(start_pt, .x, end_pt)
+    }) %>%
+    dplyr::ungroup()
+
+  x_breaks <- label_index$x_id
+  x_labels <- as.character(label_index$label)
+
+  ggplot(d1, aes(x = x_off, y = fractionPopulated, group = lineage2, color = lineage2)) +
+    geom_path(linewidth = 0.7, alpha = 0.95, lineend = "round") +
+    coord_polar(start = pi/2, clip = "off") +
+    scale_color_manual(values = lineage_colors, drop = FALSE) +
+    scale_y_continuous(
+      limits = c(0, ymax),
+      breaks = breaks_y,
+      labels = sprintf("%.2f", breaks_y),
+      expand = c(0, 0)
+    ) +
+    # keep label positions identical (breaks at 1..n_labels)
+    scale_x_continuous(
+      breaks = x_breaks,
+      labels = if (labeled) x_labels else rep("", length(x_labels)),
+      limits = c(0, n_labels + 1),
+      expand = c(0, 0)
+    ) +
+    (if (labeled) theme_labeled else theme_unlabeled) +
+    ggtitle(title_text)
+}
+
+
+# ---------------------------
+# Write tables (include/exclude sets)
+# ---------------------------
+write_tables <- function() {
+  write.csv(terminal_incl, file.path(out_tables, "terminal_fractionPopulated_INCLUDE_NKT.csv"), row.names = FALSE)
+  write.csv(terminal_excl, file.path(out_tables, "terminal_fractionPopulated_EXCLUDE_NKT.csv"), row.names = FALSE)
+  write.csv(modifier_incl, file.path(out_tables, "modifier_fractionPopulated_INCLUDE_NKT.csv"), row.names = FALSE)
+  write.csv(modifier_excl, file.path(out_tables, "modifier_fractionPopulated_EXCLUDE_NKT.csv"), row.names = FALSE)
+
+  # Also write the global label union for reproducibility
+  write.csv(label_index, file.path(out_tables, "label_union_order_xid.csv"), row.names = FALSE)
+
+  invisible(TRUE)
+}
+
+write_tables()
+
+# ---------------------------
+# Export plots (4 cores × labeled/unlabeled = 8 PDFs)
+# ---------------------------
+export_one <- function(df_long, plot_kind, set_kind, labeled) {
+  ttl <- paste(plot_kind, set_kind, sep = " — ")
+  # p <- make_radar_plot(df_long, title_text = ttl, labeled = labeled)
+
+  scale_obj <- if (set_kind == "INCLUDE_NKT") scale_incl else scale_excl
+
+p <- make_radar_plot(
+  df_long,
+  title_text = ttl,
+  labeled = labeled,
+  ymax = scale_obj$ymax,
+  breaks_y = scale_obj$breaks
+)
+
+  fname <- paste0(
+    "Radial_radar_", plot_kind, "_", set_kind, "_",
+    if (labeled) "LABELED" else "UNLABELED",
+    ".pdf"
+  )
+  out_pdf <- file.path(out_plots, fname)
+
+  ggsave(
+    filename = out_pdf,
+    plot = p,
+    device = grDevices::cairo_pdf,
+    width = 8,
+    height = 8,
+    dpi = 300
+  )
+  out_pdf
+}
+
+pdfs <- c(
+  export_one(terminal_incl, "TERMINAL", "INCLUDE_NKT", TRUE),
+  export_one(terminal_incl, "TERMINAL", "INCLUDE_NKT", FALSE),
+  export_one(modifier_incl, "MODIFIER", "INCLUDE_NKT", TRUE),
+  export_one(modifier_incl, "MODIFIER", "INCLUDE_NKT", FALSE),
+
+  export_one(terminal_excl, "TERMINAL", "EXCLUDE_NKT", TRUE),
+  export_one(terminal_excl, "TERMINAL", "EXCLUDE_NKT", FALSE),
+  export_one(modifier_excl, "MODIFIER", "EXCLUDE_NKT", TRUE),
+  export_one(modifier_excl, "MODIFIER", "EXCLUDE_NKT", FALSE)
+)
+
+# Print output paths at end (helpful when running non-interactively)
+cat("Wrote tables to:\n", out_tables, "\n\n", sep = "")
+cat("Wrote plots:\n", paste0(" - ", pdfs, collapse = "\n"), "\n", sep = "")
+
+# ============================================================
+# VERSION 3 (Add-on): EXCLUDE NKT + MERGE naive into parent
+# - CD8_naive -> CD8
+# - CD4_naive -> CD4
+# - Recompute fractions within merged lineage2
+# - Legend excludes CD8_naive / CD4_naive / NKT by construction
+# ============================================================
+
+# --- 1) Build merged lineage2 views (exclude NKT) ---
+df_v3 <- df %>%
+  dplyr::mutate(
+    lineage2_v3 = dplyr::case_when(
+      lineage2 == "CD8_naive" ~ "CD8",
+      lineage2 == "CD4_naive" ~ "CD4",
+      TRUE ~ lineage2
+    )
+  ) %>%
+  dplyr::filter(lineage2_v3 != "NKT") %>%
+  dplyr::mutate(lineage2_v3 = stringr::str_squish(as.character(lineage2_v3)))
+
+# lineage levels for v3 (deterministic ordering, no naive, no NKT)
+lineage2_v3_levels <- c("Bcells", "CD4", "CD8")
+lineage2_v3_levels <- lineage2_v3_levels[lineage2_v3_levels %in% unique(df_v3$lineage2_v3)]
+if (length(lineage2_v3_levels) < 2) stop("Version 3: not enough lineage groups after merging/excluding NKT.")
+
+# --- 2) Terminal fractions within merged lineage2 ---
+terminal_v3 <- df_v3 %>%
+  dplyr::count(lineage2 = lineage2_v3, label = terminal_node, name = "n") %>%
+  dplyr::group_by(lineage2) %>%
+  dplyr::mutate(
+    denom = sum(n),
+    fractionPopulated = dplyr::if_else(denom > 0, n / denom, 0)
+  ) %>%
+  dplyr::ungroup()
+
+# Expand to full grid using EXISTING global label_union so positions match prior plots
+terminal_v3_full <- tidyr::crossing(
+  lineage2 = lineage2_v3_levels,
+  label = label_union
+) %>%
+  dplyr::left_join(terminal_v3, by = c("lineage2", "label")) %>%
+  dplyr::mutate(
+    n = tidyr::replace_na(n, 0L),
+    denom = tidyr::replace_na(denom, 0L),
+    fractionPopulated = tidyr::replace_na(fractionPopulated, 0)
+  ) %>%
+  dplyr::left_join(label_index, by = c("label" = "label")) %>%
+  dplyr::mutate(
+    lineage2 = factor(lineage2, levels = lineage2_v3_levels),
+    label    = factor(label, levels = label_union)
+  ) %>%
+  dplyr::arrange(lineage2, x_id)
+
+# --- 3) Modifier long table within merged lineage2 (drop blanks) ---
+mods_v3_long <- df_v3 %>%
+  dplyr::select(lineage2_v3, modifier_1, modifier_2) %>%
+  tidyr::pivot_longer(
+    cols = c(modifier_1, modifier_2),
+    names_to = "modifier_col",
+    values_to = "modifier_value"
+  ) %>%
+  dplyr::mutate(modifier_value = stringr::str_squish(as.character(modifier_value))) %>%
+  dplyr::filter(!is.na(modifier_value), modifier_value != "") %>%
+  dplyr::transmute(lineage2 = lineage2_v3, label = modifier_value)
+
+modifier_v3 <- mods_v3_long %>%
+  dplyr::count(lineage2, label, name = "n") %>%
+  dplyr::group_by(lineage2) %>%
+  dplyr::mutate(
+    denom = sum(n),
+    fractionPopulated = dplyr::if_else(denom > 0, n / denom, 0)
+  ) %>%
+  dplyr::ungroup()
+
+modifier_v3_full <- tidyr::crossing(
+  lineage2 = lineage2_v3_levels,
+  label = label_union
+) %>%
+  dplyr::left_join(modifier_v3, by = c("lineage2", "label")) %>%
+  dplyr::mutate(
+    n = tidyr::replace_na(n, 0L),
+    denom = tidyr::replace_na(denom, 0L),
+    fractionPopulated = tidyr::replace_na(fractionPopulated, 0)
+  ) %>%
+  dplyr::left_join(label_index, by = c("label" = "label")) %>%
+  dplyr::mutate(
+    lineage2 = factor(lineage2, levels = lineage2_v3_levels),
+    label    = factor(label, levels = label_union)
+  ) %>%
+  dplyr::arrange(lineage2, x_id)
+
+# --- 4) Color/offset maps restricted to v3 lineages (legend excludes naive + NKT automatically) ---
+lineage_colors_v3 <- lineage_colors[names(lineage_colors) %in% lineage2_v3_levels]
+offset_map_v3 <- make_offset_map(lineage2_v3_levels, epsilon = 0.08)
+
+# Override make_radar_plot call by passing v3 maps via temporary wrappers
+make_radar_plot_v3 <- function(df_long, title_text = "", labeled = TRUE, ymax, breaks_y) {
+
+  n_labels <- length(label_union)
+
+  d0 <- apply_offsets(df_long, offset_map = offset_map_v3) %>%
+    dplyr::arrange(lineage2, x_id)
+
+  d1 <- d0 %>%
+    dplyr::group_by(lineage2) %>%
+    dplyr::group_modify(function(.x, .g) {
+      off <- unname(offset_map_v3[as.character(.g$lineage2)])
+
+      start_pt <- .x[1, , drop = FALSE]
+      start_pt$x_id <- 0
+      start_pt$x_off <- 0 + off
+      start_pt$fractionPopulated <- 0
+
+      end_pt <- .x[1, , drop = FALSE]
+      end_pt$x_id <- n_labels + 1
+      end_pt$x_off <- (n_labels + 1) + off
+      end_pt$fractionPopulated <- 0
+
+      dplyr::bind_rows(start_pt, .x, end_pt)
+    }) %>%
+    dplyr::ungroup()
+
+  x_breaks <- label_index$x_id
+  x_labels <- as.character(label_index$label)
+
+  ggplot(d1, aes(x = x_off, y = fractionPopulated, group = lineage2, color = lineage2)) +
+    geom_path(linewidth = 0.7, alpha = 0.95, lineend = "round") +
+    coord_polar(start = pi/2, clip = "off") +
+    scale_color_manual(values = lineage_colors_v3, drop = FALSE) +
+    scale_y_continuous(
+      limits = c(0, ymax),
+      breaks = breaks_y,
+      labels = sprintf("%.2f", breaks_y),
+      expand = c(0, 0)
+    ) +
+    scale_x_continuous(
+      breaks = x_breaks,
+      labels = if (labeled) x_labels else rep("", length(x_labels)),
+      limits = c(0, n_labels + 1),
+      expand = c(0, 0)
+    ) +
+    (if (labeled) theme_labeled else theme_unlabeled) +
+    ggtitle(title_text)
+}
+
+
+
+# --- 5) Scale for v3: shared between terminal+modifier within this set only ---
+scale_v3 <- compute_scale(terminal_v3_full, modifier_v3_full, n_breaks = 5)
+
+# --- 6) Write v3 tables ---
+write.csv(
+  terminal_v3_full,
+  file.path(out_tables, "terminal_fractionPopulated_EXCLUDE_NKT_MERGE_NAIVE_INTO_PARENT.csv"),
+  row.names = FALSE
+)
+write.csv(
+  modifier_v3_full,
+  file.path(out_tables, "modifier_fractionPopulated_EXCLUDE_NKT_MERGE_NAIVE_INTO_PARENT.csv"),
+  row.names = FALSE
+)
+
+# --- 7) Export v3 plots (terminal+modifier × labeled/unlabeled) ---
+export_v3_one <- function(df_long, plot_kind, labeled) {
+  ttl <- paste0(plot_kind, " — EXCLUDE_NKT + MERGE_NAIVE")
+  p <- make_radar_plot_v3(
+    df_long,
+    title_text = ttl,
+    labeled = labeled,
+    ymax = scale_v3$ymax,
+    breaks_y = scale_v3$breaks
+  )
+
+  fname <- paste0(
+    "Radial_radar_", plot_kind, "_EXCLUDE_NKT_MERGE_NAIVE_",
+    if (labeled) "LABELED" else "UNLABELED",
+    ".pdf"
+  )
+  out_pdf <- file.path(out_plots, fname)
+
+  ggsave(
+    filename = out_pdf,
+    plot = p,
+    device = grDevices::cairo_pdf,
+    width = 8,
+    height = 8,
+    dpi = 300
+  )
+  out_pdf
+}
+
+pdfs_v3 <- c(
+  export_v3_one(terminal_v3_full, "TERMINAL", TRUE),
+  export_v3_one(terminal_v3_full, "TERMINAL", FALSE),
+  export_v3_one(modifier_v3_full, "MODIFIER", TRUE),
+  export_v3_one(modifier_v3_full, "MODIFIER", FALSE)
+)
+
+cat("\nVersion 3 (Exclude NKT + merge naive) wrote plots:\n",
+    paste0(" - ", pdfs_v3, collapse = "\n"), "\n", sep = "")
+
+
+```
+

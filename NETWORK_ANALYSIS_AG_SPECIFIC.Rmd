@@ -1,0 +1,577 @@
+---
+title: "NETWORK_ANALYSIS_AG_SPECIFIC"
+author: "Rebecca Gomez"
+date: "2026-02-24"
+output: html_document
+---
+
+```{r net_000_setup, message=FALSE}
+# ============================================================
+# NETWORK ANALYSIS (T3 spike; antigen_specific; CD4RO+ AIM)
+# - Build feature list from modifier hits + level1 (dedupe by exact subset string)
+# - Compute Spearman correlation matrices in TC and DS
+# - Repeat with Age regressed out (within-group residuals)
+# - Lambert-style validation: 10,000 label shuffles testing global DS-vs-TC differential correlation
+#
+# Outputs:
+#   <out_root>/tables/*.csv
+#   <out_root>/plots/*.pdf
+#   <out_root>/logs/*.txt
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(stringr)
+  library(ggplot2)
+  library(scales)
+  library(readxl)
+})
+
+# ---------------------------
+# Paths
+# ---------------------------
+rdata_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/CD4RO+.Rdata"
+
+mod_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/antigen_specific_T3_spike/modifierAnalysis/CD4RO+_antigen_specific_T3_spike_modifierAnalysis.xlsx"
+lvl1_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Flow/DS vs TC/CD4RO+/antigen_specific_T3_spike/level1/CD4RO+_antigen_specific_T3_spike_level1.xlsx"
+
+out_root <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Feb_2026/network_analysis"
+out_tbl  <- file.path(out_root, "tables")
+out_plt  <- file.path(out_root, "plots")
+out_log  <- file.path(out_root, "logs")
+dir.create(out_tbl, showWarnings = FALSE, recursive = TRUE)
+dir.create(out_plt, showWarnings = FALSE, recursive = TRUE)
+dir.create(out_log, showWarnings = FALSE, recursive = TRUE)
+
+# ---------------------------
+# Lightweight plot theme + PDF saver
+# ---------------------------
+base_size <- 8
+axis_lw   <- 0.20
+
+theme_paper <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black")
+  )
+
+ggsave_pdf <- function(path, plot, w=10.5, h=9.0) {
+  ggsave(filename = path, plot = plot, width = w, height = h, device = cairo_pdf, limitsize = FALSE)
+}
+
+# ---------------------------
+# Small helpers (NO regex matching rules used for feature identity)
+# ---------------------------
+upper_long <- function(Cmat) {
+  stopifnot(nrow(Cmat) == ncol(Cmat))
+  feats <- rownames(Cmat)
+  idx <- which(upper.tri(Cmat, diag = FALSE), arr.ind = TRUE)
+  tibble(
+    subset_1 = feats[idx[,1]],
+    subset_2 = feats[idx[,2]],
+    r = as.numeric(Cmat[idx])
+  )
+}
+
+summ_dist <- function(L) {
+  tibble(
+    n_pairs = nrow(L),
+    mean_r  = mean(L$r, na.rm = TRUE),
+    median_r= median(L$r, na.rm = TRUE),
+    sd_r    = sd(L$r, na.rm = TRUE),
+    p10     = quantile(L$r, 0.10, na.rm = TRUE),
+    p25     = quantile(L$r, 0.25, na.rm = TRUE),
+    p75     = quantile(L$r, 0.75, na.rm = TRUE),
+    p90     = quantile(L$r, 0.90, na.rm = TRUE),
+    frac_abs_ge_0.5  = mean(abs(L$r) >= 0.5, na.rm = TRUE),
+    frac_abs_ge_0.75 = mean(abs(L$r) >= 0.75, na.rm = TRUE)
+  )
+}
+
+per_feat_stats <- function(Cmat) {
+  feats <- rownames(Cmat)
+  purrr::map_dfr(feats, function(f) {
+    rv <- Cmat[f, feats]
+    rv <- rv[feats != f]
+    tibble(
+      subset = f,
+      mean_abs_r = mean(abs(rv), na.rm = TRUE),
+      max_abs_r  = max(abs(rv), na.rm = TRUE),
+      frac_abs_ge_0.5  = mean(abs(rv) >= 0.5, na.rm = TRUE),
+      frac_abs_ge_0.75 = mean(abs(rv) >= 0.75, na.rm = TRUE),
+      mean_r = mean(rv, na.rm = TRUE),
+      median_r = median(rv, na.rm = TRUE)
+    )
+  }) %>% arrange(desc(mean_abs_r))
+}
+
+mat_to_long <- function(Cmat, feats_order = rownames(Cmat)) {
+  Cmat <- Cmat[feats_order, feats_order, drop = FALSE]
+  feats <- feats_order
+  tidyr::expand_grid(subset_x = feats, subset_y = feats) %>%
+    mutate(
+      r = as.numeric(Cmat[cbind(match(subset_x, feats), match(subset_y, feats))]),
+      subset_x = factor(subset_x, levels = feats),
+      subset_y = factor(subset_y, levels = rev(feats))
+    )
+}
+
+residualize_by_age <- function(M_feat_x_samp, Age_vec) {
+  # M_feat_x_samp: features x samples numeric matrix
+  stopifnot(ncol(M_feat_x_samp) == length(Age_vec))
+  Age_vec <- as.numeric(Age_vec)
+
+  out <- M_feat_x_samp
+  for (i in seq_len(nrow(M_feat_x_samp))) {
+    y <- as.numeric(M_feat_x_samp[i, ])
+    ok <- is.finite(y) & is.finite(Age_vec)
+
+    # too few points => NA residuals (keeps downstream honest)
+    if (sum(ok) < 10) {
+      out[i, ] <- NA_real_
+      next
+    }
+
+    fit <- lm(y[ok] ~ Age_vec[ok])
+    pred <- rep(NA_real_, length(y))
+    pred[ok] <- as.numeric(predict(fit, newdata = data.frame(Age_vec = Age_vec[ok])))
+    out[i, ] <- y - pred
+  }
+  out
+}
+```
+
+
+```{r net_010_load_rdata_and_build_pct_matrix, message=FALSE}
+# ============================================================
+# Load matrices from Rdata, build pctParent numeric matrix,
+# and enforce antigen_specific compartment via matrices$nodes
+# ============================================================
+
+e <- new.env(parent = emptyenv())
+load(rdata_fp, envir = e)
+stopifnot(exists("matrices", envir = e, inherits = FALSE))
+matrices <- get("matrices", envir = e)
+
+stopifnot(all(c("pctParent","nodes","design") %in% names(matrices)))
+pct_df <- matrices$pctParent
+nodes  <- matrices$nodes
+design <- matrices$design
+
+# pctParent is a data.frame with rownames = subsets, columns = sampleName
+stopifnot(is.data.frame(pct_df))
+stopifnot(!is.null(rownames(pct_df)))
+stopifnot(!is.null(colnames(pct_df)))
+
+# Coerce to numeric matrix (feature x sample)
+P0 <- as.matrix(pct_df)
+storage.mode(P0) <- "double"
+
+# Map rownames (subset strings) to nodes to enforce antigen_specific compartment
+stopifnot("compartment" %in% names(nodes))
+# nodes rownames are often subset IDs; if not, we fall back to a column match
+nodes_rn <- rownames(nodes)
+
+if (!is.null(nodes_rn) && all(rownames(P0) %in% nodes_rn)) {
+  comp_vec <- nodes[rownames(P0), "compartment"]
+} else if ("subset" %in% names(nodes) && all(rownames(P0) %in% nodes$subset)) {
+  comp_vec <- nodes$compartment[match(rownames(P0), nodes$subset)]
+} else {
+  stop("Cannot map pctParent rownames to nodes to apply compartment filter. Need node identifier column/rownames.")
+}
+
+keep_rows_antigen <- !is.na(comp_vec) & (as.character(comp_vec) == "antigen_specific")
+P_antigen <- P0[keep_rows_antigen, , drop = FALSE]
+
+cat("pctParent dims (all):      ", paste(dim(P0), collapse=" x "), "\n")
+cat("pctParent dims (antigen):  ", paste(dim(P_antigen), collapse=" x "), "\n")
+
+# Value range check (now valid)
+rng <- range(as.numeric(P_antigen[is.finite(P_antigen)]), na.rm = TRUE)
+cat("pctParent antigen_specific numeric range:", paste(rng, collapse=" to "), "\n")
+
+# Confirm design keys exist
+stopifnot(all(c("sampleName","patientType","ageAtDraw","timePoint","conditionLong") %in% names(design)))
+
+# Save a quick log snapshot (safe sink pattern)
+log_fp <- file.path(out_log, "inspect_postfix_antigen_specific.txt")
+sink(log_fp)
+on.exit(sink(), add = TRUE)
+cat("dim(P0):", paste(dim(P0), collapse=" x "), "\n")
+cat("dim(P_antigen):", paste(dim(P_antigen), collapse=" x "), "\n")
+cat("range(P_antigen finite):", paste(rng, collapse=" to "), "\n")
+cat("\nunique(design$timePoint):\n"); print(unique(design$timePoint))
+cat("\nunique(design$conditionLong):\n"); print(unique(design$conditionLong))
+cat("\nunique(design$patientType):\n"); print(unique(design$patientType))
+cat("\nunique(nodes$compartment):\n"); print(unique(nodes$compartment))
+```
+
+
+```{r net_020_load_feature_tables_build_lists, message=FALSE}
+# ============================================================
+# Load modifier hits + level1, filter FDR<0.05, dedupe by exact subset string,
+# then build group-specific feature sets using count thresholds.
+# ============================================================
+
+pick_fdr_col <- function(df) {
+  f <- intersect(c("fdr", "FDR"), names(df))
+  if (length(f) == 0) stop("No FDR column found. Expected one of: fdr, FDR. Have: ", paste(names(df), collapse=" | "))
+  f[1]
+}
+
+# ---- read modifier hits tab ----
+mod_tab <- "DS vs TC hits"
+mod0 <- readxl::read_xlsx(mod_fp, sheet = mod_tab)
+
+stopifnot("subset" %in% names(mod0))
+fdr_col_mod <- pick_fdr_col(mod0)
+
+mod <- mod0 %>%
+  transmute(
+    subset = as.character(.data$subset),
+    fdr = as.numeric(.data[[fdr_col_mod]]),
+    medianCountsControl = as.numeric(.data$medianCountsControl),
+    medianCountsStudy   = as.numeric(.data$medianCountsStudy),
+    source = "modifier"
+  )
+
+# ---- read level1 ----
+lvl0 <- readxl::read_xlsx(lvl1_fp)
+
+stopifnot("subset" %in% names(lvl0))
+fdr_col_lvl <- pick_fdr_col(lvl0)
+
+lvl <- lvl0 %>%
+  transmute(
+    subset = as.character(.data$subset),
+    fdr = as.numeric(.data[[fdr_col_lvl]]),
+    medianCountsControl = as.numeric(.data$medianCountsControl),
+    medianCountsStudy   = as.numeric(.data$medianCountsStudy),
+    source = "level1"
+  )
+
+# ---- combine + filter FDR ----
+hits_all <- bind_rows(mod, lvl) %>%
+  dplyr::filter(is.finite(fdr), fdr < 0.05) %>%
+  dplyr::filter(!is.na(subset), subset != "")
+
+# ---- dedupe by exact subset string across the two tables (keep first) ----
+hits_dedup <- hits_all %>%
+  arrange(source) %>%               # deterministic; doesn't matter which you keep
+  distinct(subset, .keep_all = TRUE)
+
+# ---- enforce that subsets exist in antigen_specific pctParent rownames ----
+subsets_in_data <- rownames(P_antigen)
+hits_dedup <- hits_dedup %>%
+  mutate(in_pctParent_antigen = subset %in% subsets_in_data)
+
+# ---- group-specific feature sets (your thresholds) ----
+hits_TC <- hits_dedup %>%
+  dplyr::filter(in_pctParent_antigen) %>%
+  dplyr::filter(is.finite(medianCountsControl), medianCountsControl >= 10)
+
+hits_DS <- hits_dedup %>%
+  dplyr::filter(in_pctParent_antigen) %>%
+  dplyr::filter(is.finite(medianCountsStudy), medianCountsStudy >= 10)
+
+cat("Feature candidates (FDR<0.05, dedup):", nrow(hits_dedup), "\n")
+cat("TC features (add medianCountsControl>=10):", nrow(hits_TC), "\n")
+cat("DS features (add medianCountsStudy>=10):", nrow(hits_DS), "\n")
+
+# Audit exports
+write_csv(hits_dedup, file.path(out_tbl, "T3spike_featureHits_FDRlt0.05_dedup_across_tables.csv"))
+write_csv(hits_TC,    file.path(out_tbl, "T3spike_features_used_for_TC_corr.csv"))
+write_csv(hits_DS,    file.path(out_tbl, "T3spike_features_used_for_DS_corr.csv"))
+```
+
+
+```{r net_030_filter_samples_T3_spike_and_split_groups, message=FALSE}
+# ============================================================
+# Filter design to T3 + spike, align to pctParent columns,
+# split into TC and DS, and build feature x sample matrices.
+# ============================================================
+
+# Filter design to T3 + spike; ignore NA patientType/internal controls
+D0 <- design %>%
+  dplyr::filter(!is.na(patientType)) %>%
+  dplyr::filter(timePoint == "T3") %>%
+  dplyr::filter(conditionLong == "spike") %>%
+  transmute(
+    sampleName = as.character(sampleName),
+    patientType = as.character(patientType),
+    ageAtDraw = suppressWarnings(as.numeric(ageAtDraw))
+  )
+
+# Align to pctParent columns
+samples_all <- colnames(P_antigen)
+D <- D0 %>%
+  dplyr::filter(sampleName %in% samples_all) %>%
+  distinct(sampleName, .keep_all = TRUE) %>%
+  arrange(match(sampleName, samples_all))
+
+stopifnot(all(D$sampleName %in% samples_all))
+
+# Map patientType to DS/TC labels
+D <- D %>%
+  mutate(Group = dplyr::case_when(
+    patientType == "Down Syndrome" ~ "DS",
+    patientType == "Control"       ~ "TC",
+    TRUE                           ~ NA_character_
+  )) %>%
+  dplyr::filter(!is.na(Group))
+
+# Subset pctParent to T3 spike samples only (keeps antigen_specific rows)
+P_T3spike <- P_antigen[, D$sampleName, drop = FALSE]
+stopifnot(identical(colnames(P_T3spike), D$sampleName))
+
+# Group sample vectors
+s_TC <- D$sampleName[D$Group == "TC"]
+s_DS <- D$sampleName[D$Group == "DS"]
+
+cat("T3 spike samples: total=", nrow(D), " | TC=", length(s_TC), " | DS=", length(s_DS), "\n")
+
+# Build feature matrices using group-specific feature sets
+feat_TC <- hits_TC$subset
+feat_DS <- hits_DS$subset
+
+M_TC <- P_T3spike[feat_TC, s_TC, drop = FALSE]
+M_DS <- P_T3spike[feat_DS, s_DS, drop = FALSE]
+
+# Age vectors aligned to matrix columns
+Age_TC <- D$ageAtDraw[match(colnames(M_TC), D$sampleName)]
+Age_DS <- D$ageAtDraw[match(colnames(M_DS), D$sampleName)]
+
+# Sanity checks
+stopifnot(all(is.finite(Age_TC) | is.na(Age_TC)))
+stopifnot(all(is.finite(Age_DS) | is.na(Age_DS)))
+
+cat("M_TC dim:", paste(dim(M_TC), collapse=" x "), "\n")
+cat("M_DS dim:", paste(dim(M_DS), collapse=" x "), "\n")
+
+# Export sample roster used (auditable)
+write_csv(D, file.path(out_tbl, "T3spike_design_samples_used.csv"))
+```
+
+
+
+```{r net_040_corr_tables_and_heatmaps_per_group, message=FALSE}
+# ============================================================
+# For TC and DS separately:
+#   - Spearman correlation on raw pctParent
+#   - Spearman correlation on residuals after regressing Age
+#   - write tables + heatmaps
+# ============================================================
+
+run_corr_pack <- function(M_feat_x_samp, Age_vec, group_label, tag_prefix) {
+  # Complete-case across features? No: allow pairwise (as in your prior template).
+  # But we will drop features with all-NA or constant values to avoid cor() warnings.
+  feats <- rownames(M_feat_x_samp)
+
+  # Drop features with <10 finite values or zero variance (within group)
+  keep_feat <- vapply(seq_len(nrow(M_feat_x_samp)), function(i) {
+    y <- as.numeric(M_feat_x_samp[i, ])
+    ok <- is.finite(y)
+    if (sum(ok) < 10) return(FALSE)
+    stats::sd(y[ok]) > 0
+  }, logical(1))
+
+  M1 <- M_feat_x_samp[keep_feat, , drop = FALSE]
+  cat(group_label, "kept features:", nrow(M1), "/", nrow(M_feat_x_samp), "\n")
+
+  # RAW Spearman
+  C_raw <- cor(t(M1), use = "pairwise.complete.obs", method = "spearman")
+  L_raw <- upper_long(C_raw)
+  dist_raw <- summ_dist(L_raw) %>% mutate(group = group_label, method = "spearman_raw")
+  feat_raw <- per_feat_stats(C_raw) %>% mutate(group = group_label, method = "spearman_raw")
+
+  # Age residualization within group (only age)
+  M_res <- residualize_by_age(M1, Age_vec)
+  C_res <- cor(t(M_res), use = "pairwise.complete.obs", method = "spearman")
+  L_res <- upper_long(C_res)
+  dist_res <- summ_dist(L_res) %>% mutate(group = group_label, method = "spearman_residualAge")
+  feat_res <- per_feat_stats(C_res) %>% mutate(group = group_label, method = "spearman_residualAge")
+
+  # Ordering (cluster on raw for both plots so blocks align)
+  hc  <- hclust(as.dist(1 - C_raw), method = "complete")
+  ord <- rownames(C_raw)[hc$order]
+
+  # Heatmaps
+  df_raw <- mat_to_long(C_raw, ord)
+  df_res <- mat_to_long(C_res, ord)
+
+  p_raw <- ggplot(df_raw, aes(x = subset_x, y = subset_y, fill = r)) +
+    geom_tile() +
+    scale_fill_gradient2(midpoint = 0, limits = c(-1, 1), oob = scales::squish,
+                         low = "#3B4CC0", mid = "white", high = "#B40426",
+                         name = expression(rho)) +
+    labs(
+      title = paste0(group_label, " @ T3 spike: feature–feature correlation (Spearman on pctParent)"),
+      subtitle = "Ordered by hierarchical clustering on 1 − ρ (raw)",
+      x = NULL, y = NULL
+    ) +
+    theme_paper +
+    theme(
+      axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.2),
+      axis.text.y = element_text(size = 5.2)
+    )
+
+  p_res <- ggplot(df_res, aes(x = subset_x, y = subset_y, fill = r)) +
+    geom_tile() +
+    scale_fill_gradient2(midpoint = 0, limits = c(-1, 1), oob = scales::squish,
+                         low = "#3B4CC0", mid = "white", high = "#B40426",
+                         name = expression(rho)) +
+    labs(
+      title = paste0(group_label, " @ T3 spike: residual correlation after Age regression"),
+      subtitle = "Each feature residualized by lm(feature ~ ageAtDraw); Spearman ρ on residuals; same ordering as raw",
+      x = NULL, y = NULL
+    ) +
+    theme_paper +
+    theme(
+      axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 5.2),
+      axis.text.y = element_text(size = 5.2)
+    )
+
+  # Write tables
+  write_csv(dist_raw, file.path(out_tbl, paste0(tag_prefix, "_CorrDist_spearman_raw.csv")))
+  write_csv(L_raw %>% mutate(group = group_label, method = "spearman_raw"),
+            file.path(out_tbl, paste0(tag_prefix, "_CorrPairs_spearman_raw_upperTriangle.csv")))
+  write_csv(feat_raw, file.path(out_tbl, paste0(tag_prefix, "_CorrPerFeature_spearman_raw.csv")))
+
+  write_csv(dist_res, file.path(out_tbl, paste0(tag_prefix, "_CorrDist_spearman_residualAge.csv")))
+  write_csv(L_res %>% mutate(group = group_label, method = "spearman_residualAge"),
+            file.path(out_tbl, paste0(tag_prefix, "_CorrPairs_spearman_residualAge_upperTriangle.csv")))
+  write_csv(feat_res, file.path(out_tbl, paste0(tag_prefix, "_CorrPerFeature_spearman_residualAge.csv")))
+
+  # Save plots
+  ggsave_pdf(file.path(out_plt, paste0(tag_prefix, "_Heatmap_spearman_raw.pdf")), p_raw, w = 10.5, h = 9.0)
+  ggsave_pdf(file.path(out_plt, paste0(tag_prefix, "_Heatmap_spearman_residualAge.pdf")), p_res, w = 10.5, h = 9.0)
+
+  # Return objects needed later (permutation uses raw correlations)
+  list(C_raw = C_raw, ord = ord, kept_features = rownames(M1))
+}
+
+# Run TC and DS packs
+pack_TC <- run_corr_pack(M_TC, Age_TC, group_label = "TC", tag_prefix = "TC_T3spike")
+pack_DS <- run_corr_pack(M_DS, Age_DS, group_label = "DS", tag_prefix = "DS_T3spike")
+```
+
+
+```{r net_050_permutation_global_differential_correlation, message=FALSE}
+# ============================================================
+# Lambert-style validation:
+#   Global DS-vs-TC differential correlation across all feature pairs
+#   using 10,000 label shuffles with fixed n_DS / n_TC.
+#
+# IMPORTANT:
+#   This requires the SAME feature set in both groups.
+#   We'll use the INTERSECTION of features kept in both pack_TC and pack_DS
+#   (after dropping low-variance/low-n features).
+# ============================================================
+
+set.seed(1)
+
+# Shared features so delta correlation is well-defined
+shared_feats <- intersect(pack_TC$kept_features, pack_DS$kept_features)
+cat("Shared features for permutation test:", length(shared_feats), "\n")
+
+if (length(shared_feats) < 5) {
+  stop("Too few shared features to run DS-vs-TC differential correlation permutation test.")
+}
+
+# Build combined matrix for shared features across ALL T3 spike samples
+# (still antigen_specific rows, T3 spike cols)
+M_all <- P_T3spike[shared_feats, D$sampleName, drop = FALSE]
+
+# Identify original group assignments
+grp <- D$Group
+names(grp) <- D$sampleName
+
+# Sanity
+stopifnot(all(colnames(M_all) == D$sampleName))
+
+n_TC <- sum(grp == "TC")
+n_DS <- sum(grp == "DS")
+cat("Permutation: n_TC=", n_TC, " n_DS=", n_DS, "\n")
+
+# Statistic: mean absolute difference in Spearman correlations over upper triangle
+delta_stat <- function(C1, C2) {
+  # mean(|C1 - C2|) over upper triangle (excludes diag)
+  idx <- upper.tri(C1, diag = FALSE)
+  mean(abs(C1[idx] - C2[idx]), na.rm = TRUE)
+}
+
+# Observed
+C_TC_obs <- cor(t(M_all[, grp == "TC", drop = FALSE]), use = "pairwise.complete.obs", method = "spearman")
+C_DS_obs <- cor(t(M_all[, grp == "DS", drop = FALSE]), use = "pairwise.complete.obs", method = "spearman")
+stat_obs <- delta_stat(C_DS_obs, C_TC_obs)
+cat("Observed mean(|Δρ|):", stat_obs, "\n")
+
+# Permutations
+B <- 10000
+stats_perm <- numeric(B)
+
+samp_names <- colnames(M_all)
+
+for (b in seq_len(B)) {
+  perm <- sample(grp)  # shuffles labels, preserves counts
+  C_TC <- cor(t(M_all[, perm == "TC", drop = FALSE]), use = "pairwise.complete.obs", method = "spearman")
+  C_DS <- cor(t(M_all[, perm == "DS", drop = FALSE]), use = "pairwise.complete.obs", method = "spearman")
+  stats_perm[b] <- delta_stat(C_DS, C_TC)
+}
+
+p_emp <- mean(stats_perm >= stat_obs)
+cat("Empirical p-value (perm >= obs):", p_emp, "\n")
+
+# Export permutation results
+perm_tbl <- tibble(
+  stat_obs = stat_obs,
+  p_empirical = p_emp,
+  B = B,
+  n_TC = n_TC,
+  n_DS = n_DS,
+  n_features = length(shared_feats)
+)
+write_csv(perm_tbl, file.path(out_tbl, "Permutation_globalDifferentialCorrelation_summary.csv"))
+
+write_csv(tibble(stat_perm = stats_perm),
+          file.path(out_tbl, "Permutation_globalDifferentialCorrelation_nullStats.csv"))
+
+# Plot null distribution with observed line
+p_perm <- ggplot(tibble(stat = stats_perm), aes(x = stat)) +
+  geom_histogram(bins = 50, color = "black", fill = "grey75") +
+  geom_vline(xintercept = stat_obs, linewidth = 0.6) +
+  labs(
+    title = "Permutation null: global DS–TC differential correlation (T3 spike; shared features)",
+    subtitle = paste0("Statistic = mean(|ρ_DS − ρ_TC|) over feature pairs; B=", B,
+                      "; observed=", signif(stat_obs, 3),
+                      "; empirical p=", signif(p_emp, 3)),
+    x = "mean(|Δρ|)",
+    y = "Count"
+  ) +
+  theme_paper
+
+ggsave_pdf(file.path(out_plt, "Permutation_globalDifferentialCorrelation_nullHistogram.pdf"), p_perm, w = 7.0, h = 5.0)
+```
+
+
+```{r net_060_done, message=FALSE}
+message("DONE.")
+message("Tables: ", out_tbl)
+message("Plots : ", out_plt)
+message("Logs  : ", out_log)
+```
+
+
+
+## Two notes (so you don’t get PI-sniped)
+
+1) **Permutation test requires the same feature set in both groups.**  
+So I used the **intersection** of “kept” features after basic QC (enough data + nonzero variance). That’s the cleanest way to make Δρ well-defined.
+
+2) The permutation statistic I chose is the simplest Lambert-like global test:  
+**mean(|ρ_DS − ρ_TC|)** across all feature pairs.  
+If you want a more “edge-based” version (e.g., fraction of pairs with |Δρ|>0.5, or sign flips), we can add it later — but this one is defensible, interpretable, and stable.
+

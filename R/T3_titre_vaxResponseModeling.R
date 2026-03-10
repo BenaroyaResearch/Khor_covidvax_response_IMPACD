@@ -549,11 +549,3 @@ if (!is.na(sig_fp)) {
 
 message("Titre model + Snippets complete → ", clock_dir)
 
-
-
-
-
-
-
-
-

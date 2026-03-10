@@ -1044,134 +1044,6 @@ ggsave("/Users/rgomez/Khor_covidvax_response_IMPACD/plots_RG_2025_05/manu/scaled
 
 ```{r calculate Global B cell pca}
 
-# load("/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/Bcells_non-PB.Rdata")  # loads "matrices"
-# 
-# #rename matrices then remove matrices from environment
-# nonPB_Bcells<-matrices
-# remove(matrices)
-# 
-# # --- inputs ---
-# obj    <- nonPB_Bcells
-# pp_mat <- obj$pctParent                 # rows = subsets, cols = sampleName
-# design <- obj$design
-# nodes  <- obj$nodes
-# 
-# # --- 1) FEATURE SET: GLOBAL only ∩ B cells/non-PB ---
-# subsets_keep <- nodes %>%
-#   dplyr::filter(compartment %in% c("global")) %>%
-#   dplyr::filter(grepl("B cells/non-PB", path, fixed = TRUE)) %>%
-#   dplyr::pull(subset) %>% unique()
-# 
-# subsets_keep <- intersect(subsets_keep, rownames(pp_mat))
-# stopifnot(length(subsets_keep) >= 2)
-# 
-# # --- 2) MATCH SAMPLES ROBUSTLY (character, trimmed) ---
-# design_min <- design %>%
-#   dplyr::mutate(
-#     sampleName  = trimws(as.character(sampleName)),
-#     patientType = ifelse(grepl("^Down", patientType, ignore.case = TRUE), "DS", "TC"),
-#     timePoint   = factor(timePoint, levels = c("T1","T2","T3"))
-#   ) %>%
-#   dplyr::select(sampleName, timePoint, patientType)
-# 
-# mat_samples <- trimws(colnames(pp_mat))
-# samps <- mat_samples[mat_samples %in% design_min$sampleName]
-# stopifnot(length(samps) >= 10)
-# design_min <- design_min %>% dplyr::filter(sampleName %in% samps)
-# 
-# # --- 3) DROP FEATURES WITH ANY NA (fallback ≤10% NA + median-impute) ---
-# M <- pp_mat[subsets_keep, samps, drop = FALSE]
-# keep_feat <- rowSums(is.na(M)) == 0
-# 
-# if (sum(keep_feat) < 2) {
-#   ok10 <- rowMeans(is.na(M)) <= 0.10
-#   M    <- M[ok10, , drop = FALSE]
-#   for (i in seq_len(nrow(M))) {
-#     v <- M[i, ]; m <- stats::median(v, na.rm = TRUE)
-#     if (is.finite(m)) v[is.na(v)] <- m
-#     M[i, ] <- v
-#   }
-# } else {
-#   M <- M[keep_feat, , drop = FALSE]
-# }
-# stopifnot(nrow(M) >= 2)
-# 
-# # --- 4) PCA on samples × features (centered, scaled) ---
-# X_mat <- t(M)  # samples × features
-# 
-# # NEW: drop zero-variance features to allow scaling
-# sds <- apply(X_mat, 2, sd, na.rm = TRUE)
-# X_mat <- X_mat[, is.finite(sds) & sds > 0, drop = FALSE]
-# 
-# rank_k <- min(20, ncol(X_mat))  # recompute after filtering
-# stopifnot(ncol(X_mat) >= 2)
-# 
-# pca_B_global_nonPB <- prcomp(X_mat, center = TRUE, scale. = TRUE, rank. = rank_k)
-# 
-# 
-# # variance labels
-# var_exp <- (pca_B_global_nonPB$sdev^2) / sum(pca_B_global_nonPB$sdev^2)
-# pcaLabels_B_global <- c(
-#   paste0("PC1 (", sprintf("%.1f", 100 * var_exp[1]), "%)"),
-#   paste0("PC2 (", sprintf("%.1f", 100 * var_exp[2]), "%)")
-# )
-# 
-# # --- 5) SCORES + METADATA (for plotting) ---
-# scores12 <- as.data.frame(pca_B_global_nonPB$x[, 1:2, drop = FALSE])
-# colnames(scores12) <- c("PC1","PC2")
-# pcaData_B_global_nonPB <- tibble::rownames_to_column(scores12, "sampleName") %>%
-#   dplyr::inner_join(design_min, by = "sampleName") %>%
-#   dplyr::mutate(patientType = factor(patientType, levels = c("TC","DS"))) %>%
-#   dplyr::transmute(ALId = sampleName, timePoint, patientType, PC1, PC2)
-# 
-# message("Features kept after numeric+impute: ", nrow(M), " | Samples: ", ncol(M))
-# 
-# # (optional) quick counts to confirm balance
-#  pcaData_B_global_nonPB %>% count(timePoint, patientType)
-# 
-# # --- 7) EXPORTS: scores (all PCs), loadings (all PCs), variance, top-N; and the plot ---
-# out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/tables_RG_2025_05/Flow/Bcells/PCA"
-# dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
-# 
-# ## 7a) Scores (ALL PCs) + metadata
-# scores_all <- as.data.frame(pca_B_global_nonPB$x) %>%
-#   tibble::rownames_to_column("sampleName") %>%
-#   dplyr::left_join(design_min, by = "sampleName") %>%
-#   dplyr::relocate(sampleName, timePoint, patientType)
-# write.csv(scores_all, file.path(out_dir, "Bcells_nonPB_GLOBAL_PCA_scores_allPCs_10pct_scaled.csv"), row.names = FALSE)
-# 
-# ## 7b) Loadings (ALL PCs) for every subset/feature
-# loadings_all <- as.data.frame(pca_B_global_nonPB$rotation) %>%
-#   tibble::rownames_to_column("subset")
-# write.csv(loadings_all, file.path(out_dir, "Bcells_nonPB_GLOBAL_PCA_loadings_allPCs_10pct_scaled.csv"), row.names = FALSE)
-# 
-# ## 7c) Variance explained per PC
-# var_df <- data.frame(
-#   PC = paste0("PC", seq_along(pca_B_global_nonPB$sdev)),
-#   sdev = pca_B_global_nonPB$sdev,
-#   variance = (pca_B_global_nonPB$sdev^2),
-#   prop_variance = (pca_B_global_nonPB$sdev^2) / sum(pca_B_global_nonPB$sdev^2)
-# )
-# write.csv(var_df, file.path(out_dir, "Bcells_nonPB_GLOBAL_PCA_variance_explained_10pct_scaled.csv"), row.names = FALSE)
-# 
-# ## 7d) Top-N drivers per PC (ranked by |loading|)
-# topN <- 30
-# loadings_long <- loadings_all %>%
-#   tidyr::pivot_longer(cols = dplyr::starts_with("PC"), names_to = "PC", values_to = "loading") %>%
-#   dplyr::mutate(abs_loading = abs(loading)) %>%
-#   dplyr::group_by(PC) %>%
-#   dplyr::slice_max(abs_loading, n = topN, with_ties = FALSE) %>%
-#   dplyr::arrange(PC, dplyr::desc(abs_loading)) %>%
-#   dplyr::ungroup()
-# write.csv(loadings_long, file.path(out_dir, sprintf("Bcells_nonPB_GLOBAL_PCA_top%d_loadings_10pct_scaled.csv", topN)), row.names = FALSE)
-
-
-
-
-## ============================
-## GLOBAL B-cell PCA (new object build)
-## ============================
-
 ## ============================
 ## GLOBAL B-cell PCA (new object build, fixed ID mapping)
 ## ============================
@@ -1521,8 +1393,6 @@ meta_B_antigen <- design_min
 X_mat <- X_mat_B_antigen
 meta  <- meta_B_antigen
 pca   <- pca_B_antigen
-
-
 
 ```
 
@@ -4517,3 +4387,1446 @@ message("Done. All tables + plots exported to: ", out_dir)
 
 
 ```
+
+# AIM++ naive frequency calcs (RG 08 Enero 2026)
+
+```{r figure3_naive_AIMpp_setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(readr)
+
+# ---- Colors + order ----
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+# ---- I/O ----
+in_file <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/naive_CD4_AIMpp.Rdata"
+
+out_dir <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/Figure_3/AIM_naive"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# ---- Load ----
+load(in_file)  # loads "matrices"
+stopifnot(exists("matrices"))
+
+obj <- matrices
+rm(matrices)
+
+stopifnot(all(c("pctParent","nodes","design") %in% names(obj)))
+
+nodes  <- obj$nodes
+design <- obj$design
+pp_mat <- obj$pctParent
+
+```
+
+
+```{r figure3_naive_AIMpp_extract_root, message=FALSE, warning=FALSE}
+# ---- Identify the ROOT AIM++ population in this object ----
+# Root is where: rootPath == "naive_CD4_AIM++" and pathInCompartment == "" (or NA)
+root_node <- nodes %>%
+  dplyr::filter(rootPath == "naive_CD4_AIM++") %>%
+  dplyr::mutate(pathInCompartment = dplyr::coalesce(pathInCompartment, "")) %>%
+  dplyr::filter(pathInCompartment == "")
+
+stopifnot(nrow(root_node) >= 1)
+
+# If multiple match (rare), enforce uniqueness by subset name
+root_subset <- unique(root_node$subset)
+stopifnot(length(root_subset) == 1)
+
+# Safety: ensure row exists in pctParent matrix
+stopifnot(root_subset %in% rownames(pp_mat))
+
+# ---- Pull pctParent for root subset, long format ----
+pp_long <- pp_mat[root_subset, , drop = FALSE] %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("subset") %>%
+  tidyr::pivot_longer(-subset, names_to = "fcsName", values_to = "pctParent")
+
+clean_fcs <- function(x) {
+  x <- as.character(x)
+  x <- trimws(x)
+  sub("\\.fcs$", "", x, ignore.case = TRUE)
+}
+
+pp_long2 <- pp_long %>% mutate(fcsKey = clean_fcs(fcsName))
+design2  <- design  %>% mutate(fcsKey = clean_fcs(fcsName))
+
+needed <- c("fcsKey","khorLabId","patientType","conditionLong","timePoint","control")
+stopifnot(all(needed %in% colnames(design2)))
+
+df0 <- pp_long2 %>%
+  inner_join(design2 %>% select(all_of(needed)), by = "fcsKey") %>%
+  dplyr::filter(control == FALSE) %>%
+  dplyr::filter(conditionLong %in% c("DMSO","spike"),
+         timePoint %in% c("T1","T2","T3")) %>%
+  mutate(
+    studyGroup = ifelse(grepl("^Down", patientType, ignore.case = TRUE), "DS", "TC"),
+    studyGroup = factor(studyGroup, levels = c("TC","DS")),
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3")),
+    conditionLong = factor(conditionLong, levels = c("DMSO","spike"))
+  )
+
+# ---- Collapse to one value per donor × timePoint × condition (per your "per subject" plots) ----
+df <- df0 %>%
+  group_by(khorLabId, studyGroup, timePoint, conditionLong, subset) %>%
+  summarise(pctParent = median(pctParent, na.rm = TRUE), .groups = "drop")
+
+# Export the raw per-subject table
+raw_tbl_path <- file.path(out_dir, "naive_CD4_AIMpp_rawPctParent_naiveDenominator_figure_3.csv")
+readr::write_csv(df, raw_tbl_path)
+```
+
+
+```{r figure3_naive_AIMpp_normalize_spike_minus_dmso, message=FALSE, warning=FALSE}
+# ---- Compute Spike − DMSO per donor × timePoint ----
+dm <- df %>%
+  dplyr::filter(conditionLong == "DMSO") %>%
+  select(khorLabId, timePoint, subset, dm_val = pctParent)
+
+sp <- df %>%
+  dplyr::filter(conditionLong == "spike") %>%
+  select(khorLabId, studyGroup, timePoint, subset, sp_val = pctParent)
+
+normalized <- sp %>%
+  left_join(dm, by = c("khorLabId","timePoint","subset")) %>%
+  dplyr::filter(!is.na(dm_val)) %>%
+  mutate(
+    pctParent_norm = sp_val - dm_val
+  )
+
+# Export normalized table
+norm_tbl_path <- file.path(out_dir, "naive_CD4_AIMpp_SpikeMinusDMSO_naiveDenominator_figure_3.csv")
+readr::write_csv(normalized, norm_tbl_path)
+
+```
+
+```{r figure3_naive_AIMpp_plot_normalized_pt6_pt9, message=FALSE, warning=FALSE}
+
+library(scales)
+library(dplyr)
+library(ggplot2)
+library(rstatix)
+
+# Mann–Whitney (Wilcoxon rank-sum) per timePoint
+pvals <- normalized %>%
+  group_by(timePoint) %>%
+  wilcox_test(pctParent_norm ~ studyGroup) %>%
+  mutate(p_label = paste0("p = ", formatC(p, format = "g", digits = 2))) %>%
+  ungroup()
+
+make_norm_plot <- function(pt_size) {
+  
+  dodge_w  <- 0.70
+  box_w    <- 0.50
+  jitter_w <- box_w
+  inset    <- 0.04
+
+  #jitter_w <- box_w / 2   # makes point spread ≈ as wide as the median line/box
+  
+  
+  p_base <- ggplot(normalized, aes(x = timePoint, y = pctParent_norm)) +
+    geom_point(
+      aes(color = studyGroup, group = interaction(timePoint, studyGroup)),
+      shape = 16,
+      size  = pt_size,
+      alpha = 1,
+      position = position_jitterdodge(
+        jitter.width  = jitter_w,
+        jitter.height = 0,
+        dodge.width   = dodge_w
+      )
+    )+
+    geom_boxplot(
+      aes(group = interaction(timePoint, studyGroup)),
+      color = "black",
+      fill  = NA,                 # NO fill
+      outlier.shape = NA,
+      width = box_w,
+      linewidth = 0.55,
+      position = position_dodge(width = dodge_w)
+    ) +
+    scale_color_manual(values = pal) +
+    theme_bw() +
+    theme(
+      panel.grid = element_blank(),
+      legend.position = "none",
+      plot.title = element_blank(),
+      axis.line = element_line(linewidth = 0.125, color = "black"),
+      panel.border = element_rect(linewidth = 0.125, color = "black", fill = NA),
+      axis.ticks = element_line(linewidth = 0.125, color = "black"),
+      plot.margin = margin(t = 14, r = 8, b = 8, l = 8)
+    ) +
+    labs(
+      x = "Time point",
+      y = "Frequency of naive AIM++ (Spike-DMSO)",
+      title = NULL
+    )
+  
+  # x-positions for p-lines from built plot
+  gb <- ggplot_build(p_base)
+  bx <- gb$data[[1]]
+  
+  centers <- as.data.frame(bx) %>%
+    mutate(x_num = round(x)) %>%
+    group_by(x_num) %>%
+    summarise(
+      x_min = min(x, na.rm = TRUE),
+      x_max = max(x, na.rm = TRUE),
+      x_mid = (x_min + x_max) / 2,
+      .groups = "drop"
+    ) %>%
+    mutate(timePoint = factor(x_num, levels = 1:3, labels = levels(normalized$timePoint)))
+  
+  yrng   <- range(normalized$pctParent_norm, na.rm = TRUE)
+  y_line <- yrng[2] + 0.10 * diff(yrng)
+  y_text <- y_line + 0.04 * diff(yrng)
+  
+  p_anno <- centers %>%
+    left_join(pvals, by = "timePoint") %>%
+    mutate(
+      x_min2 = x_min + inset,
+      x_max2 = x_max - inset,
+      y_line = y_line,
+      y_text = y_text
+    )
+  
+  p_base +
+    geom_segment(
+      data = p_anno,
+      aes(x = x_min2, xend = x_max2, y = y_line, yend = y_line),
+      inherit.aes = FALSE,
+      linewidth = 0.45,
+      color = "black"
+    ) +
+    geom_text(
+      data = p_anno,
+      aes(x = x_mid, y = y_text, label = p_label),
+      inherit.aes = FALSE,
+      size = 4.2,
+      color = "black"
+    ) +
+    coord_cartesian(ylim = c(yrng[1], y_text + 0.03 * diff(yrng)))
+}
+
+p3 <- make_norm_plot(pt_size = 3)
+p4 <- make_norm_plot(pt_size = 4)
+
+ggsave(
+  filename = file.path(out_dir, "naive_CD4_AIMpp_SpikeMinusDMSO_DSvsTC_pt3.pdf"),
+  plot = p3, width = 6.5, height = 4.5, units = "in"
+)
+
+ggsave(
+  filename = file.path(out_dir, "naive_CD4_AIMpp_SpikeMinusDMSO_DSvsTC_pt4.pdf"),
+  plot = p4, width = 6.5, height = 4.5, units = "in"
+)
+```
+
+```{r figure3_naive_AIMpp_plot_raw_paired, message=FALSE, warning=FALSE}
+
+paired <- df %>%   # (or df, if you kept that name)
+  dplyr::group_by(khorLabId, timePoint, subset) %>%
+  dplyr::filter(all(c("DMSO","spike") %in% as.character(conditionLong))) %>%
+  dplyr::ungroup()
+
+p_raw <- paired %>%
+  ggplot(aes(x = conditionLong, y = pctParent, group = khorLabId)) +
+  geom_line(alpha = 0.35, linewidth = 0.25) +
+  geom_point(shape = 16, size = 3, alpha = 0.55) +
+  facet_grid(studyGroup ~ timePoint) +   # << key fix: split TC vs DS per timePoint
+  theme_bw() +
+  theme(
+    panel.grid = element_blank(),
+    legend.position = "none",
+    plot.title = element_blank(),
+    axis.line = element_line(linewidth = 0.125, color = "black"),
+    panel.border = element_rect(linewidth = 0.125, color = "black", fill = NA),
+    axis.ticks = element_line(linewidth = 0.125, color = "black"),
+    strip.background = element_rect(linewidth = 0.125, color = "black")
+  ) +
+  labs(
+    x = NULL,
+    y = "% parent (of naive CD4; CD4_RO-)",
+    title = NULL
+  )
+
+ggsave(
+  filename = file.path(out_dir, "naive_CD4_AIMpp_SpikeVsDMSO_pairedBySubject_figure_3.pdf"),
+  plot = p_raw, width = 9.5, height = 5.5, units = "in"
+)
+```
+
+# AIM++ naive denominator plots (pct of CD4 Teff; pct of total AIM++)  (RG 09 Jan 2026)
+```{r annotate_naive_CD4_AIMpp_denoms, message=TRUE, warning=FALSE}
+library(dplyr)
+library(readr)
+
+# ---- Paths ----
+baseDir <- "/Users/rgomez/Khor_covidvax_response_IMPACD"
+
+target_file <- file.path(
+  baseDir,
+  "data/counts/flow",
+  "naive_CD4_AIMpp_pctAIMpctCD4_Teff.Rdata"
+)
+
+stopifnot(file.exists(target_file))
+
+metadata_annotation <- read.csv(
+  file.path(baseDir, "flow_annotation", "DS_with_annotation_flow.csv"),
+  stringsAsFactors = FALSE
+)
+
+timepoint_key <- read.csv(
+  file.path(baseDir, "flow_annotation", "longitudinalDrawDescription_Timepoint_key.csv"),
+  stringsAsFactors = FALSE
+)
+
+# ---- Load ----
+message("\nAnnotating ONLY: ", target_file)
+load(target_file)  # expects "matrices_min" for this file
+
+obj_name <- if (exists("matrices_min")) "matrices_min" else if (exists("matrices")) "matrices" else NA_character_
+if (is.na(obj_name)) stop("Neither 'matrices_min' nor 'matrices' exists after loading: ", target_file)
+
+obj <- get(obj_name)
+
+# Basic structure checks
+stopifnot(is.list(obj))
+stopifnot("design" %in% names(obj))
+stopifnot(is.data.frame(obj$design))
+stopifnot(all(c("sampleName","longitudinalDrawDescription") %in% colnames(obj$design)))
+
+# ---- 1) Patch metadata for a small set of samples ----
+samples_needing_update <- c(
+  "exp_D_MN_B06_AL044", "exp_C_CE_B06_AL044", "exp_A_DM_B06_AL044", "exp_B_SP_B06_AL044",
+  "exp_A_DM_B08_AL065", "exp_B_SP_B08_AL065", "exp_D_MN_B08_AL065", "exp_C_CE_B08_AL065",
+  "exp_C_CE_B08_AL069", "exp_A_DM_B08_AL069", "exp_B_SP_B08_AL069", "exp_D_MN_B08_AL069",
+  "exp_C_CE_B17_AL149", "exp_B_SP_B17_AL149", "exp_D_MN_B17_AL149", "exp_A_DM_B17_AL149",
+  "exp_A_DM_B17_AL158", "exp_B_SP_B17_AL158", "exp_C_CE_B17_AL158", "exp_D_MN_B17_AL158"
+)
+
+update_metadata <- metadata_annotation %>%
+  filter(sampleName %in% samples_needing_update) %>%
+  select(sampleName, ageAtDraw, sex, longitudinalDrawDescription, patientType)
+
+# Join + fill only missing values (existing values win)
+obj$design <- obj$design %>%
+  left_join(update_metadata, by = "sampleName", suffix = c("", ".new")) %>%
+  mutate(
+    ageAtDraw = coalesce(ageAtDraw, ageAtDraw.new),
+    sex = coalesce(sex, sex.new),
+    longitudinalDrawDescription = coalesce(longitudinalDrawDescription, longitudinalDrawDescription.new),
+    patientType = coalesce(patientType, patientType.new)
+  ) %>%
+  select(-ends_with(".new"))
+
+# ---- 2) Add/refresh timePoint from longitudinalDrawDescription ----
+stopifnot(all(c("longitudinalDrawDescription","timePoint") %in% colnames(timepoint_key)))
+
+had_timePoint <- "timePoint" %in% colnames(obj$design)
+
+obj$design <- obj$design %>%
+  left_join(timepoint_key, by = "longitudinalDrawDescription", suffix = c("", ".key"))
+
+if (had_timePoint) {
+  # timePoint existed already, so the join produced timePoint.key
+  stopifnot("timePoint.key" %in% colnames(obj$design))
+  obj$design <- obj$design %>%
+    mutate(timePoint = coalesce(timePoint, timePoint.key)) %>%
+    select(-`timePoint.key`)
+} else {
+  # timePoint did not exist, so the join created timePoint (no suffix)
+  stopifnot("timePoint" %in% colnames(obj$design))
+  # nothing else needed
+}
+
+# keep it clean as character
+obj$design$timePoint <- as.character(obj$design$timePoint)
+
+
+# ---- 3) One-off timePoint correction for AL073 samples (set to T1) ----
+samples_timePoint_fix <- c(
+  "exp_C_CE_B09_AL073",
+  "exp_A_DM_B09_AL073",
+  "exp_B_SP_B09_AL073"
+)
+
+obj$design <- obj$design %>%
+  mutate(timePoint = ifelse(sampleName %in% samples_timePoint_fix, "T1", timePoint))
+
+# ---- Quick verification ----
+message("Rows in design: ", nrow(obj$design))
+message("Non-NA timePoint: ", sum(!is.na(obj$design$timePoint)))
+message("AL073 timePoint values:")
+print(obj$design %>% filter(sampleName %in% samples_timePoint_fix) %>%
+        select(sampleName, longitudinalDrawDescription, timePoint))
+
+# ---- Save back to the same file, preserving the original object name ----
+if (obj_name == "matrices_min") {
+  matrices_min <- obj
+  save(matrices_min, file = target_file)
+} else {
+  matrices <- obj
+  save(matrices, file = target_file)
+}
+
+message("✅ Annotated and saved: ", target_file)
+rm(obj)
+
+```
+
+```{r figure3_naive_AIMpp_denoms_setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(readr)
+library(dplyr)
+library(ggplot2)
+library(rstatix)
+
+# ---- Colors + order ----
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+# ---- I/O ----
+in_file <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/naive_CD4_AIMpp_pctAIMpctCD4_Teff.Rdata"
+
+out_dir_cd4 <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/Figure_3/AIM_naive/AIM++naive_pct_of_Total_CD4_Teff"
+
+out_dir_aim <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/Figure_3/AIM_naive/AIM++naive_pct_of_Total_AIM++"
+
+dir.create(out_dir_cd4, recursive = TRUE, showWarnings = FALSE)
+dir.create(out_dir_aim, recursive = TRUE, showWarnings = FALSE)
+
+# ---- Load ----
+load(in_file)  # loads "matrices_min"
+stopifnot(exists("matrices_min"))
+
+obj <- matrices_min
+rm(matrices_min)
+
+stopifnot(all(c("design", "pct_of_CD4_Teff", "pct_of_total_AIMpp") %in% names(obj)))
+
+design <- obj$design
+
+pct_cd4_mat <- obj$pct_of_CD4_Teff
+pct_aim_mat <- obj$pct_of_total_AIMpp
+
+# ---- helpers ----
+clean_fcs <- function(x) {
+  x <- as.character(x)
+  x <- trimws(x)
+  sub("\\.fcs$", "", x, ignore.case = TRUE)
+}
+
+# ---- Inspect design columns (so failures are immediate + obvious) ----
+cat("design columns:\n", paste(colnames(design), collapse = ", "), "\n")
+
+# ---- Robust column mapping (no guesses; fail-fast with helpful errors) ----
+pick1 <- function(cands, nm) {
+  hit <- intersect(cands, nm)
+  if (length(hit) == 0) return(NA_character_)
+  hit[1]
+}
+
+nm <- colnames(design)
+
+col_fcs     <- pick1(c("fcsName","name","file","fcs_file"), nm)
+col_sample  <- pick1(c("sampleName","sample","sample_id"), nm)
+col_control <- pick1(c("control","isControl","Control"), nm)
+
+col_time    <- pick1(c("timePoint","timepoint","Timepoint","visit","Visit","tp"), nm)
+col_condL   <- pick1(c("conditionLong","ConditionLong"), nm)
+col_cond    <- pick1(c("condition","Condition"), nm)
+
+col_donor   <- pick1(c("khorLabId","ALId","testId","subjectId","participantId","donorId"), nm)
+col_ptype   <- pick1(c("patientType","studyGroup","group","cohort","Dx"), nm)
+
+need_now <- c(fcs = col_fcs, control = col_control, timePoint = col_time)
+if (any(is.na(need_now))) {
+  stop(
+    "design is missing required columns.\n",
+    "Need one of:\n",
+    "  fcsName: fcsName/name/file/fcs_file\n",
+    "  control: control/isControl/Control\n",
+    "  timePoint: timePoint/timepoint/visit/tp\n",
+    "Found columns:\n  ", paste(nm, collapse = ", "),
+    call. = FALSE
+  )
+}
+
+if (is.na(col_donor) || is.na(col_ptype)) {
+  stop(
+    "design is missing donor id and/or group column needed for DS vs TC plots.\n",
+    "Need one of:\n",
+    "  donor: khorLabId/ALId/testId/subjectId/participantId/donorId\n",
+    "  group: patientType/studyGroup/group/cohort/Dx\n",
+    "Found columns:\n  ", paste(nm, collapse = ", "),
+    call. = FALSE
+  )
+}
+
+# conditionLong: use it if present; otherwise derive from condition
+if (is.na(col_condL) && is.na(col_cond)) {
+  stop(
+    "design is missing conditionLong and condition.\n",
+    "Need one of: conditionLong OR condition\n",
+    "Found columns:\n  ", paste(nm, collapse = ", "),
+    call. = FALSE
+  )
+}
+
+design_std <- design %>%
+  mutate(
+    fcsKey    = clean_fcs(.data[[col_fcs]]),
+    sampleKey = if (!is.na(col_sample)) clean_fcs(.data[[col_sample]]) else fcsKey,
+    donorId   = .data[[col_donor]],
+    patientType_raw = as.character(.data[[col_ptype]]),
+    control   = as.logical(.data[[col_control]]),
+    timePoint = as.character(.data[[col_time]]),
+    conditionLong = if (!is.na(col_condL)) as.character(.data[[col_condL]]) else
+      dplyr::case_when(
+        as.character(.data[[col_cond]]) == "DM" ~ "DMSO",
+        as.character(.data[[col_cond]]) == "SP" ~ "spike",
+        as.character(.data[[col_cond]]) == "CE" ~ "CEFX",
+        TRUE ~ as.character(.data[[col_cond]])
+      )
+  )
+
+# Derive DS vs TC (same logic as your template, but tolerant of different labels)
+design_std <- design_std %>%
+  mutate(
+    studyGroup = dplyr::case_when(
+      grepl("^Down", patientType_raw, ignore.case = TRUE) ~ "DS",
+      patientType_raw %in% c("DS") ~ "DS",
+      patientType_raw %in% c("TC") ~ "TC",
+      grepl("control|typ|healthy", patientType_raw, ignore.case = TRUE) ~ "TC",
+      TRUE ~ NA_character_
+    )
+  )
+
+if (all(is.na(design_std$studyGroup))) {
+  stop(
+    "Could not derive DS vs TC from your group column.\n",
+    "Group column used: ", col_ptype, "\n",
+    "Example values:\n  ",
+    paste(unique(na.omit(design_std$patientType_raw))[1:min(15, length(unique(na.omit(design_std$patientType_raw))))], collapse = ", "),
+    call. = FALSE
+  )
+}
+
+# Join helper: try fcsKey first; fill misses by sampleKey
+join_design <- function(long_df, design_std) {
+  a <- long_df %>% left_join(design_std %>%
+                               select(fcsKey, sampleKey, donorId, patientType_raw, studyGroup,
+                                      conditionLong, timePoint, control),
+                             by = "fcsKey")
+
+  miss <- is.na(a$donorId)
+  if (any(miss)) {
+    b <- long_df %>% left_join(design_std %>%
+                                 select(fcsKey, sampleKey, donorId, patientType_raw, studyGroup,
+                                        conditionLong, timePoint, control),
+                               by = c("fcsKey" = "sampleKey"))
+    a[miss, c("donorId","patientType_raw","studyGroup","conditionLong","timePoint","control")] <-
+      b[miss, c("donorId","patientType_raw","studyGroup","conditionLong","timePoint","control")]
+  }
+  a
+}
+
+
+make_long_from_1row <- function(mat, metric_label) {
+  stopifnot(nrow(mat) == 1)
+  df <- as.data.frame(mat) %>%
+    tibble::rownames_to_column("subset") %>%
+    tidyr::pivot_longer(-subset, names_to = "fcsName", values_to = "value") %>%
+    mutate(metric = metric_label,
+           fcsKey = clean_fcs(fcsName))
+  df
+}
+
+# Shared plotting function (same aesthetics as your template)
+make_norm_plot <- function(df_norm, ylab, pt_size) {
+
+  dodge_w  <- 0.70
+  box_w    <- 0.50
+  jitter_w <- box_w
+  inset    <- 0.04
+
+  # Mann–Whitney per timePoint
+  pvals <- df_norm %>%
+    group_by(timePoint) %>%
+    wilcox_test(value_norm ~ studyGroup) %>%
+    mutate(p_label = paste0("p = ", formatC(p, format = "g", digits = 2))) %>%
+    ungroup()
+
+  p_base <- ggplot(df_norm, aes(x = timePoint, y = value_norm)) +
+    geom_point(
+      aes(color = studyGroup, group = interaction(timePoint, studyGroup)),
+      shape = 16,
+      size  = pt_size,
+      alpha = 1,
+      position = position_jitterdodge(
+        jitter.width  = jitter_w,
+        jitter.height = 0,
+        dodge.width   = dodge_w
+      )
+    ) +
+    geom_boxplot(
+      aes(group = interaction(timePoint, studyGroup)),
+      color = "black",
+      fill  = NA,
+      outlier.shape = NA,
+      width = box_w,
+      linewidth = 0.55,
+      position = position_dodge(width = dodge_w)
+    ) +
+    scale_color_manual(values = pal) +
+    theme_bw() +
+    theme(
+      panel.grid = element_blank(),
+      legend.position = "none",
+      plot.title = element_blank(),
+      axis.line = element_line(linewidth = 0.125, color = "black"),
+      panel.border = element_rect(linewidth = 0.125, color = "black", fill = NA),
+      axis.ticks = element_line(linewidth = 0.125, color = "black"),
+      plot.margin = margin(t = 14, r = 8, b = 8, l = 8)
+    ) +
+    labs(
+      x = "Time point",
+      y = ylab,
+      title = NULL
+    )
+
+  # x-positions for p-lines from built plot
+  gb <- ggplot_build(p_base)
+  bx <- gb$data[[1]]
+
+  centers <- as.data.frame(bx) %>%
+    mutate(x_num = round(x)) %>%
+    group_by(x_num) %>%
+    summarise(
+      x_min = min(x, na.rm = TRUE),
+      x_max = max(x, na.rm = TRUE),
+      x_mid = (x_min + x_max) / 2,
+      .groups = "drop"
+    ) %>%
+    mutate(timePoint = factor(x_num, levels = 1:3, labels = levels(df_norm$timePoint)))
+
+  yrng   <- range(df_norm$value_norm, na.rm = TRUE)
+  y_line <- yrng[2] + 0.10 * diff(yrng)
+  y_text <- y_line + 0.04 * diff(yrng)
+
+  p_anno <- centers %>%
+    left_join(pvals, by = "timePoint") %>%
+    mutate(
+      x_min2 = x_min + inset,
+      x_max2 = x_max - inset,
+      y_line = y_line,
+      y_text = y_text
+    )
+
+  p_base +
+    geom_segment(
+      data = p_anno,
+      aes(x = x_min2, xend = x_max2, y = y_line, yend = y_line),
+      inherit.aes = FALSE,
+      linewidth = 0.45,
+      color = "black"
+    ) +
+    geom_text(
+      data = p_anno,
+      aes(x = x_mid, y = y_text, label = p_label),
+      inherit.aes = FALSE,
+      size = 4.2,
+      color = "black"
+    ) +
+    coord_cartesian(ylim = c(yrng[1], y_text + 0.03 * diff(yrng)))
+}
+
+# Shared extraction + normalization function
+
+prep_tables <- function(long_df) {
+
+  df0 <- join_design(long_df, design_std) %>%
+    dplyr::filter(control == FALSE) %>%
+    dplyr::filter(conditionLong %in% c("DMSO","spike"),
+                  timePoint %in% c("T1","T2","T3")) %>%
+    mutate(
+      studyGroup = factor(studyGroup, levels = c("TC","DS")),
+      timePoint  = factor(timePoint, levels = c("T1","T2","T3")),
+      conditionLong = factor(conditionLong, levels = c("DMSO","spike"))
+    ) %>%
+    dplyr::filter(!is.na(donorId), !is.na(studyGroup))
+
+  # Collapse to one value per donor × timePoint × condition
+  df <- df0 %>%
+    group_by(donorId, studyGroup, timePoint, conditionLong, metric) %>%
+    summarise(value = median(value, na.rm = TRUE), .groups = "drop")
+
+  # Spike − DMSO per donor × timePoint
+  dm <- df %>%
+    filter(conditionLong == "DMSO") %>%
+    select(donorId, timePoint, metric, dm_val = value)
+
+  sp <- df %>%
+    filter(conditionLong == "spike") %>%
+    select(donorId, studyGroup, timePoint, metric, sp_val = value)
+
+  normalized <- sp %>%
+    left_join(dm, by = c("donorId","timePoint","metric")) %>%
+    filter(!is.na(dm_val)) %>%
+    mutate(value_norm = sp_val - dm_val)
+
+  list(raw = df, norm = normalized)
+}
+
+```
+
+#### run it!!!!!
+```{r figure3_naive_AIMpp_denoms_RUN IT, message=FALSE, warning=FALSE}
+# ============================================================
+# RUN IT: CD4 Teff denominator outputs
+# ============================================================
+
+long_cd4 <- make_long_from_1row(
+  pct_cd4_mat,
+  metric_label = "AIMpp_naive_pct_of_CD4_Teff"
+)
+
+tabs_cd4 <- prep_tables(long_cd4)
+df_cd4_raw  <- tabs_cd4$raw
+df_cd4_norm <- tabs_cd4$norm
+
+stopifnot(nrow(df_cd4_raw)  > 0)
+stopifnot(nrow(df_cd4_norm) > 0)
+
+readr::write_csv(df_cd4_raw,  file.path(out_dir_cd4, "AIMpp_naive_rawPct_of_CD4_Teff.csv"))
+readr::write_csv(df_cd4_norm, file.path(out_dir_cd4, "AIMpp_naive_SpikeMinusDMSO_pct_of_CD4_Teff.csv"))
+
+p_cd4_pt3 <- make_norm_plot(
+  df_cd4_norm,
+  ylab = "Naive AIM++ (Spike-DMSO), % of CD4 Teff",
+  pt_size = 3
+)
+p_cd4_pt4 <- make_norm_plot(
+  df_cd4_norm,
+  ylab = "Naive AIM++ (Spike-DMSO), % of CD4 Teff",
+  pt_size = 4
+)
+
+ggsave(file.path(out_dir_cd4, "AIMpp_naive_SpikeMinusDMSO_DSvsTC_pct_of_CD4_Teff_pt3.pdf"),
+       plot = p_cd4_pt3, width = 6.5, height = 4.5, units = "in")
+
+ggsave(file.path(out_dir_cd4, "AIMpp_naive_SpikeMinusDMSO_DSvsTC_pct_of_CD4_Teff_pt4.pdf"),
+       plot = p_cd4_pt4, width = 6.5, height = 4.5, units = "in")
+
+cat("✅ Wrote CD4 Teff outputs to:\n", out_dir_cd4, "\n", sep = "")
+
+
+# ============================================================
+# RUN IT: Total AIM++ denominator outputs
+# ============================================================
+
+long_aim <- make_long_from_1row(
+  pct_aim_mat,
+  metric_label = "AIMpp_naive_pct_of_total_AIMpp"
+)
+
+tabs_aim <- prep_tables(long_aim)
+df_aim_raw  <- tabs_aim$raw
+df_aim_norm <- tabs_aim$norm
+
+stopifnot(nrow(df_aim_raw)  > 0)
+stopifnot(nrow(df_aim_norm) > 0)
+
+readr::write_csv(df_aim_raw,  file.path(out_dir_aim, "AIMpp_naive_rawPct_of_total_AIMpp.csv"))
+readr::write_csv(df_aim_norm, file.path(out_dir_aim, "AIMpp_naive_SpikeMinusDMSO_pct_of_total_AIMpp.csv"))
+
+p_aim_pt3 <- make_norm_plot(
+  df_aim_norm,
+  ylab = "Naive AIM++ (Spike-DMSO), % of total AIM++",
+  pt_size = 3
+)
+p_aim_pt4 <- make_norm_plot(
+  df_aim_norm,
+  ylab = "Naive AIM++ (Spike-DMSO), % of total AIM++",
+  pt_size = 4
+)
+
+ggsave(file.path(out_dir_aim, "AIMpp_naive_SpikeMinusDMSO_DSvsTC_pct_of_total_AIMpp_pt3.pdf"),
+       plot = p_aim_pt3, width = 6.5, height = 4.5, units = "in")
+
+ggsave(file.path(out_dir_aim, "AIMpp_naive_SpikeMinusDMSO_DSvsTC_pct_of_total_AIMpp_pt4.pdf"),
+       plot = p_aim_pt4, width = 6.5, height = 4.5, units = "in")
+
+cat("✅ Wrote total AIM++ outputs to:\n", out_dir_aim, "\n", sep = "")
+
+
+```
+
+#### T2_Tcells_vs_T3_Bcells_frequency_corr_figure4
+
+```{r T2_Tcells_vs_T3_Bcells_frequency_corr_figure4, message=FALSE, warning=FALSE}
+
+# ============================================================
+# Cold-runnable: Spearman correlations
+# T2 CD4 AIM++ normalized frequency (Spike − DMSO)  vs
+# T3 RBD+ per million (RBDperMil)
+#
+# Per-group correlations (TC, DS) and per-group PDFs (pt_size 6 and 9)
+# Outputs: tables + 4 PDFs (TC/DS × two point sizes)
+# ============================================================
+
+# ---------------------------
+# 0) Libraries
+# ---------------------------
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(readr)
+  library(stringr)
+  library(tibble)
+  library(ggplot2)
+})
+
+# ---------------------------
+# 1) Paths + output dir
+# ---------------------------
+baseDir <- "/Users/rgomez/Khor_covidvax_response_IMPACD"
+
+# INPUT dir kept as in your original logic (so rbd_path doesn't break)
+in_dir <- file.path(baseDir, "results_RG_2025_05", "Flow", "T_and_B_cell_Frequencies")
+
+# OUTPUT dir per your request
+out_dir <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/Figure_4/T2_Tcells_v_T3_Bcells_frequency_corr"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Inputs
+cd4ro_rdata <- file.path(baseDir, "data", "counts", "flow", "CD4RO+.Rdata")
+rbd_path    <- file.path(in_dir, "RBDplus_perMil_bySample_T1T2T3_TCvsDS.csv")  # expected location/name
+
+# Stop loudly if inputs missing
+if (!file.exists(cd4ro_rdata)) stop("Missing file: ", cd4ro_rdata)
+if (!file.exists(rbd_path)) {
+  stop(
+    "Missing RBD table at: ", rbd_path, "\n",
+    "Put the CSV there (with that exact filename), or edit `rbd_path` to point to your CSV."
+  )
+}
+
+# ---------------------------
+# 2) Correlation plot aesthetics (copy/paste block)
+# Matches: point style, smooth style, annotation style, theme, export dims
+# ---------------------------
+base_size <- 8
+pal_group <- c(TC = "#0533ff", DS = "#ff2600")  # point colors
+
+pt_sizes <- c(6, 9)  # the two point sizes used in exports
+
+axis_lw   <- 0.125   # thin axis line + ticks
+smooth_lw <- 0.25    # thin regression line
+
+# Points: solid circles with NO stroke (shape 16); color set by group
+corr_geom_point <- function(pt_size, group_label) {
+  geom_point(
+    shape = 16,
+    size  = pt_size,
+    color = pal_group[group_label]
+  )
+}
+
+# Linear fit + CI ribbon
+corr_geom_smooth <- geom_smooth(
+  method    = "lm",
+  se        = TRUE,
+  color     = "black",
+  fill      = "grey75",
+  alpha     = 0.35,
+  linewidth = smooth_lw
+)
+
+# Annotation text style (position still supplied per-plot)
+corr_annotate_text <- function(x_annot, y_annot, label) {
+  annotate(
+    "text",
+    x = x_annot, y = y_annot, label = label,
+    hjust = 0, vjust = 1,
+    size = 3
+  )
+}
+
+# Theme
+corr_theme <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black")
+  )
+
+# Export defaults
+corr_ggsave <- list(
+  width  = 5.5,
+  height = 4.5,
+  device = cairo_pdf
+)
+
+# ---------------------------
+# 3) Load CD4RO+ flow matrices and fix missing khorLabId mapping
+# ---------------------------
+load(cd4ro_rdata)  # expects object named "matrices"
+if (!exists("matrices")) stop("CD4RO+.Rdata did not create object `matrices` as expected.")
+
+CD4RO_Tcells <- matrices
+rm(matrices)
+
+# mapping for 5 DS subjects missing khorLabId
+anno <- tibble::tribble(
+  ~ALId,  ~khorLabId,
+  "AL044","KhorLab494540",
+  "AL065","KhorLab352160",
+  "AL069","KhorLab168236",
+  "AL149","KhorLab1648946",
+  "AL158","KhorLab1101727"
+)
+
+design <- CD4RO_Tcells$design %>%
+  mutate(ALId = dplyr::coalesce(ALId, str_extract(fcsName, "AL\\d{3,6}")))
+
+design_upd <- design %>%
+  left_join(anno, by = "ALId", suffix = c("", ".new")) %>%
+  mutate(khorLabId = if_else(is.na(khorLabId) & !is.na(khorLabId.new),
+                             khorLabId.new, khorLabId)) %>%
+  select(-khorLabId.new)
+
+CD4RO_Tcells$design <- design_upd
+
+# ---------------------------
+# 4) Recreate normalized AIM++ donor frequencies (Spike − DMSO)
+# ---------------------------
+obj    <- CD4RO_Tcells
+nodes  <- obj$nodes
+pp_mat <- obj$pctParent
+design <- obj$design
+
+nodes_target <- nodes %>%
+  filter(compartment == "antigen_specific",
+         terminal_node == "CD4_AIM++")
+
+if (nrow(nodes_target) == 0) {
+  stop("No rows in nodes match compartment == 'antigen_specific' and terminal_node == 'CD4_AIM++'.")
+}
+
+subsets_keep <- unique(nodes_target$subset)
+
+# pctParent long
+pp_long <- pp_mat[rownames(pp_mat) %in% subsets_keep, , drop = FALSE] %>%
+  as.data.frame() %>%
+  rownames_to_column("subset") %>%
+  pivot_longer(-subset, names_to = "fcsName", values_to = "pctParent")
+
+clean_fcs <- function(x) {
+  x <- as.character(x)
+  x <- trimws(x)
+  sub("\\.fcs$", "", x, ignore.case = TRUE)
+}
+
+pp_long2 <- pp_long %>% mutate(fcsKey = clean_fcs(fcsName))
+design2  <- design  %>% mutate(fcsKey = clean_fcs(fcsName))
+
+needed <- c("fcsKey","ALId","khorLabId","patientType","conditionLong","timePoint")
+missing_needed <- setdiff(needed, names(design2))
+if (length(missing_needed) > 0) {
+  stop("design is missing required columns: ", paste(missing_needed, collapse = ", "))
+}
+
+df <- pp_long2 %>%
+  inner_join(design2 %>% select(all_of(needed)), by = "fcsKey") %>%
+  filter(conditionLong %in% c("DMSO","spike"),
+         timePoint %in% c("T1","T2","T3"),
+         patientType %in% c("Down Syndrome","Down syndrome","Typical control","Control")) %>%
+  mutate(
+    studyGroup = if_else(grepl("^Down", patientType, ignore.case = TRUE), "DS", "TC"),
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3")),
+    studyGroup = factor(studyGroup, levels = c("TC","DS"))
+  )
+
+# Spike − DMSO per donor × timePoint × subset
+dm <- df %>%
+  filter(conditionLong == "DMSO") %>%
+  group_by(khorLabId, timePoint, subset) %>%
+  summarise(dm_val = median(pctParent, na.rm = TRUE), .groups = "drop")
+
+sp <- df %>%
+  filter(conditionLong == "spike") %>%
+  select(khorLabId, timePoint, subset, studyGroup, ALId, pctParent)
+
+normalized_counts_AIM <- sp %>%
+  left_join(dm, by = c("khorLabId","timePoint","subset")) %>%
+  filter(!is.na(dm_val)) %>%
+  mutate(
+    AIMpp_norm = pctParent - dm_val
+  )
+
+# Auto-scale to fraction if it looks like percent values
+y_lab <- "T2 AIM++ normalized frequency (Spike − DMSO)"
+if (max(abs(normalized_counts_AIM$AIMpp_norm), na.rm = TRUE) > 1) {
+  normalized_counts_AIM <- normalized_counts_AIM %>%
+    mutate(AIMpp_norm = AIMpp_norm / 100)
+  y_lab <- paste0(y_lab, " (fraction)")
+}
+
+# Donor-level AIM++ (median across AIM++ subsets)
+aim_donor <- normalized_counts_AIM %>%
+  group_by(khorLabId, timePoint, studyGroup) %>%
+  summarise(
+    AIMpp_norm = median(AIMpp_norm, na.rm = TRUE),
+    n_subsets  = n_distinct(subset),
+    .groups = "drop"
+  )
+
+write_csv(aim_donor, file.path(out_dir, "AIMpp_normalized_donorLevel_medianAcrossSubsets_figure_4.csv"))
+
+# ---------------------------
+# 5) Read and prepare RBD table (donor-level)
+# ---------------------------
+rbd_raw <- read_csv(rbd_path, show_col_types = FALSE)
+
+needed_rbd <- c("ALId","timePoint","studyGroup","RBDperMil")
+missing_rbd <- setdiff(needed_rbd, names(rbd_raw))
+if (length(missing_rbd) > 0) {
+  stop("RBD table missing required columns: ", paste(missing_rbd, collapse = ", "))
+}
+
+# map ALId -> khorLabId using design_upd
+id_map <- design_upd %>%
+  select(ALId, khorLabId) %>%
+  distinct()
+
+# QC: ensure 1 ALId -> 1 khorLabId
+map_qc <- id_map %>%
+  group_by(ALId) %>%
+  summarise(n_khor = n_distinct(khorLabId), .groups = "drop")
+
+if (any(map_qc$n_khor > 1)) {
+  stop("Mapping QC failed: at least one ALId maps to >1 khorLabId. Fix id_map before joining.")
+}
+
+rbd_mapped <- rbd_raw %>%
+  left_join(id_map, by = "ALId") %>%
+  mutate(
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3")),
+    studyGroup = factor(studyGroup, levels = c("TC","DS"))
+  )
+
+unmapped <- rbd_mapped %>% filter(is.na(khorLabId)) %>% distinct(ALId)
+if (nrow(unmapped) > 0) {
+  warning("Some RBD rows have ALId with no khorLabId mapping; writing RBD_unmapped_ALId.csv")
+  write_csv(unmapped, file.path(out_dir, "RBD_unmapped_ALId_figure_4.csv"))
+}
+
+# donor-level RBD (median per donor/timePoint/group)
+rbd_donor <- rbd_mapped %>%
+  filter(!is.na(khorLabId)) %>%
+  group_by(khorLabId, timePoint, studyGroup) %>%
+  summarise(
+    RBDperMil = median(RBDperMil, na.rm = TRUE),
+    n_rows    = n(),
+    .groups = "drop"
+  )
+
+write_csv(rbd_mapped, file.path(out_dir, "RBD_raw_mapped_to_khorLabId_figure_4.csv"))
+write_csv(rbd_donor,  file.path(out_dir, "RBDperMil_donorLevel_figure_4.csv"))
+
+# ---------------------------
+# 6) T2 (AIM++) vs T3 (RBDperMil): join donor-level tables
+# ---------------------------
+aim_T2 <- aim_donor %>%
+  filter(timePoint == "T2") %>%
+  select(khorLabId, studyGroup, AIMpp_norm, n_subsets)
+
+rbd_T3 <- rbd_donor %>%
+  filter(timePoint == "T3") %>%
+  select(khorLabId, studyGroup, RBDperMil, n_rows)
+
+joined_T2T3 <- rbd_T3 %>%
+  inner_join(aim_T2, by = c("khorLabId","studyGroup")) %>%
+  filter(!is.na(RBDperMil), !is.na(AIMpp_norm))
+
+write_csv(joined_T2T3, file.path(out_dir, "T2T3_JOINED_RBDperMil_vs_AIMppNorm_donorLevel_figure_4.csv"))
+
+# ---------------------------
+# 7) Spearman per group (TC, DS)
+# ---------------------------
+spearman_stats <- joined_T2T3 %>%
+  group_by(studyGroup) %>%
+  summarise(
+    n = n(),
+    rho = suppressWarnings(cor(RBDperMil, AIMpp_norm, method = "spearman", use = "complete.obs")),
+    p_value = suppressWarnings(cor.test(RBDperMil, AIMpp_norm, method = "spearman", exact = FALSE)$p.value),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    p_adj_BH = p.adjust(p_value, method = "BH"),
+    label = paste0(
+      "rho=", sprintf("%.2f", rho), "\n",
+      "p=", format.pval(p_value, digits = 2, eps = 1e-3), "\n",
+      "n=", n
+    )
+  )
+
+write_csv(spearman_stats, file.path(out_dir, "SPEARMAN_T2_AIMppNorm_vs_T3_RBDperMil_byGroup_figure_4.csv"))
+
+# ---------------------------
+# 8) Plots: one PDF per group × point size (4 total)
+# ---------------------------
+make_group_plot <- function(group_label, pt_size) {
+  df_g <- joined_T2T3 %>% filter(studyGroup == group_label)
+
+  if (nrow(df_g) < 3) {
+    stop("Not enough data to plot for group ", group_label, ": n=", nrow(df_g))
+  }
+
+  xr <- range(df_g$RBDperMil, na.rm = TRUE)
+  yr <- range(df_g$AIMpp_norm, na.rm = TRUE)
+
+  # annotation position: top-left inside plot
+  x_annot <- xr[1] + 0.03 * diff(xr)
+  y_annot <- yr[2] - 0.05 * diff(yr)
+
+  ann_label <- spearman_stats %>%
+    filter(studyGroup == group_label) %>%
+    pull(label)
+
+  ggplot(df_g, aes(x = RBDperMil, y = AIMpp_norm)) +
+    corr_geom_point(pt_size = pt_size, group_label = as.character(group_label)) +
+    corr_geom_smooth +
+    coord_cartesian(xlim = xr, ylim = yr) +
+    labs(
+      title = paste0("T2 AIM++ vs T3 RBD+ — ", group_label),
+      x = "T3 RBD+ per million (RBDperMil)",
+      y = y_lab
+    ) +
+    corr_annotate_text(x_annot, y_annot, ann_label) +
+    corr_theme
+}
+
+for (g in c("TC","DS")) {
+  for (ps in pt_sizes) {
+    p <- make_group_plot(g, ps)
+
+    out_name <- paste0(
+      "Corr_T2_AIMppNorm_vs_T3_RBDperMil_",
+      g, "_pt", ps,
+      "_figure_4.pdf"
+    )
+
+    do.call(
+      ggsave,
+      c(list(filename = file.path(out_dir, out_name), plot = p), corr_ggsave)
+    )
+  }
+}
+
+message("Done. Tables + plots written to: ", out_dir)
+
+
+```
+
+# Figure3_Age_vs_AIMppNorm_TcellFreqCorr_withAge 09 Enero 2026
+
+```{r Figure3_Age_vs_AIMppNorm_TcellFreqCorr_withAge}
+# ============================================================
+# Cold-runnable: Spearman correlations
+# Age (ageAtDraw) vs CD4 AIM++ normalized frequency (Spike − DMSO)
+# Per timePoint (T1/T2/T3) within each group (TC, DS)
+#
+# Outputs:
+# - donor-level table with age
+# - Spearman stats table (by timePoint × group)
+# - 12 PDFs: 3 timepoints × 2 groups × 2 point sizes (6, 9)
+# Aesthetics: identical to prior correlation block (shape 16, no stroke, etc.)
+# ============================================================
+
+# ---------------------------
+# 0) Libraries
+# ---------------------------
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(readr)
+  library(stringr)
+  library(tibble)
+  library(ggplot2)
+})
+
+# ---------------------------
+# 1) Paths + output dir
+# ---------------------------
+baseDir <- "/Users/rgomez/Khor_covidvax_response_IMPACD"
+out_dir <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/Figure_3/Flow_Tcell_Freq_Corr_w_Age"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+cd4ro_rdata <- file.path(baseDir, "data", "counts", "flow", "CD4RO+.Rdata")
+if (!file.exists(cd4ro_rdata)) stop("Missing file: ", cd4ro_rdata)
+
+# ---------------------------
+# 2) Correlation plot aesthetics (IDENTICAL)
+# ---------------------------
+base_size <- 8
+pal_group <- c(TC = "#0533ff", DS = "#ff2600")  # point colors
+
+pt_sizes <- c(6, 9)
+
+axis_lw   <- 0.125
+smooth_lw <- 0.25
+
+corr_geom_point <- function(pt_size, group_label) {
+  geom_point(
+    shape = 16,
+    size  = pt_size,
+    color = pal_group[group_label]
+  )
+}
+
+corr_geom_smooth <- geom_smooth(
+  method    = "lm",
+  se        = TRUE,
+  color     = "black",
+  fill      = "grey75",
+  alpha     = 0.35,
+  linewidth = smooth_lw
+)
+
+corr_annotate_text <- function(x_annot, y_annot, label) {
+  annotate(
+    "text",
+    x = x_annot, y = y_annot, label = label,
+    hjust = 0, vjust = 1,
+    size = 3
+  )
+}
+
+corr_theme <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black")
+  )
+
+corr_ggsave <- list(
+  width  = 5.5,
+  height = 4.5,
+  device = cairo_pdf
+)
+
+# ---------------------------
+# 3) Load CD4RO+ object + fix khorLabId mapping
+# ---------------------------
+load(cd4ro_rdata)  # expects object named "matrices"
+if (!exists("matrices")) stop("CD4RO+.Rdata did not create object `matrices` as expected.")
+
+CD4RO_Tcells <- matrices
+rm(matrices)
+
+anno <- tibble::tribble(
+  ~ALId,  ~khorLabId,
+  "AL044","KhorLab494540",
+  "AL065","KhorLab352160",
+  "AL069","KhorLab168236",
+  "AL149","KhorLab1648946",
+  "AL158","KhorLab1101727"
+)
+
+design <- CD4RO_Tcells$design %>%
+  mutate(ALId = dplyr::coalesce(ALId, str_extract(fcsName, "AL\\d{3,6}")))
+
+design_upd <- design %>%
+  left_join(anno, by = "ALId", suffix = c("", ".new")) %>%
+  mutate(khorLabId = if_else(is.na(khorLabId) & !is.na(khorLabId.new),
+                             khorLabId.new, khorLabId)) %>%
+  select(-khorLabId.new)
+
+CD4RO_Tcells$design <- design_upd
+
+# ---------------------------
+# 4) Identify the ONE AIM++ subset (hard-stop if not exactly one)
+# ---------------------------
+obj    <- CD4RO_Tcells
+nodes  <- obj$nodes
+pp_mat <- obj$pctParent
+design <- obj$design
+
+nodes_target <- nodes %>%
+  filter(compartment == "antigen_specific",
+         terminal_node == "CD4_AIM++")
+
+if (nrow(nodes_target) == 0) {
+  stop("No rows in nodes match compartment == 'antigen_specific' and terminal_node == 'CD4_AIM++'.")
+}
+
+if (nrow(nodes_target) != 1) {
+  stop(
+    "Expected exactly ONE AIM++ subset, but found ", nrow(nodes_target), ":\n",
+    paste0(" - ", nodes_target$subset, collapse = "\n")
+  )
+}
+
+aim_subset_id <- nodes_target$subset[1]
+message("Using AIM++ subset: ", aim_subset_id)
+
+if (!(aim_subset_id %in% rownames(pp_mat))) {
+  stop("AIM++ subset_id not found in pctParent rownames: ", aim_subset_id)
+}
+
+# ---------------------------
+# 5) Build long table for this single subset and compute Spike − DMSO donor-level values
+# ---------------------------
+pp_long <- pp_mat[aim_subset_id, , drop = TRUE] %>%
+  as.numeric() %>%
+  tibble::tibble(fcsName = colnames(pp_mat), pctParent = .) %>%
+  mutate(subset = aim_subset_id)
+
+clean_fcs <- function(x) {
+  x <- as.character(x)
+  x <- trimws(x)
+  sub("\\.fcs$", "", x, ignore.case = TRUE)
+}
+
+pp_long2 <- pp_long %>% mutate(fcsKey = clean_fcs(fcsName))
+design2  <- design  %>% mutate(fcsKey = clean_fcs(fcsName))
+
+needed <- c("fcsKey","ALId","khorLabId","patientType","conditionLong","timePoint","ageAtDraw")
+missing_needed <- setdiff(needed, names(design2))
+if (length(missing_needed) > 0) {
+  stop("design is missing required columns: ", paste(missing_needed, collapse = ", "))
+}
+
+df <- pp_long2 %>%
+  inner_join(design2 %>% select(all_of(needed)), by = "fcsKey") %>%
+  filter(conditionLong %in% c("DMSO","spike"),
+         timePoint %in% c("T1","T2","T3"),
+         patientType %in% c("Down Syndrome","Down syndrome","Typical control","Control")) %>%
+  mutate(
+    studyGroup = if_else(grepl("^Down", patientType, ignore.case = TRUE), "DS", "TC"),
+    timePoint  = factor(timePoint, levels = c("T1","T2","T3")),
+    studyGroup = factor(studyGroup, levels = c("TC","DS"))
+  )
+
+# donor/timePoint age QC (age should not vary within donor/timePoint)
+age_qc <- df %>%
+  group_by(khorLabId, timePoint, studyGroup) %>%
+  summarise(n_age = n_distinct(ageAtDraw), .groups = "drop") %>%
+  filter(n_age > 1)
+
+if (nrow(age_qc) > 0) {
+  write_csv(age_qc, file.path(out_dir, "QC_ageAtDraw_varies_within_donor_timePoint_figure_3.csv"))
+  stop("ageAtDraw varies within at least one donor×timePoint. See QC_ageAtDraw_varies_within_donor_timePoint_figure_3.csv")
+}
+
+# median DMSO and median spike per donor×timePoint (handles replicates)
+dm <- df %>%
+  filter(conditionLong == "DMSO") %>%
+  group_by(khorLabId, timePoint, studyGroup) %>%
+  summarise(dm_val = median(pctParent, na.rm = TRUE), .groups = "drop")
+
+sp <- df %>%
+  filter(conditionLong == "spike") %>%
+  group_by(khorLabId, timePoint, studyGroup) %>%
+  summarise(
+    spike_val = median(pctParent, na.rm = TRUE),
+    ageAtDraw = median(ageAtDraw, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+aim_donor <- sp %>%
+  left_join(dm, by = c("khorLabId","timePoint","studyGroup")) %>%
+  filter(!is.na(dm_val)) %>%
+  mutate(AIMpp_norm = spike_val - dm_val)
+
+# Auto-scale to fraction if it looks like percent values
+y_lab <- "AIM++ normalized frequency (Spike − DMSO)"
+if (max(abs(aim_donor$AIMpp_norm), na.rm = TRUE) > 1) {
+  aim_donor <- aim_donor %>% mutate(AIMpp_norm = AIMpp_norm / 100)
+  y_lab <- paste0(y_lab, " (fraction)")
+}
+
+write_csv(aim_donor, file.path(out_dir, "AIMppNorm_donorLevel_withAge_figure_3.csv"))
+
+# ---------------------------
+# 6) Spearman: age vs AIMpp_norm per timePoint × group
+# ---------------------------
+spearman_stats <- aim_donor %>%
+  group_by(timePoint, studyGroup) %>%
+  summarise(
+    n = n(),
+    rho = suppressWarnings(cor(ageAtDraw, AIMpp_norm, method = "spearman", use = "complete.obs")),
+    p_value = suppressWarnings(cor.test(ageAtDraw, AIMpp_norm, method = "spearman", exact = FALSE)$p.value),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    p_adj_BH = p.adjust(p_value, method = "BH"),
+    label = paste0(
+      "rho=", sprintf("%.2f", rho), "\n",
+      "p=", format.pval(p_value, digits = 2, eps = 1e-3), "\n",
+      "n=", n
+    )
+  )
+
+write_csv(spearman_stats, file.path(out_dir, "SPEARMAN_AgeAtDraw_vs_AIMppNorm_byTimePoint_byGroup_figure_3.csv"))
+
+# ---------------------------
+# 7) Plots: 12 PDFs = 3 timepoints × 2 groups × 2 point sizes
+# ---------------------------
+make_plot <- function(tp, group_label, pt_size) {
+  df_one <- aim_donor %>%
+    filter(timePoint == tp, studyGroup == group_label) %>%
+    filter(!is.na(ageAtDraw), !is.na(AIMpp_norm))
+
+  if (nrow(df_one) < 3) {
+    stop("Not enough data to plot for ", group_label, " ", tp, ": n=", nrow(df_one))
+  }
+
+  xr <- range(df_one$ageAtDraw, na.rm = TRUE)
+  yr <- range(df_one$AIMpp_norm, na.rm = TRUE)
+
+  x_annot <- xr[1] + 0.03 * diff(xr)
+  y_annot <- yr[2] - 0.05 * diff(yr)
+
+  ann_label <- spearman_stats %>%
+    filter(timePoint == tp, studyGroup == group_label) %>%
+    pull(label)
+
+  ggplot(df_one, aes(x = ageAtDraw, y = AIMpp_norm)) +
+    corr_geom_point(pt_size = pt_size, group_label = as.character(group_label)) +
+    corr_geom_smooth +
+    coord_cartesian(xlim = xr, ylim = yr) +
+    labs(
+      title = paste0("Age vs AIM++ (Spike − DMSO) — ", group_label, " — ", tp),
+      x = "ageAtDraw",
+      y = y_lab
+    ) +
+    corr_annotate_text(x_annot, y_annot, ann_label) +
+    corr_theme
+}
+
+for (tp in c("T1","T2","T3")) {
+  for (g in c("TC","DS")) {
+    for (ps in pt_sizes) {
+
+      p <- make_plot(tp, g, ps)
+
+      out_name <- paste0(
+        "Corr_AgeAtDraw_vs_AIMppNorm_",
+        g, "_", tp, "_pt", ps,
+        "_figure_3.pdf"
+      )
+
+      do.call(
+        ggsave,
+        c(list(filename = file.path(out_dir, out_name), plot = p), corr_ggsave)
+      )
+    }
+  }
+}
+
+message("Done. Tables + 12 plots written to: ", out_dir)
+
+```
+

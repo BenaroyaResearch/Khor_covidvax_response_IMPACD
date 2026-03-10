@@ -528,7 +528,7 @@ design <- get("design_good", envir = e) %>%
       TRUE ~ NA_character_
     )
   ) %>%
-  filter(!is.na(sampleName), !is.na(khorLabId), !is.na(Group)) %>%
+  dplyr::filter(!is.na(sampleName), !is.na(khorLabId), !is.na(Group)) %>%
   distinct()
 
 # -------------------- HELPERS --------------------
@@ -554,12 +554,12 @@ read_pred <- function(fp, group_label, model_tag) {
 attach_khor_and_collapse <- function(df_pred, model_tag) {
   x <- df_pred %>%
     left_join(design, by = c("sampleName","Group")) %>%
-    filter(!is.na(khorLabId), is.finite(ControlAge)) %>%
+    dplyr::filter(!is.na(khorLabId), is.finite(ControlAge)) %>%
     select(khorLabId, Group, sampleName, Age, ControlAge) %>%
     distinct()
 
   # enforce 1 row per (khorLabId, Group) per model
-  dup <- x %>% count(Group, khorLabId) %>% filter(n > 1)
+  dup <- x %>% count(Group, khorLabId) %>% dplyr::filter(n > 1)
   if (nrow(dup) > 0) {
     stop("Duplicate khorLabId mappings in ", model_tag, " after joining design (Group-specific). ",
          "First few khorLabId: ", paste(head(dup$khorLabId, 10), collapse = ", "))
@@ -569,8 +569,8 @@ attach_khor_and_collapse <- function(df_pred, model_tag) {
 }
 
 cor_stats <- function(df, group_label) {
-  d <- df %>% filter(Group == group_label) %>%
-    filter(is.finite(ControlAge_cl6), is.finite(ControlAge_2025))
+  d <- df %>% dplyr::filter(Group == group_label) %>%
+    dplyr::filter(is.finite(ControlAge_cl6), is.finite(ControlAge_2025))
 
   n <- nrow(d)
   if (n < 3) {
@@ -588,7 +588,7 @@ cor_stats <- function(df, group_label) {
   fit <- lm(ControlAge_2025 ~ ControlAge_cl6, data = d)
   gl <- broom::glance(fit)
   td <- broom::tidy(fit)
-  b1 <- td %>% filter(term == "ControlAge_cl6")
+  b1 <- td %>% dplyr::filter(term == "ControlAge_cl6")
   rmse <- sqrt(mean(residuals(fit)^2))
 
   tibble(
@@ -650,51 +650,135 @@ stats_tab <- bind_rows(
 
 write_csv(stats_tab, file.path(out_dir, "STATS_cluster6_vs_2025_correlations_byGroup.csv"))
 
-# -------------------- PLOT (facet by group) --------------------
-# build facet labels with stats
+
+# ---- Correlation plot aesthetics (house style) ----
+base_size <- 8
+pal_group <- pal_grp  # reuse your palette (TC/DS)
+
+pt_size   <- 6
+axis_lw   <- 0.125
+smooth_lw <- 0.25
+
+corr_geom_point <- function(pt_size, group_label) {
+  geom_point(
+    shape = 16,
+    size  = pt_size,
+    color = pal_group[group_label]
+  )
+}
+
+corr_geom_smooth <- geom_smooth(
+  method    = "lm",
+  se        = TRUE,
+  color     = "black",
+  fill      = "grey75",
+  alpha     = 0.35,
+  linewidth = smooth_lw
+)
+
+corr_annotate_text <- function(x_annot, y_annot, label) {
+  annotate(
+    "text",
+    x = x_annot, y = y_annot, label = label,
+    hjust = 0, vjust = 1,
+    size = 3
+  )
+}
+
+corr_theme <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black")
+  )
+
+corr_ggsave <- list(
+  width  = 5.5,
+  height = 4.5,
+  device = cairo_pdf
+)
+
+# ---- Shared pooled axis ranges (both groups) ----
+pool <- merged %>%
+  dplyr::filter(is.finite(ControlAge_cl6), is.finite(ControlAge_2025))
+
+x_rng <- range(pool$ControlAge_cl6, na.rm = TRUE)
+y_rng <- range(pool$ControlAge_2025, na.rm = TRUE)
+
+# small padding so points/CI/annotation don’t hug the border
+x_pad <- 0.04 * diff(x_rng)
+y_pad <- 0.06 * diff(y_rng)
+
+x_lim <- c(x_rng[1] - x_pad, x_rng[2] + x_pad)
+y_lim <- c(y_rng[1] - y_pad, y_rng[2] + y_pad)
+
+# ---- Slim annotation labels (by group) ----
 ann <- stats_tab %>%
+  rowwise() %>%   # <-- ADD THIS
   mutate(
     label = paste0(
       "n=", n,
       " | Pearson r=", fmt_num(pearson_r), " (p=", fmt_p(pearson_p), ")",
-      " | Spearman ρ=", fmt_num(spearman_rho), " (p=", fmt_p(spearman_p), ")",
-      "\nLM: R^2=", fmt_num(lm_r2), ", RMSE=", fmt_num(lm_rmse), ", slope p=", fmt_p(lm_slope_p)
+      "\nSpearman \u03c1=", fmt_num(spearman_rho), " (p=", fmt_p(spearman_p), ")",
+      "\nLM R^2=", fmt_num(lm_r2)
     )
   ) %>%
+  ungroup() %>%   # <-- ADD THIS (keeps downstream behavior normal)
   select(Group, label)
 
-p <- ggplot(merged, aes(x = ControlAge_cl6, y = ControlAge_2025)) +
-  geom_point(aes(fill = Group), shape = 21, size = 3, alpha = 0.9, color = "black", stroke = 0.35) +
-  geom_smooth(aes(color = Group), method = "lm", se = TRUE, linewidth = 0.7, show.legend = FALSE) +
-  scale_fill_manual(values = pal_grp, name = NULL) +
-  scale_color_manual(values = pal_grp, guide = "none") +
-  facet_wrap(~Group, ncol = 2) +
+
+ann_lab <- setNames(ann$label, ann$Group)
+
+lab_tc <- unname(ann_lab["TC"])
+lab_ds <- unname(ann_lab["DS"])
+
+# helper: compute top-left annotation coords inside axis limits
+annot_xy <- function(x_lim, y_lim) {
+  tibble(
+    x_annot = x_lim[1] + 0.02 * diff(x_lim),
+    y_annot = y_lim[2] - 0.02 * diff(y_lim)
+  )
+}
+
+# ---- Build TC plot ----
+df_tc <- merged %>% dplyr::filter(Group == "TC")
+#lab_tc <- ann %>% dplyr::filter(Group == "TC") %>% pull(label)
+xy_tc  <- annot_xy(x_lim, y_lim)
+
+p_tc <- ggplot(df_tc, aes(x = ControlAge_cl6, y = ControlAge_2025)) +
+  corr_geom_point(pt_size = pt_size, group_label = "TC") +
+  corr_geom_smooth +
+  coord_cartesian(xlim = x_lim, ylim = y_lim) +
   labs(
-    title = "ImmuneAge concordance: Unfiltered cluster-6 vs 2025 model",
-    subtitle = "Each point is one participant (khorLabId) within group; 2025 model regressed on cluster-6 for display.",
+    title = "ImmuneAge concordance (TC): cluster-6 vs 2025 model",
     x = "Cluster-6 immune age (ControlAge; years)",
     y = "2025 immune age (ControlAge; years)"
   ) +
-  theme_classic(base_size = 12) +
-  theme(plot.title.position = "plot",
-        strip.text = element_text(size = 12),
-        legend.position = "right",
-        legend.background = element_blank(),
-        legend.key = element_rect(fill = NA, color = NA),
-        plot.subtitle = element_text(size = 10)) +
-  guides(fill = guide_legend(override.aes = list(shape = 21, color = "black", stroke = 0.35))) +
-  geom_text(
-    data = ann,
-    aes(x = -Inf, y = Inf, label = label),
-    inherit.aes = FALSE,
-    hjust = -0.05, vjust = 1.10, size = 3.2
-  ) +
-  coord_cartesian(clip = "off")
+  corr_annotate_text(xy_tc$x_annot, xy_tc$y_annot, lab_tc) +
+  corr_theme
 
-ggsave(file.path(out_dir, "PLOT_cluster6_vs_2025_ControlAge_scatter_faceted.pdf"),
-       p, width = 10.5, height = 5.6, device = cairo_pdf)
-ggsave(file.path(out_dir, "PLOT_cluster6_vs_2025_ControlAge_scatter_faceted.png"),
-       p, width = 10.5, height = 5.6, dpi = 300)
+# ---- Build DS plot ----
+df_ds <- merged %>% dplyr::filter(Group == "DS")
+#lab_ds <- ann %>% dplyr::filter(Group == "DS") %>% pull(label)
+xy_ds  <- annot_xy(x_lim, y_lim)
+
+p_ds <- ggplot(df_ds, aes(x = ControlAge_cl6, y = ControlAge_2025)) +
+  corr_geom_point(pt_size = pt_size, group_label = "DS") +
+  corr_geom_smooth +
+  coord_cartesian(xlim = x_lim, ylim = y_lim) +
+  labs(
+    title = "ImmuneAge concordance (DS): cluster-6 vs 2025 model",
+    x = "Cluster-6 immune age (ControlAge; years)",
+    y = "2025 immune age (ControlAge; years)"
+  ) +
+  corr_annotate_text(xy_ds$x_annot, xy_ds$y_annot, lab_ds) +
+  corr_theme
+
+# ---- Export (PDF only) ----
+out_tc <- file.path(out_dir, "PLOT_cluster6_vs_2025_ControlAge_scatter_TC.pdf")
+out_ds <- file.path(out_dir, "PLOT_cluster6_vs_2025_ControlAge_scatter_DS.pdf")
+
+do.call(ggsave, c(list(filename = out_tc, plot = p_tc), corr_ggsave))
+do.call(ggsave, c(list(filename = out_ds, plot = p_ds), corr_ggsave))
 
 message("Wrote merged data, stats, and plots to: ", out_dir)
 

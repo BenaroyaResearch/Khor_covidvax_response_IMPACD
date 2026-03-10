@@ -1,0 +1,2748 @@
+---
+title: "NETWORK_ANALYSIS_T2_to_T3_CrossTime_TB_Differential_Corr_median_6"
+author: "Rebecca Gomez"
+date: "2026-02-25"
+output: html_document
+---
+
+```{r net_000_setup, message=FALSE}
+# ============================================================
+# NETWORK ANALYSIS: T2_to_T3 cross-time (paired donors)
+#
+# GOAL:
+#   Use the *node lists already exported* from your completed T2 and T3 TB networks
+#   and compute TB correlations on a combined, time-tagged node universe:
+#     - T2 nodes use T2 values
+#     - T3 nodes use T3 values
+#   Then run the same analysis pattern as prior runs:
+#     - Spearman correlation matrices in TC and DS
+#     - Differential matrix: Δρ = ρ_TC − ρ_DS
+#     - Pair tables (ALL + REPORTABLE)
+#     - Edge p-values + BH-FDR
+#     - Cytoscape-style network plots + STAR neighborhoods + overlay exports
+#
+# IMPORTANT:
+#   - Cold runnable: assumes nothing in environment.
+#   - Reads node lists from disk (T2 and T3 prior outputs).
+#   - Enforces paired ALIds (present at both T2 and T3, and both modalities).
+#   - TB-only (no T_only/B_only outputs).
+#   - Edge filter for network baseline: abs(rho_TC) > 0.3 AND edge BH-FDR < 0.05
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tidyr)
+  library(purrr)
+  library(stringr)
+  library(ggplot2)
+  library(scales)
+  library(readxl)
+})
+
+suppressPackageStartupMessages({
+  library(ggdendro)
+  library(cowplot)
+  library(grid)   # unit()
+})
+
+suppressPackageStartupMessages({
+  library(igraph)
+  library(ggraph)
+  library(ggrepel)
+  library(ggforce)
+})
+
+# ---------------------------
+# Paths
+# ---------------------------
+rdata_T_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/CD4RO+.Rdata"
+rdata_B_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/Full_object_Bcells.Rdata"
+
+# Node lists exported by your completed runs
+nodes_T2_fp <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Feb_2026/network_analysis/T2/medianCount_6/Network_nodes/TB_combined_nodes_with_foldChange_direction.csv"
+nodes_T3_fp <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Feb_2026/network_analysis/T3/medianCount_6/Network_nodes/TB_combined_nodes_with_foldChange_direction.csv"
+ann_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/flow_annotation/DS_with_annotation_flow_Bcells.csv"
+# Output root (NEW)
+out_root <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Feb_2026/network_analysis/T2_to_T3"
+
+out_sets <- list(
+  TB_combined = list(root = file.path(out_root, "TB_combined"))
+)
+
+for (nm in names(out_sets)) {
+  out_sets[[nm]]$tables <- file.path(out_sets[[nm]]$root, "tables")
+  out_sets[[nm]]$plots  <- file.path(out_sets[[nm]]$root, "plots")
+  out_sets[[nm]]$logs   <- file.path(out_sets[[nm]]$root, "logs")
+  dir.create(out_sets[[nm]]$tables, showWarnings = FALSE, recursive = TRUE)
+  dir.create(out_sets[[nm]]$plots,  showWarnings = FALSE, recursive = TRUE)
+  dir.create(out_sets[[nm]]$logs,   showWarnings = FALSE, recursive = TRUE)
+}
+
+net_out_root <- file.path(out_root, "Network_nodes")
+dir.create(net_out_root, recursive = TRUE, showWarnings = FALSE)
+
+# ---------------------------
+# Run audit log (plain text)
+# ---------------------------
+audit_lines <- character(0)
+audit_add <- function(...) {
+  msg <- paste0(...)
+  audit_lines <<- c(audit_lines, msg)
+  cat(msg, "\n")
+}
+audit_write <- function(out_root) {
+  fp <- file.path(out_root, "RUN_AUDIT_T2_to_T3.txt")
+  writeLines(audit_lines, con = fp, useBytes = TRUE)
+  cat("Wrote audit log to:\n", fp, "\n")
+}
+
+audit_add("=== NETWORK ANALYSIS RUN AUDIT (T2_to_T3) ===")
+audit_add("out_root: ", out_root)
+audit_add("timestamp: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S"))
+audit_add("nodes_T2_fp: ", nodes_T2_fp)
+audit_add("nodes_T3_fp: ", nodes_T3_fp)
+
+# ---------------------------
+# Lightweight plot theme + PDF saver
+# ---------------------------
+base_size <- 8
+axis_lw   <- 0.20
+
+theme_paper <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black")
+  )
+
+ggsave_pdf <- function(path, plot, w=12.0, h=9.0) {
+  ggsave(filename = path, plot = plot, width = w, height = h, device = cairo_pdf, limitsize = FALSE)
+}
+
+# ============================================================
+# Helpers (NO regex for feature identity)
+# ============================================================
+# ---- Edge time class helper: T2–T2 / T3–T3 / T2–T3 ----
+edge_time_class <- function(a, b) {
+  a <- as.character(a); b <- as.character(b)
+  a_tp <- ifelse(startsWith(a, "T2::"), "T2",
+                 ifelse(startsWith(a, "T3::"), "T3", NA_character_))
+  b_tp <- ifelse(startsWith(b, "T2::"), "T2",
+                 ifelse(startsWith(b, "T3::"), "T3", NA_character_))
+
+  ifelse(a_tp == "T2" & b_tp == "T2", "T2–T2",
+         ifelse(a_tp == "T3" & b_tp == "T3", "T3–T3",
+                ifelse(!is.na(a_tp) & !is.na(b_tp), "T2–T3", NA_character_)))
+}
+
+upper_long <- function(Cmat) {
+  stopifnot(nrow(Cmat) == ncol(Cmat))
+  feats <- rownames(Cmat)
+  idx <- which(upper.tri(Cmat, diag = FALSE), arr.ind = TRUE)
+  tibble(
+    subset_1 = feats[idx[,1]],
+    subset_2 = feats[idx[,2]],
+    r = as.numeric(Cmat[idx])
+  )
+}
+
+summ_dist <- function(L) {
+  tibble(
+    n_pairs = nrow(L),
+    mean_r  = mean(L$r, na.rm = TRUE),
+    median_r= median(L$r, na.rm = TRUE),
+    sd_r    = sd(L$r, na.rm = TRUE),
+    p10     = quantile(L$r, 0.10, na.rm = TRUE),
+    p25     = quantile(L$r, 0.25, na.rm = TRUE),
+    p75     = quantile(L$r, 0.75, na.rm = TRUE),
+    p90     = quantile(L$r, 0.90, na.rm = TRUE),
+    frac_abs_ge_0.5  = mean(abs(L$r) >= 0.5, na.rm = TRUE),
+    frac_abs_ge_0.75 = mean(abs(L$r) >= 0.75, na.rm = TRUE)
+  )
+}
+
+per_feat_stats <- function(Cmat) {
+  feats <- rownames(Cmat)
+  purrr::map_dfr(feats, function(f) {
+    rv <- Cmat[f, feats]
+    rv <- rv[feats != f]
+    tibble(
+      subset = f,
+      mean_abs_r = mean(abs(rv), na.rm = TRUE),
+      max_abs_r  = max(abs(rv), na.rm = TRUE),
+      frac_abs_ge_0.5  = mean(abs(rv) >= 0.5, na.rm = TRUE),
+      frac_abs_ge_0.75 = mean(abs(rv) >= 0.75, na.rm = TRUE),
+      mean_r = mean(rv, na.rm = TRUE),
+      median_r = median(rv, na.rm = TRUE)
+    )
+  }) %>% arrange(desc(mean_abs_r))
+}
+
+# Differential-correlation edge classifier (TC-DS)
+classify_diff_edge <- function(rho_TC, rho_DS, meaningful = 0.3, delta_thr = 0.3) {
+  if (!is.finite(rho_TC) || !is.finite(rho_DS)) return(NA_character_)
+
+  abs_TC <- abs(rho_TC)
+  abs_DS <- abs(rho_DS)
+  delta  <- rho_TC - rho_DS
+  abs_d  <- abs(delta)
+
+  TC_mean <- abs_TC >= meaningful
+  DS_mean <- abs_DS >= meaningful
+  any_mean <- TC_mean || DS_mean
+  sign_flip <- sign(rho_TC) != sign(rho_DS)
+
+  if (sign_flip && any_mean && abs_d >= delta_thr) return("flip")
+  if (sign_flip && !any_mean && abs_d >= delta_thr) return("flip_weak")
+
+  if (abs_d < delta_thr) return("same_or_other")
+  if (TC_mean && abs_TC > abs_DS) return("loss_or_attenuation")
+  if (DS_mean && abs_DS > abs_TC) return("gain_in_DS")
+
+  "same_or_other"
+}
+
+# Coerce pctParent into numeric matrix (features x samples)
+pct_to_matrix <- function(pct_df, subset_col = "subset") {
+  stopifnot(is.data.frame(pct_df))
+
+  if (subset_col %in% names(pct_df)) {
+    subs <- as.character(pct_df[[subset_col]])
+    if (any(is.na(subs) | subs == "")) stop("pctParent has missing/blank subset values in column: ", subset_col)
+    if (any(duplicated(subs))) stop("pctParent subset column contains duplicated subset strings (cannot set rownames uniquely).")
+
+    X <- pct_df %>% dplyr::select(-all_of(subset_col))
+    P <- as.matrix(X)
+    storage.mode(P) <- "double"
+    rownames(P) <- subs
+
+    if (is.null(colnames(P)) || any(colnames(P) == "")) stop("pctParent sample columns must have non-empty colnames.")
+    return(P)
+  }
+
+  if (is.null(rownames(pct_df))) stop("pctParent has no 'subset' column and no rownames; cannot identify features.")
+  if (any(rownames(pct_df) == "")) stop("pctParent has blank rownames; cannot identify features.")
+
+  P <- as.matrix(pct_df)
+  storage.mode(P) <- "double"
+  if (is.null(colnames(P)) || any(colnames(P) == "")) stop("pctParent sample columns must have non-empty colnames.")
+  P
+}
+
+# Map P_mat rownames to nodes field (no assumptions about key column)
+get_nodes_field_vec <- function(P_mat, nodes_df, field) {
+  stopifnot(is.matrix(P_mat))
+  stopifnot(is.data.frame(nodes_df))
+  if (!(field %in% names(nodes_df))) stop("nodes is missing field: ", field)
+
+  feats <- rownames(P_mat)
+  if (is.null(feats)) stop("P_mat must have rownames (subset strings).")
+
+  nodes_rn <- rownames(nodes_df)
+  if (!is.null(nodes_rn) && all(feats %in% nodes_rn)) {
+    return(nodes_df[feats, field])
+  }
+  if ("subset" %in% names(nodes_df) && all(feats %in% nodes_df$subset)) {
+    return(nodes_df[[field]][match(feats, nodes_df$subset)])
+  }
+
+  stop("Cannot map P_mat rownames to nodes (neither nodes rownames nor nodes$subset contain all feature names).")
+}
+
+# Edge key helper (fixed-string normalization; no regex)
+norm_id <- function(x) {
+  x <- trimws(as.character(x))
+  x <- gsub(" , ", ",", x, fixed = TRUE)
+  x <- gsub(" ,",  ",", x, fixed = TRUE)
+  x <- gsub(", ",  ",", x, fixed = TRUE)
+  while (any(grepl("  ", x, fixed = TRUE))) x <- gsub("  ", " ", x, fixed = TRUE)
+  x
+}
+edge_key <- function(a, b) {
+  a <- norm_id(a); b <- norm_id(b)
+  paste(pmin(a, b), pmax(a, b), sep="||")
+}
+
+# Short label helper (display only)
+short_node_label <- function(node_id) {
+  x <- as.character(node_id)
+
+  # strip time tag if present
+  if (startsWith(x, "T2::")) x <- substr(x, 5, nchar(x))
+  if (startsWith(x, "T3::")) x <- substr(x, 5, nchar(x))
+
+  # strip modality tag for display
+  if (startsWith(x, "T::") || startsWith(x, "B::")) x <- substr(x, 4, nchar(x))
+
+  # remove antigen_specific token (fixed string only)
+  x <- gsub("antigen_specific/", "", x, fixed = TRUE)
+  x <- gsub("/antigen_specific", "", x, fixed = TRUE)
+  x <- gsub("antigen_specific",  "", x, fixed = TRUE)
+  while (grepl("//", x, fixed = TRUE)) x <- gsub("//", "/", x, fixed = TRUE)
+
+  parts <- strsplit(x, "/", fixed = TRUE)[[1]]
+  lab <- trimws(parts[length(parts)])
+  if (identical(lab, "Q3: IgD_BUV615+ , CD27_APCR700-")) lab <- "IgD+CD27-"
+  if (lab == "") lab <- x
+  lab
+}
+
+# Edge class helper (time-tagged nodes treated like generic; for TB we keep modality extraction)
+node_type_from_id <- function(x) {
+  x <- as.character(x)
+
+  # strip time tag (vectorized; fixed-string)
+  x2 <- x
+  x2 <- ifelse(startsWith(x2, "T2::"), substring(x2, 5), x2)
+  x2 <- ifelse(startsWith(x2, "T3::"), substring(x2, 5), x2)
+
+  # classify modality (vectorized)
+  ifelse(startsWith(x2, "T::"), "T",
+         ifelse(startsWith(x2, "B::"), "B", NA_character_))
+}
+
+edge_class_from_nodes <- function(t1, t2) {
+  dplyr::case_when(
+    t1 == "T" & t2 == "T" ~ "T-T",
+    t1 == "B" & t2 == "B" ~ "B-B",
+    (t1 == "T" & t2 == "B") | (t1 == "B" & t2 == "T") ~ "T-B",
+    TRUE ~ NA_character_
+  )
+}
+
+audit_add("[OK] Setup complete.")
+```
+
+```{r net_010_load_T_and_B_rdata_and_filter_antigen_specific, message=FALSE}
+# ============================================================
+# Read node lists from completed T2 and T3 runs
+# ============================================================
+
+if (!file.exists(nodes_T2_fp)) stop("Missing T2 nodes CSV: ", nodes_T2_fp)
+if (!file.exists(nodes_T3_fp)) stop("Missing T3 nodes CSV: ", nodes_T3_fp)
+
+N2 <- readr::read_csv(nodes_T2_fp, show_col_types = FALSE)
+N3 <- readr::read_csv(nodes_T3_fp, show_col_types = FALSE)
+
+req_cols <- c("node_id","fc_dir","nodeType","label_short")
+missing2 <- setdiff(req_cols, names(N2))
+missing3 <- setdiff(req_cols, names(N3))
+if (length(missing2) > 0) stop("T2 node CSV missing required columns: ", paste(missing2, collapse=", "))
+if (length(missing3) > 0) stop("T3 node CSV missing required columns: ", paste(missing3, collapse=", "))
+
+# Keep only what we need (and preserve foldChange/fdr if present)
+keep_cols <- intersect(c("node_id","foldChange","fdr","source","fc_dir","nodeType","label_short"), names(N2))
+N2 <- N2 %>% dplyr::select(all_of(keep_cols)) %>% mutate(timepoint = "T2")
+keep_cols3 <- intersect(c("node_id","foldChange","fdr","source","fc_dir","nodeType","label_short"), names(N3))
+N3 <- N3 %>% dplyr::select(all_of(keep_cols3)) %>% mutate(timepoint = "T3")
+
+# Time-tagged node ids
+N2 <- N2 %>% mutate(node_id_time = paste0("T2::", as.character(node_id)))
+N3 <- N3 %>% mutate(node_id_time = paste0("T3::", as.character(node_id)))
+
+nodes_time_all <- bind_rows(N2, N3)
+
+audit_add("[INFO] Nodes loaded:",
+          " | T2 n=", nrow(N2),
+          " | T3 n=", nrow(N3),
+          " | total time-tagged n=", nrow(nodes_time_all))
+
+# Export the time-tagged node universe for documentation
+write_csv(nodes_time_all, file.path(net_out_root, "T2_to_T3_nodes_timeTagged_universe.csv"))
+```
+
+```{r net_002_load_matrices_build_matrices, message=FALSE}
+
+# ============================================================
+# Load matrices from Rdata (T and B), build pctParent numeric matrices,
+# and enforce antigen_specific via nodes (T: compartment; B: root).
+# Then PATCH: fill missing design_T$khorLabId using annotation CSV (ALId -> khorLabId).
+# ============================================================
+
+# ---- Load T ----
+eT <- new.env(parent = emptyenv())
+load(rdata_T_fp, envir = eT)
+stopifnot(exists("matrices", envir = eT, inherits = FALSE))
+matrices_T <- get("matrices", envir = eT)
+
+stopifnot(all(c("pctParent","nodes","design") %in% names(matrices_T)))
+pctT_df  <- matrices_T$pctParent
+nodes_T  <- matrices_T$nodes
+design_T <- matrices_T$design
+
+P0_T <- pct_to_matrix(pctT_df, subset_col = "subset")
+
+comp_T <- get_nodes_field_vec(P0_T, nodes_T, field = "compartment")
+keep_T <- !is.na(comp_T) & (as.character(comp_T) == "antigen_specific")
+P_T_antigen <- P0_T[keep_T, , drop = FALSE]
+
+cat("T pctParent dims (all):     ", paste(dim(P0_T), collapse=" x "), "\n")
+cat("T pctParent dims (antigen): ", paste(dim(P_T_antigen), collapse=" x "), "\n")
+
+# ---- Load B ----
+eB <- new.env(parent = emptyenv())
+load(rdata_B_fp, envir = eB)
+stopifnot(exists("New_matrices_Bcells", envir = eB, inherits = FALSE))
+matrices_B <- get("New_matrices_Bcells", envir = eB)
+
+stopifnot(all(c("pctParent","nodes","design") %in% names(matrices_B)))
+pctB_df  <- matrices_B$pctParent
+nodes_B  <- matrices_B$nodes
+design_B <- matrices_B$design
+
+P0_B <- pct_to_matrix(pctB_df, subset_col = "subset")
+
+root_B <- get_nodes_field_vec(P0_B, nodes_B, field = "root")
+keep_B <- !is.na(root_B) & (as.character(root_B) == "antigen_specific")
+P_B_antigen <- P0_B[keep_B, , drop = FALSE]
+
+cat("B pctParent dims (all):     ", paste(dim(P0_B), collapse=" x "), "\n")
+cat("B pctParent dims (antigen): ", paste(dim(P_B_antigen), collapse=" x "), "\n")
+
+# ---- Design sanity keys (including khorLabId) ----
+stopifnot(all(c("sampleName","patientType","ageAtDraw","timePoint","conditionLong","ALId","khorLabId") %in% names(design_T)))
+stopifnot(all(c("ALId","patientType","ageAtDraw","timePoint","khorLabId") %in% names(design_B)))
+
+# ============================================================
+# PATCH: fill missing design_T$khorLabId using annotation CSV (ALId -> khorLabId)
+# ============================================================
+if (!file.exists(ann_fp)) stop("Missing annotation CSV: ", ann_fp)
+
+ann <- readr::read_csv(ann_fp, show_col_types = FALSE)
+stopifnot(all(c("ALId","khorLabId") %in% names(ann)))
+
+ann_key <- ann %>%
+  dplyr::transmute(
+    ALId = as.character(ALId),
+    khorLabId_ann = trimws(as.character(khorLabId))
+  ) %>%
+  dplyr::filter(!is.na(ALId), ALId != "") %>%
+  dplyr::filter(!is.na(khorLabId_ann), khorLabId_ann != "") %>%
+  dplyr::distinct(ALId, .keep_all = TRUE)
+
+n_miss_before <- sum(is.na(design_T$khorLabId) | trimws(as.character(design_T$khorLabId)) == "")
+audit_add("[INFO] design_T missing khorLabId BEFORE patch: ", n_miss_before)
+
+design_T <- design_T %>%
+  dplyr::mutate(
+    ALId = as.character(ALId),
+    khorLabId = trimws(as.character(khorLabId))
+  ) %>%
+  dplyr::left_join(ann_key, by = "ALId") %>%
+  dplyr::mutate(
+    khorLabId = dplyr::if_else(is.na(khorLabId) | khorLabId == "", khorLabId_ann, khorLabId)
+  ) %>%
+  dplyr::select(-khorLabId_ann)
+
+n_miss_after <- sum(is.na(design_T$khorLabId) | trimws(as.character(design_T$khorLabId)) == "")
+audit_add("[INFO] design_T missing khorLabId AFTER patch: ", n_miss_after)
+
+# ---- quick visibility (do not sink console) ----
+cat("unique(T design timePoint):\n"); print(sort(unique(as.character(design_T$timePoint))))
+cat("unique(B design timePoint):\n"); print(sort(unique(as.character(design_B$timePoint))))
+cat("T design khorLabId missing now:", sum(is.na(design_T$khorLabId) | trimws(as.character(design_T$khorLabId)) == ""), "\n")
+cat("B design khorLabId missing now:", sum(is.na(design_B$khorLabId) | trimws(as.character(design_B$khorLabId)) == ""), "\n")
+```
+
+```{r net_003_build_matrices, message=FALSE}
+# ============================================================
+# Build paired donor rosters and donor-level matrices at T2 and T3
+# using khorLabId as the stable subject key.
+#
+# T: spike only; columns in P_T_antigen are sampleName; rename to khorLabId
+# B: columns in P_B_antigen are ALId; subset by ALId; rename to khorLabId
+# ============================================================
+
+# ---------------------------
+# Helper: build T donor matrix at a timepoint (spike only), keyed by khorLabId
+# ---------------------------
+build_T_time <- function(TP) {
+  DT0 <- design_T %>%
+    dplyr::filter(!is.na(patientType)) %>%
+    dplyr::filter(as.character(timePoint) == TP) %>%
+    dplyr::filter(as.character(conditionLong) == "spike") %>%
+    dplyr::transmute(
+      sampleName = as.character(sampleName),
+      ALId = as.character(ALId),
+      khorLabId = trimws(as.character(khorLabId)),
+      patientType = as.character(patientType),
+      ageAtDraw = suppressWarnings(as.numeric(ageAtDraw))
+    )
+
+  samples_T_all <- colnames(P_T_antigen)
+
+  DT <- DT0 %>%
+    dplyr::filter(sampleName %in% samples_T_all) %>%
+    dplyr::distinct(sampleName, .keep_all = TRUE) %>%
+    dplyr::filter(!is.na(khorLabId), khorLabId != "")
+
+  # enforce exactly 1 spike sampleName per khorLabId
+  dupK <- DT %>%
+    dplyr::count(khorLabId, name = "n_rows") %>%
+    dplyr::filter(n_rows != 1)
+
+  if (nrow(dupK) > 0) {
+    bad <- paste0(dupK$khorLabId, " (n=", dupK$n_rows, ")", collapse="; ")
+    stop("T design has khorLabId with != 1 spike sampleName at ", TP, ". Offenders: ", bad)
+  }
+
+  DT <- DT %>%
+    dplyr::mutate(Group = dplyr::case_when(
+      patientType == "Down Syndrome" ~ "DS",
+      patientType == "Control"       ~ "TC",
+      TRUE ~ NA_character_
+    )) %>%
+    dplyr::filter(!is.na(Group))
+
+  # subset by sampleName, then rename columns to khorLabId
+  DT <- DT %>% dplyr::arrange(match(sampleName, samples_T_all))
+  P_TP <- P_T_antigen[, DT$sampleName, drop = FALSE]
+  stopifnot(identical(colnames(P_TP), DT$sampleName))
+
+  colnames(P_TP) <- DT$khorLabId
+  stopifnot(length(unique(colnames(P_TP))) == ncol(P_TP))
+
+  list(P = P_TP, D = DT)
+}
+
+# ---------------------------
+# Helper: build B donor matrix at a timepoint, keyed by khorLabId
+# ---------------------------
+build_B_time <- function(TP) {
+  DB0 <- design_B %>%
+    dplyr::filter(!is.na(patientType)) %>%
+    dplyr::filter(as.character(timePoint) == TP) %>%
+    dplyr::transmute(
+      ALId = as.character(ALId),
+      khorLabId = trimws(as.character(khorLabId)),
+      patientType = as.character(patientType),
+      ageAtDraw = suppressWarnings(as.numeric(ageAtDraw))
+    )
+
+  samples_B_all <- colnames(P_B_antigen)
+
+  DB <- DB0 %>%
+    dplyr::filter(ALId %in% samples_B_all) %>%
+    dplyr::distinct(ALId, .keep_all = TRUE) %>%
+    dplyr::filter(!is.na(khorLabId), khorLabId != "")
+
+  # enforce exactly 1 ALId row per khorLabId at this timepoint
+  dupK <- DB %>% dplyr::count(khorLabId, name="n_rows") %>% dplyr::filter(n_rows != 1)
+  if (nrow(dupK) > 0) {
+    stop("B design has khorLabId with != 1 row at ", TP, ". Offenders: ", paste(dupK$khorLabId, collapse=", "))
+  }
+
+  DB <- DB %>%
+    dplyr::mutate(Group = dplyr::case_when(
+      patientType == "Down Syndrome" ~ "DS",
+      patientType == "Control"       ~ "TC",
+      TRUE ~ NA_character_
+    )) %>%
+    dplyr::filter(!is.na(Group))
+
+  # subset by ALId (colnames are ALId), then rename columns to khorLabId
+  P_TP <- P_B_antigen[, DB$ALId, drop = FALSE]
+  stopifnot(identical(colnames(P_TP), DB$ALId))
+
+  colnames(P_TP) <- DB$khorLabId
+  stopifnot(length(unique(colnames(P_TP))) == ncol(P_TP))
+
+  list(P = P_TP, D = DB)
+}
+
+# ---- Build per-timepoint matrices ----
+T2_T <- build_T_time("T2")
+T3_T <- build_T_time("T3")
+T2_B <- build_B_time("T2")
+T3_B <- build_B_time("T3")
+
+# ---- Paired roster on khorLabId across all 4 panels ----
+K_T2T <- sort(unique(colnames(T2_T$P)))
+K_T3T <- sort(unique(colnames(T3_T$P)))
+K_T2B <- sort(unique(colnames(T2_B$P)))
+K_T3B <- sort(unique(colnames(T3_B$P)))
+
+K_all <- Reduce(intersect, list(K_T2T, K_T3T, K_T2B, K_T3B))
+if (length(K_all) < 8) stop("Paired donor roster too small after enforcing T2+T3 and T+B (khorLabId). n=", length(K_all))
+
+# Reorder each panel to K_all
+P_T2_T <- T2_T$P[, K_all, drop = FALSE]
+P_T3_T <- T3_T$P[, K_all, drop = FALSE]
+P_T2_B <- T2_B$P[, K_all, drop = FALSE]
+P_T3_B <- T3_B$P[, K_all, drop = FALSE]
+
+# Group label sanity: use T2_T as canonical, check others match
+grp_T2T <- T2_T$D %>% dplyr::filter(khorLabId %in% K_all) %>% dplyr::arrange(match(khorLabId, K_all)) %>% dplyr::pull(Group)
+grp_T3T <- T3_T$D %>% dplyr::filter(khorLabId %in% K_all) %>% dplyr::arrange(match(khorLabId, K_all)) %>% dplyr::pull(Group)
+grp_T2B <- T2_B$D %>% dplyr::filter(khorLabId %in% K_all) %>% dplyr::arrange(match(khorLabId, K_all)) %>% dplyr::pull(Group)
+grp_T3B <- T3_B$D %>% dplyr::filter(khorLabId %in% K_all) %>% dplyr::arrange(match(khorLabId, K_all)) %>% dplyr::pull(Group)
+
+if (!identical(grp_T2T, grp_T3T)) stop("Group label mismatch within T across T2 vs T3 for paired khorLabId.")
+if (!identical(grp_T2T, grp_T2B)) stop("Group label mismatch between T and B at T2 for paired khorLabId.")
+if (!identical(grp_T2T, grp_T3B)) stop("Group label mismatch between T and B at T3 for paired khorLabId.")
+
+D_canon <- tibble(
+  khorLabId = K_all,
+  Group = grp_T2T
+)
+
+write_csv(D_canon, file.path(out_sets$TB_combined$tables, "T2_to_T3_design_khorLabId_roster_paired_T_and_B.csv"))
+
+audit_add("[INFO] Paired khorLabId total: ", length(K_all),
+          " | TC: ", sum(D_canon$Group == "TC"),
+          " | DS: ", sum(D_canon$Group == "DS"))
+```
+
+```{r net_004_TB_T2_and_T3_matrices, message=FALSE}
+
+# ============================================================
+# Build TB matrices for T2 nodes (using T2 values) and T3 nodes (using T3 values),
+# then combine into one square matrix per group with time-tagged rownames.
+# Donor key is khorLabId (paired across timepoints and modalities).
+# ============================================================
+
+# Node vectors from CSVs (these are your original node_ids like "T::..." and "B::...")
+nodes_T2 <- as.character(N2$node_id)
+nodes_T3 <- as.character(N3$node_id)
+
+if (any(is.na(nodes_T2) | nodes_T2 == "")) stop("T2 node_id has NA/blank values.")
+if (any(is.na(nodes_T3) | nodes_T3 == "")) stop("T3 node_id has NA/blank values.")
+
+is_Tnode <- function(x) startsWith(as.character(x), "T::")
+is_Bnode <- function(x) startsWith(as.character(x), "B::")
+
+T2_Tnodes <- nodes_T2[vapply(nodes_T2, is_Tnode, logical(1))]
+T2_Bnodes <- nodes_T2[vapply(nodes_T2, is_Bnode, logical(1))]
+T3_Tnodes <- nodes_T3[vapply(nodes_T3, is_Tnode, logical(1))]
+T3_Bnodes <- nodes_T3[vapply(nodes_T3, is_Bnode, logical(1))]
+
+strip_mod_pref <- function(x) {
+  x <- as.character(x)
+  if (startsWith(x, "T::") || startsWith(x, "B::")) return(substr(x, 4, nchar(x)))
+  stop("strip_mod_pref expected T:: or B:: node_id, got: ", x)
+}
+
+T2_Tsubs <- vapply(T2_Tnodes, strip_mod_pref, character(1))
+T2_Bsubs <- vapply(T2_Bnodes, strip_mod_pref, character(1))
+T3_Tsubs <- vapply(T3_Tnodes, strip_mod_pref, character(1))
+T3_Bsubs <- vapply(T3_Bnodes, strip_mod_pref, character(1))
+
+# Hard presence checks (no silent drops)
+missing_T2T <- setdiff(T2_Tsubs, rownames(P_T2_T))
+missing_T3T <- setdiff(T3_Tsubs, rownames(P_T3_T))
+missing_T2B <- setdiff(T2_Bsubs, rownames(P_T2_B))
+missing_T3B <- setdiff(T3_Bsubs, rownames(P_T3_B))
+
+if (length(missing_T2T) > 0) stop("Some T2 T-subsets not found in P_T2_T rownames. Example: ", missing_T2T[1])
+if (length(missing_T3T) > 0) stop("Some T3 T-subsets not found in P_T3_T rownames. Example: ", missing_T3T[1])
+if (length(missing_T2B) > 0) stop("Some T2 B-subsets not found in P_T2_B rownames. Example: ", missing_T2B[1])
+if (length(missing_T3B) > 0) stop("Some T3 B-subsets not found in P_T3_B rownames. Example: ", missing_T3B[1])
+
+# Per-group donor lists (khorLabId)
+K_TC <- D_canon$khorLabId[D_canon$Group == "TC"]
+K_DS <- D_canon$khorLabId[D_canon$Group == "DS"]
+
+# Build T2 block (TC/DS)
+M_T2_TC <- rbind(
+  P_T2_T[T2_Tsubs, K_TC, drop = FALSE],
+  P_T2_B[T2_Bsubs, K_TC, drop = FALSE]
+)
+rownames(M_T2_TC) <- c(paste0("T2::", T2_Tnodes), paste0("T2::", T2_Bnodes))
+
+M_T2_DS <- rbind(
+  P_T2_T[T2_Tsubs, K_DS, drop = FALSE],
+  P_T2_B[T2_Bsubs, K_DS, drop = FALSE]
+)
+rownames(M_T2_DS) <- c(paste0("T2::", T2_Tnodes), paste0("T2::", T2_Bnodes))
+
+# Build T3 block (TC/DS)
+M_T3_TC <- rbind(
+  P_T3_T[T3_Tsubs, K_TC, drop = FALSE],
+  P_T3_B[T3_Bsubs, K_TC, drop = FALSE]
+)
+rownames(M_T3_TC) <- c(paste0("T3::", T3_Tnodes), paste0("T3::", T3_Bnodes))
+
+M_T3_DS <- rbind(
+  P_T3_T[T3_Tsubs, K_DS, drop = FALSE],
+  P_T3_B[T3_Bsubs, K_DS, drop = FALSE]
+)
+rownames(M_T3_DS) <- c(paste0("T3::", T3_Tnodes), paste0("T3::", T3_Bnodes))
+
+# Combined time-tagged matrices per group
+M_TC <- rbind(M_T2_TC, M_T3_TC)
+M_DS <- rbind(M_T2_DS, M_T3_DS)
+
+stopifnot(identical(colnames(M_TC), K_TC))
+stopifnot(identical(colnames(M_DS), K_DS))
+
+audit_add("[INFO] TB time-tagged matrices:",
+          " | TC dims=", paste(dim(M_TC), collapse=" x "),
+          " | DS dims=", paste(dim(M_DS), collapse=" x "))
+```
+
+```{r net_005_heatmap_helper, message=FALSE}
+# ============================================================
+# Heatmap helper (unchanged behavior)
+# ============================================================
+
+plot_corr_with_top_dendro <- function(
+  Cmat,
+  title,
+  subtitle = NULL,
+  ord_override = NULL,
+  hc_override  = NULL,
+  fill_label   = expression(rho),
+  fill_limits  = c(-1, 1),
+  axis_text_size = 7.5
+) {
+  stopifnot(nrow(Cmat) == ncol(Cmat))
+  stopifnot(identical(rownames(Cmat), colnames(Cmat)))
+
+  if (!is.null(ord_override)) {
+    stopifnot(is.character(ord_override))
+    stopifnot(all(ord_override %in% rownames(Cmat)))
+    ord <- ord_override
+  } else if (!is.null(hc_override)) {
+    ord <- rownames(Cmat)[hc_override$order]
+  } else {
+    D <- as.dist(1 - Cmat)
+    hc_override <- hclust(D, method = "complete")
+    ord <- rownames(Cmat)[hc_override$order]
+  }
+
+  if (is.null(hc_override)) {
+    D <- as.dist(1 - Cmat)
+    hc_override <- hclust(D, method = "complete")
+  }
+
+  C_ord <- Cmat[ord, ord, drop = FALSE]
+
+  # display label shortening: remove antigen_specific token and time tag for readability
+  strip_tokens <- function(x) {
+    y <- as.character(x)
+
+    # remove time tag prefix for display only
+    y <- gsub("T2::", "", y, fixed = TRUE)
+    y <- gsub("T3::", "", y, fixed = TRUE)
+
+    # remove antigen_specific token
+    y <- gsub("antigen_specific/", "", y, fixed = TRUE)
+    y <- gsub("/antigen_specific", "", y, fixed = TRUE)
+    y <- gsub("antigen_specific",  "", y, fixed = TRUE)
+
+    while (any(grepl("//", y, fixed = TRUE))) {
+      y <- gsub("//", "/", y, fixed = TRUE)
+    }
+
+    y <- ifelse(startsWith(y, "/"), substring(y, 2), y)
+    y <- ifelse(endsWith(y, "/"), substring(y, 1, nchar(y) - 1), y)
+    y
+  }
+
+  label_map <- strip_tokens(ord)
+  names(label_map) <- ord
+
+  n_sub <- length(ord)
+  dd <- ggdendro::dendro_data(as.dendrogram(hc_override), type = "rectangle")
+
+  p_dend_top <- ggplot(dd$segments) +
+    geom_segment(aes(x = x, y = y, xend = xend, yend = yend), linewidth = 0.25) +
+    scale_x_continuous(limits = c(1, n_sub), expand = c(0, 0)) +
+    scale_y_continuous(expand = c(0, 0)) +
+    coord_cartesian(xlim = c(0.5, n_sub + 0.5), clip = "off") +
+    theme_void() +
+    theme(plot.margin = margin(0,0,0,0))
+
+  df_cor <- as.data.frame(C_ord) %>%
+    tibble::rownames_to_column("subset_y") %>%
+    pivot_longer(-subset_y, names_to = "subset_x", values_to = "val") %>%
+    mutate(
+      subset_x = factor(subset_x, levels = ord),
+      subset_y = factor(subset_y, levels = rev(ord))
+    )
+
+  p_cor <- ggplot(df_cor, aes(x = subset_x, y = subset_y, fill = val)) +
+    geom_tile() +
+    scale_x_discrete(labels = label_map) +
+    scale_y_discrete(labels = label_map) +
+    scale_fill_gradient2(
+      midpoint = 0, limits = fill_limits, oob = scales::squish,
+      low = "#3B4CC0", mid = "white", high = "#B40426",
+      name = fill_label
+    ) +
+    labs(title = title, subtitle = subtitle, x = NULL, y = NULL) +
+    theme_paper +
+    theme(
+      axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = axis_text_size),
+      axis.text.y = element_text(size = axis_text_size),
+      plot.margin = margin(0, 0, 0, 0)
+    )
+
+  p_stack <- cowplot::plot_grid(
+    p_dend_top,
+    p_cor + theme(legend.position = "right"),
+    ncol = 1,
+    align = "v",
+    axis  = "lr",
+    rel_heights = c(0.12, 1)
+  )
+
+  list(plot = p_stack, ord = ord, hc = hc_override, C_ord = C_ord)
+}
+```
+
+
+
+```{r net_006_spearman_correlations, message=FALSE}
+# ============================================================
+# Spearman correlations + tables + heatmaps (TB only)
+# Then differential: Δρ = ρ_TC − ρ_DS (raw)
+# ============================================================
+
+run_corr_pack <- function(M_feat_x_AL, group_label, set_tag, out_tbl, out_plt, min_n = 8) {
+
+  keep_feat <- vapply(seq_len(nrow(M_feat_x_AL)), function(i) {
+    y <- as.numeric(M_feat_x_AL[i, ])
+    ok <- is.finite(y)
+    if (sum(ok) < min_n) return(FALSE)
+    stats::sd(y[ok]) > 0
+  }, logical(1))
+
+  M1 <- M_feat_x_AL[keep_feat, , drop = FALSE]
+
+  audit_add("[RUN]  ", set_tag, " | ", group_label,
+            " : kept=", nrow(M1), "/", nrow(M_feat_x_AL),
+            " (min_n=", min_n, ")")
+
+  if (nrow(M1) < 2) stop(set_tag, " ", group_label, ": <2 features after QC; cannot compute correlations.")
+
+  C_raw <- cor(t(M1), use = "pairwise.complete.obs", method = "spearman")
+
+  L_raw <- upper_long(C_raw)
+  dist_raw <- summ_dist(L_raw) %>% mutate(group = group_label, method = "spearman_raw", set = set_tag)
+  feat_raw <- per_feat_stats(C_raw) %>% mutate(group = group_label, method = "spearman_raw", set = set_tag)
+
+  write_csv(dist_raw, file.path(out_tbl, paste0(set_tag, "_", group_label, "_CorrDist_spearman_raw.csv")))
+  write_csv(L_raw %>% mutate(group = group_label, method = "spearman_raw", set = set_tag),
+            file.path(out_tbl, paste0(set_tag, "_", group_label, "_CorrPairs_spearman_raw_upperTriangle.csv")))
+  write_csv(feat_raw, file.path(out_tbl, paste0(set_tag, "_", group_label, "_CorrPerFeature_spearman_raw.csv")))
+
+  # Edge list table
+  E_raw <- L_raw %>%
+    mutate(
+      abs_r = abs(r),
+      nodeType_1 = node_type_from_id(subset_1),
+      nodeType_2 = node_type_from_id(subset_2),
+      edgeClass  = edge_class_from_nodes(nodeType_1, nodeType_2),
+      group = group_label,
+      method = "spearman_raw",
+      set = set_tag
+    )
+  write_csv(E_raw, file.path(out_tbl, paste0(set_tag, "_", group_label, "_Edges_spearman_raw_upperTriangle.csv")))
+
+  # Plot heatmap (own clustering)
+  h_raw <- plot_corr_with_top_dendro(
+    C_raw,
+    title = paste0(set_tag, " | ", group_label, " : Spearman correlation (raw pctParent; time-tagged T2+T3 nodes)"),
+    subtitle = "Ordering from hclust(as.dist(1-ρ)) computed on the SAME matrix used for tables",
+    fill_label = expression(rho),
+    fill_limits = c(-1, 1)
+  )
+  ggsave_pdf(file.path(out_plt, paste0(set_tag, "_", group_label, "_Heatmap_spearman_raw_TOPDENDRO.pdf")), h_raw$plot, w=12, h=9)
+
+  list(status = "OK", C_raw = C_raw, kept_features = rownames(M1), ord_raw = h_raw$ord, hc_raw = h_raw$hc)
+}
+
+set_tag <- "TB_combined_T2_to_T3"
+min_n <- 8
+
+pack_TC <- run_corr_pack(M_TC, "TC", set_tag, out_sets$TB_combined$tables, out_sets$TB_combined$plots, min_n = min_n)
+pack_DS <- run_corr_pack(M_DS, "DS", set_tag, out_sets$TB_combined$tables, out_sets$TB_combined$plots, min_n = min_n)
+
+make_diff_outputs <- function(set_tag, pack_TC, pack_DS, out_tbl, out_plt) {
+
+  stopifnot(pack_TC$status == "OK", pack_DS$status == "OK")
+  stopifnot(identical(rownames(pack_TC$C_raw), rownames(pack_DS$C_raw)))
+  stopifnot(identical(colnames(pack_TC$C_raw), colnames(pack_DS$C_raw)))
+
+  C_TC <- pack_TC$C_raw
+  C_DS <- pack_DS$C_raw
+  C_diff <- C_TC - C_DS
+
+  # pairwise combined table
+  L_TC <- upper_long(C_TC) %>% dplyr::rename(rho_TC = r)
+  L_DS <- upper_long(C_DS) %>% dplyr::rename(rho_DS = r)
+  L_DF <- upper_long(C_diff) %>% dplyr::rename(delta_rho = r)
+
+  pair_tbl <- L_TC %>%
+    inner_join(L_DS, by = c("subset_1","subset_2")) %>%
+    inner_join(L_DF, by = c("subset_1","subset_2")) %>%
+    mutate(
+      set = set_tag,
+      method = "spearman_raw",
+      contrast = "TC_minus_DS",
+      meaningful_threshold = 0.3,
+      abs_rho_TC = abs(rho_TC),
+      abs_rho_DS = abs(rho_DS),
+      abs_delta  = abs(delta_rho),
+      reportable = (abs_delta >= 0.3),
+      class = vapply(
+        seq_len(nrow(.)),
+        function(i) classify_diff_edge(rho_TC[i], rho_DS[i], meaningful = 0.3),
+        character(1)
+      )
+    )
+
+  write_csv(
+    pair_tbl,
+    file.path(out_tbl, paste0(set_tag, "_DiffCorr_TCminusDS_spearman_raw_pairs_ALL_thr0.3.csv"))
+  )
+
+  pair_tbl_reportable <- pair_tbl %>%
+    dplyr::filter(reportable) %>%
+    dplyr::arrange(desc(abs_delta), desc(pmax(abs_rho_TC, abs_rho_DS)))
+
+  write_csv(
+    pair_tbl_reportable,
+    file.path(out_tbl, paste0(set_tag, "_DiffCorr_TCminusDS_spearman_raw_pairs_REPORTABLE_thr0.3.csv"))
+  )
+
+  # Export diff matrix + upper triangle
+  write_csv(as.data.frame(C_diff) %>% tibble::rownames_to_column("subset"),
+            file.path(out_tbl, paste0(set_tag, "_DiffCorr_TCminusDS_spearman_raw_matrix.csv")))
+
+  L_diff <- upper_long(C_diff) %>% mutate(set = set_tag, method = "spearman_raw", contrast = "TC_minus_DS")
+  write_csv(L_diff, file.path(out_tbl, paste0(set_tag, "_DiffCorr_TCminusDS_spearman_raw_upperTriangle.csv")))
+
+  # Plot DS in TC order (aligned)
+  h_DS_aligned <- plot_corr_with_top_dendro(
+    C_DS,
+    title = paste0(set_tag, " | DS: Spearman ρ (raw) — ORDERED BY TC"),
+    subtitle = "Dendrogram and ordering copied from TC for aligned comparison",
+    ord_override = pack_TC$ord_raw,
+    hc_override  = pack_TC$hc_raw,
+    fill_label   = expression(rho),
+    fill_limits  = c(-1, 1)
+  )
+  ggsave_pdf(file.path(out_plt, paste0(set_tag, "_DS_Heatmap_spearman_raw_TOPDENDRO_ORDERED_BY_TC.pdf")),
+             h_DS_aligned$plot, w=12, h=9)
+
+  # Plot Δρ in TC order
+  h_diff <- plot_corr_with_top_dendro(
+    C_diff,
+    title = paste0(set_tag, " | Differential correlation (raw): Δρ = ρ_TC − ρ_DS"),
+    subtitle = "Ordering and dendrogram copied from TC",
+    ord_override = pack_TC$ord_raw,
+    hc_override  = pack_TC$hc_raw,
+    fill_label   = expression(Delta*rho),
+    fill_limits  = c(-1, 1)
+  )
+  ggsave_pdf(file.path(out_plt, paste0(set_tag, "_DiffCorr_TCminusDS_spearman_raw_TOPDENDRO_ORDERED_BY_TC.pdf")),
+             h_diff$plot, w=12, h=9)
+
+  # Plot Δρ natural order
+  h_diff_nat <- plot_corr_with_top_dendro(
+    C_diff,
+    title = paste0(set_tag, " | Differential correlation (raw): Δρ = ρ_TC − ρ_DS (NATURAL ORDER)"),
+    subtitle = "Dendrogram and ordering computed from Δρ itself (hclust(as.dist(1-Δρ)))",
+    fill_label = expression(Delta*rho),
+    fill_limits = c(-1, 1)
+  )
+  ggsave_pdf(file.path(out_plt, paste0(set_tag, "_DiffCorr_TCminusDS_spearman_raw_TOPDENDRO_NATURAL_ORDER.pdf")),
+             h_diff_nat$plot, w=12, h=9)
+
+  invisible(C_diff)
+}
+
+C_diff <- make_diff_outputs(set_tag, pack_TC, pack_DS, out_sets$TB_combined$tables, out_sets$TB_combined$plots)
+audit_add("[OK] Correlation + differential outputs written for: ", set_tag)
+
+```
+
+
+```{r net_007_new_network_neighborhood_STAR_style_plotz_done, message=FALSE}
+
+# ============================================================
+# Cytoscape-style STAR neighborhood plots (TB_combined_T2_to_T3)
+# FIXED:
+#   - CD25, CD127, CD21, IgD anchor labels moved OUTSIDE circles
+#   - Edge time legend at bottom (no interference with node color scale)
+#   - Edge time encoded via alpha (T2–T2 / T3–T3 / T2–T3)
+#   - No ggplot '+' chain errors
+# ============================================================
+suppressPackageStartupMessages({
+  library(ggnewscale)
+})
+tb_tbl <- out_sets$TB_combined$tables
+
+# Read edges + diff tables produced above (cold: from disk)
+tc_edges_fp <- file.path(tb_tbl, paste0(set_tag, "_TC_Edges_spearman_raw_upperTriangle.csv"))
+rep_fp      <- file.path(tb_tbl, paste0(set_tag, "_DiffCorr_TCminusDS_spearman_raw_pairs_REPORTABLE_thr0.3.csv"))
+
+if (!file.exists(tc_edges_fp)) stop("Missing TC edges file: ", tc_edges_fp)
+if (!file.exists(rep_fp)) stop("Missing REPORTABLE file: ", rep_fp)
+
+E_TC_all <- readr::read_csv(tc_edges_fp, show_col_types = FALSE)
+stopifnot(all(c("subset_1","subset_2","r") %in% names(E_TC_all)))
+
+E_rep <- readr::read_csv(rep_fp, show_col_types = FALSE)
+stopifnot(all(c("subset_1","subset_2","rho_TC","rho_DS","delta_rho","reportable") %in% names(E_rep)))
+
+# Restrict to the time-tagged node universe we built
+nodes_universe <- as.character(nodes_time_all$node_id_time)
+E_TC_all <- E_TC_all %>%
+  dplyr::filter(.data$subset_1 %in% nodes_universe, .data$subset_2 %in% nodes_universe)
+
+E_rep_use <- E_rep %>%
+  dplyr::filter(.data$reportable) %>%
+  dplyr::filter(.data$subset_1 %in% nodes_universe, .data$subset_2 %in% nodes_universe)
+
+audit_add("[INFO] REPORTABLE edges inside node universe: ", nrow(E_rep_use))
+
+# ---------------------------
+# Nodes (time-tagged)
+# ---------------------------
+nodes_df <- nodes_time_all %>%
+  dplyr::transmute(
+    node_id = as.character(node_id_time),
+    fc_dir = as.character(fc_dir),
+    nodeType = as.character(nodeType),
+    label_short = as.character(label_short),
+    timepoint = as.character(timepoint)
+  ) %>%
+  dplyr::mutate(
+    label_short = dplyr::if_else(
+      is.na(label_short) | label_short == "",
+      vapply(node_id, short_node_label, character(1)),
+      label_short
+    )
+  )
+
+# ---------------------------
+# Compute TC edge p-values + BH FDR from donor vectors in M_TC
+# ---------------------------
+rho_thr <- 0.3
+
+spearman_p <- function(x, y) {
+  ok <- is.finite(x) & is.finite(y)
+  if (sum(ok) < 8) return(NA_real_)
+  out <- suppressWarnings(stats::cor.test(x[ok], y[ok], method = "spearman", exact = FALSE))
+  as.numeric(out$p.value)
+}
+
+E_TC_all <- E_TC_all %>%
+  dplyr::mutate(
+    rho_TC = suppressWarnings(as.numeric(.data$r)),
+    abs_rho_TC = abs(.data$rho_TC),
+    sign_TC = dplyr::if_else(.data$rho_TC >= 0, "pos", "neg")
+  )
+
+E_TC_stats_all <- E_TC_all %>%
+  dplyr::transmute(
+    subset_1 = as.character(.data$subset_1),
+    subset_2 = as.character(.data$subset_2),
+    rho_TC   = as.numeric(.data$rho_TC),
+    abs_rho_TC = as.numeric(.data$abs_rho_TC),
+    sign_TC  = as.character(.data$sign_TC),
+    p_TC = purrr::map2_dbl(.data$subset_1, .data$subset_2,
+                           ~ spearman_p(as.numeric(M_TC[.x, ]), as.numeric(M_TC[.y, ])))
+  ) %>%
+  dplyr::mutate(
+    fdr_TC = p.adjust(.data$p_TC, method = "BH")
+  )
+
+readr::write_csv(E_TC_stats_all, file.path(net_out_root, "TB_combined_T2_to_T3_TC_edges_ALL_with_p_FDR.csv"))
+
+# Baseline TC edges: abs(rho)>0.3 AND edge BH-FDR<0.05
+E_TC_plot_fdr05 <- E_TC_stats_all %>%
+  dplyr::filter(is.finite(abs_rho_TC) & abs_rho_TC > rho_thr) %>%
+  dplyr::filter(is.finite(fdr_TC) & fdr_TC < 0.05)
+
+if (nrow(E_TC_plot_fdr05) == 0) stop("No TC edges pass abs(rho)>0.3 AND edge BH-FDR<0.05 for T2_to_T3.")
+
+audit_add("[INFO] Baseline TC edges (abs>0.3 & edgeFDR<0.05): n=", nrow(E_TC_plot_fdr05))
+
+# Keep ONLY reportable edges that overlap baseline TC edges
+baseline_keys <- edge_key(E_TC_plot_fdr05$subset_1, E_TC_plot_fdr05$subset_2)
+
+E_rep_use_fdr <- E_rep_use %>%
+  dplyr::mutate(key = edge_key(subset_1, subset_2)) %>%
+  dplyr::filter(key %in% baseline_keys) %>%
+  dplyr::select(-key)
+
+audit_add("[INFO] REPORTABLE edges retained for overlay after baseline match: n=", nrow(E_rep_use_fdr))
+
+# ---------------------------
+# Edge-induced node set (no isolates)
+# ---------------------------
+nodes_keep <- unique(c(E_TC_plot_fdr05$subset_1, E_TC_plot_fdr05$subset_2,
+                       E_rep_use_fdr$subset_1, E_rep_use_fdr$subset_2))
+nodes_df2 <- nodes_df %>% dplyr::filter(node_id %in% nodes_keep)
+
+readr::write_csv(nodes_df2, file.path(net_out_root, "TB_combined_T2_to_T3_nodes_with_foldChange_direction_timeTagged.csv"))
+
+# ---------------------------
+# Fixed layout from baseline graph
+# ---------------------------
+set.seed(20260302)
+g_TC <- igraph::graph_from_data_frame(
+  d = E_TC_plot_fdr05 %>% dplyr::transmute(from=subset_1, to=subset_2,
+                                           abs_rho_TC=abs_rho_TC, sign_TC=sign_TC),
+  directed = FALSE,
+  vertices = nodes_df2 %>% dplyr::rename(name = node_id)
+)
+
+set.seed(20260302)
+lay <- igraph::layout_with_fr(g_TC, niter = 5000)
+colnames(lay) <- c("x","y")
+coords_all <- as.data.frame(lay) %>% dplyr::mutate(name = igraph::V(g_TC)$name)
+
+xy0 <- coords_all %>%
+  dplyr::rename(node_id = name, x = x, y = y) %>%
+  dplyr::left_join(nodes_df2, by = "node_id")
+
+# ---------------------------
+# STAR neighborhoods
+# ---------------------------
+terminals_to_cluster <- c("CD127+","CD25+","CD38+","ICOS+","IgD+","CD21+","OX40+")
+
+xy0 <- xy0 %>%
+  dplyr::mutate(neigh = dplyr::if_else(label_short %in% terminals_to_cluster, label_short, NA_character_))
+
+cent <- xy0 %>%
+  dplyr::filter(!is.na(neigh)) %>%
+  dplyr::group_by(neigh) %>%
+  dplyr::summarise(
+    n = dplyr::n(),
+    cx = mean(x, na.rm = TRUE),
+    cy = mean(y, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(n >= 2)
+
+if (nrow(cent) == 0) stop("STAR skipped: no terminal label has >=2 nodes in baseline EDGE-FDR network.")
+
+# global center + span
+g_cx <- mean(xy0$x, na.rm = TRUE)
+g_cy <- mean(xy0$y, na.rm = TRUE)
+span <- max(diff(range(xy0$x, na.rm = TRUE)), diff(range(xy0$y, na.rm = TRUE)))
+
+base_rad <- 0.045 * span
+n_min <- min(cent$n, na.rm = TRUE)
+
+anchor_tbl <- cent %>%
+  dplyr::transmute(neigh, ax = cx, ay = cy, n) %>%
+  dplyr::mutate(
+    rad_i = base_rad * sqrt(n / n_min),
+    circle_r = 1.35 * rad_i
+  )
+
+# ring placement
+xy_star <- xy0 %>%
+  dplyr::left_join(anchor_tbl %>% dplyr::select(neigh, ax, ay, n, rad_i, circle_r), by = "neigh") %>%
+  dplyr::group_by(neigh) %>%
+  dplyr::mutate(
+    k = dplyr::row_number(),
+    n2 = dplyr::if_else(!is.na(neigh), dplyr::first(n), NA_integer_),
+    theta = ifelse(!is.na(neigh), 2*pi*(k-1)/n2, NA_real_),
+    x_nb = ifelse(!is.na(neigh), ax + dplyr::first(rad_i)*cos(theta), x),
+    y_nb = ifelse(!is.na(neigh), ay + dplyr::first(rad_i)*sin(theta), y)
+  ) %>%
+  dplyr::ungroup()
+
+# modest whitespace push for non-neighborhood nodes
+push_alpha <- 0.18
+xy_star <- xy_star %>%
+  dplyr::mutate(
+    dx = x_nb - g_cx,
+    dy = y_nb - g_cy,
+    x2 = dplyr::if_else(is.na(neigh), g_cx + (1 + push_alpha) * dx, x_nb),
+    y2 = dplyr::if_else(is.na(neigh), g_cy + (1 + push_alpha) * dy, y_nb)
+  )
+
+xy_star2 <- xy_star %>%
+  dplyr::transmute(node_id, x = x2, y = y2, fc_dir, nodeType, label_short, neigh)
+
+# ============================================================
+# MANUAL POSITION NUDGES (append-only)
+#   - push T2 CD161 left + up so its connection is visually separated
+#   - nudge TIGIT node up slightly so it doesn't overlap CD127 label
+# ============================================================
+
+cd161_t2_id <- "T2::T::CD4RO+/antigen_specific/CD161+"
+cd161_t3_id <- "T3::T::CD4RO+/antigen_specific/CD161+"
+tigit_t2_id <- "T2::T::CD4RO+/antigen_specific/OX40+/TIGIT+"
+
+# Use span-scaled nudges so it behaves across layouts
+dx_cd161 <- 0.18 * span   # left
+dy_cd161 <- 0.12 * span   # up
+dy_tigit <- 0.05 * span   # small up nudge
+
+# reference: where is the T3 CD161? (so T2 CD161 ends up above it)
+ref_cd161_t3 <- xy_star2 %>%
+  dplyr::filter(node_id == cd161_t3_id) %>%
+  dplyr::slice(1)
+
+xy_star2 <- xy_star2 %>%
+  dplyr::mutate(
+    # --- CD161 (T2) ---
+    x = dplyr::if_else(node_id == cd161_t2_id, x - dx_cd161, x),
+    y = dplyr::if_else(node_id == cd161_t2_id, y + dy_cd161, y),
+    
+    # If T3 CD161 exists, force T2 CD161 to be above it (keeps your requested ordering)
+    y = dplyr::if_else(
+      node_id == cd161_t2_id & nrow(ref_cd161_t3) == 1,
+      pmax(y, ref_cd161_t3$y + 0.06 * span),
+      y
+    ),
+    
+    # --- TIGIT node ---
+    y = dplyr::if_else(node_id == tigit_t2_id, y + dy_tigit, y)
+  )
+
+# edge coords using STAR positions
+edge_coords_star2 <- E_TC_plot_fdr05 %>%
+  dplyr::left_join(xy_star2 %>% dplyr::rename(subset_1 = node_id, x1 = x, y1 = y), by = "subset_1") %>%
+  dplyr::left_join(xy_star2 %>% dplyr::rename(subset_2 = node_id, x2 = x, y2 = y), by = "subset_2")
+
+# edge time counts + alpha mapping (NO color scale)
+edge_coords_star2 <- edge_coords_star2 %>%
+  dplyr::mutate(edge_time = edge_time_class(subset_1, subset_2))
+
+tab_time <- table(edge_coords_star2$edge_time, useNA="no")
+n_t2t2 <- if ("T2–T2" %in% names(tab_time)) as.integer(tab_time[["T2–T2"]]) else 0L
+n_t3t3 <- if ("T3–T3" %in% names(tab_time)) as.integer(tab_time[["T3–T3"]]) else 0L
+n_t2t3 <- if ("T2–T3" %in% names(tab_time)) as.integer(tab_time[["T2–T3"]]) else 0L
+audit_add("[INFO] STAR baseline edge_time counts: T2–T2=", n_t2t2, " | T3–T3=", n_t3t3, " | T2–T3=", n_t2t3)
+
+# camera for STAR
+pad_star <- 0.12 * span
+xlim_star <- range(xy_star2$x, na.rm = TRUE) + c(-pad_star, pad_star)
+ylim_star <- range(xy_star2$y, na.rm = TRUE) + c(-pad_star, pad_star)
+
+# ---- Anchor labels OUTSIDE circles (preserve CD21/IgD; refine CD127/CD38/ICOS/CD25) ----
+label_k <- 0.18
+
+anchor_labels <- anchor_tbl %>%
+  dplyr::mutate(
+    lab_x = ax,
+    lab_y = ay,
+    # OX40+ : top-center outside
+    lab_y = dplyr::if_else(neigh == "OX40+",
+                           ay + circle_r + label_k * circle_r,
+                           lab_y),
+    # CD21+ : top-center outside
+    lab_y = dplyr::if_else(neigh == "CD21+",
+                           ay + circle_r + label_k * circle_r,
+                           lab_y),
+    
+    # IgD+ : bottom-center outside
+    lab_y = dplyr::if_else(neigh == "IgD+",
+                           ay - circle_r - label_k * circle_r,
+                           lab_y),
+    
+    # CD127, CD38, ICOS : top-center outside (bottom of letters touches circle top)
+    lab_y = dplyr::if_else(neigh %in% c("CD127+","CD38+","ICOS+"),
+                           ay + circle_r + label_k * circle_r,
+                           lab_y),
+    
+    # CD25 : bottom-right outside (avoid CXCR3_dim dashed line)
+    lab_x = dplyr::if_else(neigh == "CD25+",
+                           ax + 0.55 * circle_r,
+                           lab_x),
+    lab_y = dplyr::if_else(neigh == "CD25+",
+                           ay - circle_r - label_k * circle_r,
+                           lab_y)
+  )
+
+# ---- Edge time colors (requested) ----
+edge_time_color_map <- c(
+  "T2–T2" = "#00A087FF",
+  "T3–T3" = "#3C5488FF",
+  "T2–T3" = "#E64B35FF"
+)
+
+# Ensure edge_time is a factor with stable legend order
+edge_coords_star2 <- edge_coords_star2 %>%
+  dplyr::mutate(edge_time = factor(edge_time, levels = c("T2–T2","T3–T3","T2–T3")))
+
+# Dummy rows so legend always shows all 3 levels (even if count is 0)
+edge_time_legend_df <- tibble::tibble(
+  x = rep(NA_real_, 3),
+  y = rep(NA_real_, 3),
+  edge_time = factor(c("T2–T2","T3–T3","T2–T3"), levels = c("T2–T2","T3–T3","T2–T3"))
+)
+
+# Styling maps
+node_color_map <- c(DS_up = "#B40426", DS_down = "#3B4CC0", "NA" = "grey70")
+edge_linetype_map <- c(pos = "solid", neg = "dashed")
+# ---- Manual labels for problem nodes (placed relative to their node coords) ----
+cd161_t2_id <- "T2::T::CD4RO+/antigen_specific/CD161+"
+cd161_t3_id <- "T3::T::CD4RO+/antigen_specific/CD161+"
+tigit_t2_id <- "T2::T::CD4RO+/antigen_specific/OX40+/TIGIT+"
+
+manual_labs <- xy_star2 %>%
+  dplyr::filter(node_id %in% c(cd161_t2_id, cd161_t3_id, tigit_t2_id)) %>%
+  dplyr::mutate(
+    # default: label at node
+    lab_x = x,
+    lab_y = y,
+    
+    # CD161 (T2): push left + up so it sits above/left of other CD161
+    lab_x = dplyr::if_else(node_id == cd161_t2_id, x - 0.10 * span, lab_x),
+    lab_y = dplyr::if_else(node_id == cd161_t2_id, y + 0.10 * span, lab_y),
+    
+    # CD161 (T3): push slightly down/right so the two CD161 labels separate
+    lab_x = dplyr::if_else(node_id == cd161_t3_id, x + 0.06 * span, lab_x),
+    lab_y = dplyr::if_else(node_id == cd161_t3_id, y - 0.05 * span, lab_y),
+    
+    # TIGIT: nudge up so it never overlaps the CD127 anchor label
+    lab_y = dplyr::if_else(node_id == tigit_t2_id, y + 0.06 * span, lab_y)
+  ) %>%
+  dplyr::select(node_id, lab_x, lab_y, label_short)
+
+# nodes that ggrepel should NOT touch
+repel_exclude_ids <- manual_labs$node_id
+# ============================================================
+# (1) STAR baseline plot (edge_time = COLOR; node fc_dir = COLOR via new_scale_color)
+# ============================================================
+set.seed(20260302)
+
+p_star <- ggplot() +
+  ggforce::geom_circle(
+    data = anchor_tbl,
+    aes(x0 = ax, y0 = ay, r = circle_r),
+    inherit.aes = FALSE,
+    color = "grey70",
+    linewidth = 0.25
+  ) +
+  geom_label(
+    data = anchor_labels,
+    aes(x = lab_x, y = lab_y, label = neigh),
+    inherit.aes = FALSE,
+    fill = "white", color = "black",
+    label.size = 0,
+    size = 3.4
+  ) +
+  # baseline edges: time = color, sign = linetype
+  geom_segment(
+    data = edge_coords_star2,
+    aes(x = x1, y = y1, xend = x2, yend = y2,
+        linewidth = abs_rho_TC, linetype = sign_TC, color = edge_time),
+    alpha = 0.95,
+    lineend = "round"
+  ) +
+  # dummy legend rows (no draw) but forces the legend to include all time classes
+  geom_point(
+    data = edge_time_legend_df,
+    aes(x = x, y = y, color = edge_time),
+    inherit.aes = FALSE
+  ) +
+  scale_color_manual(values = edge_time_color_map, name = "Edge time") +
+  scale_linetype_manual(values = edge_linetype_map, name = "sign(rho_TC)") +
+  scale_linewidth(range = c(0.5, 3.5), guide = "none") +
+  ggnewscale::new_scale_color() +
+  # nodes: fc_dir uses a NEW color scale (no collision)
+  geom_point(
+    data = xy_star2,
+    aes(x = x, y = y, color = fc_dir, shape = nodeType),
+    size = 4.0, stroke = 0.3
+  ) +
+  #manual labels for CD161/TIGIT
+  geom_label(
+    data = manual_labs,
+    aes(x = lab_x, y = lab_y, label = label_short),
+    inherit.aes = FALSE,
+    fill = "white", color = "black",
+    label.size = 0,
+    size = 3.2
+  ) +
+  
+  # 2) ggrepel for everything else (excluding those ids)
+  ggrepel::geom_label_repel(
+    data = xy_star2 %>%
+      dplyr::filter(is.na(neigh)) %>%
+      dplyr::filter(!(node_id %in% repel_exclude_ids)),
+    aes(x = x, y = y, label = label_short),
+    inherit.aes = FALSE,
+    fill = "white", color = "black",
+    label.size = 0,
+    size = 3.2,
+    box.padding = 0.25,
+    point.padding = 0.15,
+    min.segment.length = 0,
+    segment.color = NA,
+    force = 1.0,
+    max.overlaps = Inf
+  )+
+  scale_color_manual(values = node_color_map, name = "DS vs TC (foldChange)") +
+  scale_shape_manual(values = c(T = 16, B = 17), name = "Node type") +
+  coord_cartesian(xlim = xlim_star, ylim = ylim_star, expand = FALSE, clip = "on") +
+  theme_void() +
+  theme(
+    plot.title = element_text(size = 11, face = "bold"),
+    legend.position = "bottom",
+    legend.box = "vertical",
+    legend.text = element_text(size = 7),
+    legend.title = element_text(size = 8),
+    plot.margin = margin(10, 8, 8, 8)
+  ) +
+  labs(title = "TB_combined | TC network (T2_to_T3) — EDGE-FDR<0.05 with STAR neighborhoods (v2)")
+
+ggsave(
+  filename = file.path(net_out_root, "TB_combined_TC_network_edgeFDRlt0.05_NEIGHBORHOODS_STAR_v2.pdf"),
+  plot = p_star, width = 6, height = 7, device = cairo_pdf, limitsize = FALSE
+)
+
+# ============================================================
+# (2) STAR baseline + REPORTABLE DS overlay
+# ============================================================
+if (nrow(E_rep_use_fdr) > 0) {
+  
+  E_rep_overlay_star <- E_rep_use_fdr %>%
+    dplyr::transmute(
+      subset_1 = as.character(subset_1),
+      subset_2 = as.character(subset_2),
+      rho_DS   = as.numeric(rho_DS),
+      abs_rho_DS = abs(rho_DS),
+      sign_DS  = dplyr::if_else(is.finite(rho_DS) & rho_DS >= 0, "pos", "neg")
+    ) %>%
+    dplyr::mutate(key = edge_key(subset_1, subset_2)) %>%
+    dplyr::left_join(
+      E_TC_plot_fdr05 %>% dplyr::transmute(k = edge_key(subset_1, subset_2), abs_rho_TC = abs_rho_TC),
+      by = c("key" = "k")
+    ) %>%
+    dplyr::select(-key)
+  
+  # Export overlay edges that are actually plotted
+  overlay_tbl_out <- E_rep_overlay_star %>%
+    dplyr::mutate(
+      key = edge_key(subset_1, subset_2),
+      overlay_rule = "REPORTABLE & overlaps EDGE-FDR baseline",
+      overlay_width_rule = "DS thinner than TC; ds_w computed after joining TC abs(rho)"
+    ) %>%
+    dplyr::arrange(dplyr::desc(abs(abs_rho_DS)), dplyr::desc(abs(abs_rho_TC)))
+  
+  readr::write_csv(
+    overlay_tbl_out,
+    file.path(net_out_root, "TB_combined_REPORTABLE_overlayEdges_PLOTTED_STAR_v2.csv")
+  )
+  
+  edge_coords_overlay_star <- E_rep_overlay_star %>%
+    dplyr::left_join(xy_star2 %>% dplyr::rename(subset_1 = node_id, x1 = x, y1 = y), by = "subset_1") %>%
+    dplyr::left_join(xy_star2 %>% dplyr::rename(subset_2 = node_id, x2 = x, y2 = y), by = "subset_2")
+  
+  # overlay widths thinner than TC baseline
+  TC_MIN <- 0.5
+  TC_MAX <- 3.5
+  max_abs_fdr <- max(E_TC_plot_fdr05$abs_rho_TC, na.rm = TRUE)
+  
+  edge_coords_overlay_star <- edge_coords_overlay_star %>%
+    dplyr::mutate(
+      tc_w = TC_MIN + (abs_rho_TC - rho_thr) / (max_abs_fdr - rho_thr) * (TC_MAX - TC_MIN),
+      ds_w = pmax(0.12, pmin(0.85 * tc_w, 0.85 * tc_w * (abs_rho_DS / abs_rho_TC)))
+    )
+  set.seed(20260302)
+  p_star_ol <- ggplot() +
+    ggforce::geom_circle(
+      data = anchor_tbl,
+      aes(x0 = ax, y0 = ay, r = circle_r),
+      inherit.aes = FALSE,
+      color = "grey70",
+      linewidth = 0.25
+    ) +
+    geom_label(
+      data = anchor_labels,
+      aes(x = lab_x, y = lab_y, label = neigh),
+      inherit.aes = FALSE,
+      fill = "white", color = "black",
+      label.size = 0,
+      size = 3.4
+    ) +
+    # baseline edges: time = color, sign = linetype
+    geom_segment(
+      data = edge_coords_star2,
+      aes(x = x1, y = y1, xend = x2, yend = y2,
+          linewidth = abs_rho_TC, linetype = sign_TC, color = edge_time),
+      alpha = 0.75,
+      lineend = "round"
+    ) +
+    geom_point(
+      data = edge_time_legend_df,
+      aes(x = x, y = y, color = edge_time),
+      inherit.aes = FALSE
+    ) +
+    scale_color_manual(values = edge_time_color_map, name = "Edge time") +
+    scale_linewidth(range = c(0.4, 2.2), guide = "none") +
+    scale_linetype_manual(values = c(pos = "solid", neg = "dashed"), guide = "none") +
+    ggnewscale::new_scale_color() +
+    # DS overlay (black)
+    geom_segment(
+      data = edge_coords_overlay_star,
+      aes(x = x1, y = y1, xend = x2, yend = y2, linetype = sign_DS),
+      inherit.aes = FALSE,
+      color = "black",
+      linewidth = edge_coords_overlay_star$ds_w,
+      alpha = 1.0,
+      lineend = "butt"
+    ) +
+    scale_linetype_manual(
+      values = c(pos = "solid", neg = "dashed"),
+      breaks = sort(unique(edge_coords_overlay_star$sign_DS)),
+      drop = TRUE,
+      name = "DS sign (overlay)"
+    ) +
+    # nodes + labels
+    geom_point(
+      data = xy_star2,
+      aes(x = x, y = y, color = fc_dir, shape = nodeType),
+      size = 4.0, stroke = 0.3
+    ) +
+    # ggrepel::geom_label_repel(
+    #   data = xy_star2 %>% dplyr::filter(is.na(neigh)),
+    #   aes(x = x, y = y, label = label_short),
+    #   inherit.aes = FALSE,
+    #   fill = "white", color = "black",
+    #   label.size = 0,
+    #   size = 3.2,
+    #   box.padding = 0.25,
+    #   point.padding = 0.15,
+    #   min.segment.length = 0,
+    #   segment.color = NA,
+    #   force = 1.0,
+    #   max.overlaps = Inf
+    # ) +
+    # 1) manual labels for CD161/TIGIT
+    geom_label(
+      data = manual_labs,
+      aes(x = lab_x, y = lab_y, label = label_short),
+      inherit.aes = FALSE,
+      fill = "white", color = "black",
+      label.size = 0,
+      size = 3.2
+    ) +
+    
+    # 2) ggrepel for everything else (excluding those ids)
+    ggrepel::geom_label_repel(
+      data = xy_star2 %>%
+        dplyr::filter(is.na(neigh)) %>%
+        dplyr::filter(!(node_id %in% repel_exclude_ids)),
+      aes(x = x, y = y, label = label_short),
+      inherit.aes = FALSE,
+      fill = "white", color = "black",
+      label.size = 0,
+      size = 3.2,
+      box.padding = 0.25,
+      point.padding = 0.15,
+      min.segment.length = 0,
+      segment.color = NA,
+      force = 1.0,
+      max.overlaps = Inf
+    )+
+    scale_color_manual(values = node_color_map, name = "DS vs TC (foldChange)") +
+    scale_shape_manual(values = c(T = 16, B = 17), name = "Node type") +
+    coord_cartesian(xlim = xlim_star, ylim = ylim_star, expand = FALSE, clip = "on") +
+    theme_void() +
+    theme(
+      plot.title = element_text(size = 11, face = "bold"),
+      legend.position = "bottom",
+      legend.box = "vertical",
+      legend.text = element_text(size = 7),
+      legend.title = element_text(size = 8),
+      plot.margin = margin(10, 8, 8, 8)
+    ) +
+    labs(title = "TB_combined | TC (EDGE-FDR) + REPORTABLE DS overlay — STAR neighborhoods (T2_to_T3)")
+  
+  ggsave(
+    filename = file.path(net_out_root, "TB_combined_TC_network_edgeFDRlt0.05_NEIGHBORHOODS_STAR_v2_with_REPORTABLE_overlay_E1.pdf"),
+    plot = p_star_ol, width = 5.8, height = 6.2, device = cairo_pdf, limitsize = FALSE
+  )
+  
+} else {
+  audit_add("[SKIP] STAR overlay skipped: no REPORTABLE edges overlap baseline.")
+}
+
+audit_add("[OK] Wrote STAR baseline + overlay with edge_time colors (teal/indigo/orange) and refined labels.")
+```
+
+```{r net_008_timesplit_layout_star_plots, message=FALSE}
+
+# ============================================================
+# APPEND-ONLY: TIME-SPLIT LAYOUT (T2 left, T3 right)
+# Purpose:
+#   Make T2–T3 edges directionally obvious by putting all T2 nodes on left,
+#   all T3 nodes on right, and letting T2–T3 edges cross the midline.
+# Outputs (new PDFs):
+#   - TB_combined_TC_network_edgeFDRlt0.05_TIMESPLIT_STAR.pdf
+#   - TB_combined_TC_network_edgeFDRlt0.05_TIMESPLIT_STAR_with_REPORTABLE_overlay_E1.pdf
+#
+# Assumptions:
+#   This chunk runs AFTER net_007, so these exist:
+#     E_TC_plot_fdr05, E_rep_use_fdr, nodes_df2, coords_all, edge_key(), edge_time_class(),
+#     node_color_map, edge_linetype_map, edge_time_color_map, rho_thr
+# ============================================================
+
+stopifnot(exists("E_TC_plot_fdr05", inherits = TRUE))
+stopifnot(exists("nodes_df2", inherits = TRUE))
+stopifnot(exists("coords_all", inherits = TRUE))
+
+# ---- timepoint from node_id prefix ----
+node_time <- function(x) {
+  x <- as.character(x)
+  ifelse(startsWith(x, "T2::"), "T2",
+         ifelse(startsWith(x, "T3::"), "T3", NA_character_))
+}
+
+# ---- base coordinates (from your baseline FR layout) ----
+xy_base <- coords_all %>%
+  dplyr::rename(node_id = name, x = x, y = y) %>%
+  dplyr::left_join(nodes_df2, by = "node_id") %>%
+  dplyr::mutate(tp = node_time(node_id))
+
+stopifnot(all(!is.na(xy_base$tp)))
+
+# ---- split x into left/right halves, preserving within-time relative x ranks ----
+split_coords <- function(df) {
+  stopifnot(all(c("x","y","tp") %in% names(df)))
+
+  # within each timepoint, rescale x into [0,1]
+  df2 <- df %>%
+    dplyr::group_by(tp) %>%
+    dplyr::mutate(
+      x_min = min(x, na.rm = TRUE),
+      x_max = max(x, na.rm = TRUE),
+      x01 = dplyr::if_else(is.finite(x_max - x_min) & (x_max - x_min) > 0,
+                           (x - x_min) / (x_max - x_min),
+                           0.5)
+    ) %>%
+    dplyr::ungroup()
+
+  # global span for y (keep y as-is, but we will pad later)
+  # map to left (T2) and right (T3) halves with a gap
+  gap <- 0.20
+  left_lo <- -1.00
+  left_hi <- -gap
+  right_lo <- gap
+  right_hi <- 1.00
+
+  df2 %>%
+    dplyr::mutate(
+      x_split = dplyr::if_else(
+        tp == "T2",
+        left_lo + x01 * (left_hi - left_lo),
+        right_lo + x01 * (right_hi - right_lo)
+      )
+    )
+}
+
+xy_split0 <- split_coords(xy_base)
+
+# ---- neighborhood logic (rebuilt; no hard-coded anchors) ----
+terminals_to_cluster <- c("CD127+","CD25+","CD38+","ICOS+","IgD+","CD21+","OX40+")
+
+xy_split0 <- xy_split0 %>%
+  dplyr::mutate(
+    # define neighborhoods separately per timepoint so circles stay on their side
+    neigh = dplyr::if_else(label_short %in% terminals_to_cluster,
+                           paste0(tp, "::", label_short),
+                           NA_character_)
+  )
+
+cent <- xy_split0 %>%
+  dplyr::filter(!is.na(neigh)) %>%
+  dplyr::group_by(neigh, tp) %>%
+  dplyr::summarise(
+    n = dplyr::n(),
+    cx = mean(x_split, na.rm = TRUE),
+    cy = mean(y, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(n >= 2)
+
+# if no neighborhoods survive, we still plot nodes/edges; just skip circles
+has_neigh <- nrow(cent) > 0
+
+# global span for radius scaling
+span_y <- diff(range(xy_split0$y, na.rm = TRUE))
+span_x <- diff(range(xy_split0$x_split, na.rm = TRUE))
+span <- max(span_x, span_y)
+
+base_rad <- 0.055 * span  # slightly larger; timesplit has more whitespace
+n_min <- if (has_neigh) min(cent$n, na.rm = TRUE) else 2
+
+anchor_tbl <- if (has_neigh) {
+  cent %>%
+    dplyr::mutate(
+      ax = cx,
+      ay = cy,
+      rad_i = base_rad * sqrt(n / n_min),
+      circle_r = 1.35 * rad_i,
+      label_plain = sub("^[^:]+::", "", neigh) # strip "T2::" for display
+    )
+} else {
+  tibble::tibble()
+}
+
+# place members on rings around anchor centers (only for neighborhoods)
+if (has_neigh) {
+  xy_split <- xy_split0 %>%
+    dplyr::left_join(anchor_tbl %>% dplyr::select(neigh, ax, ay, n, rad_i, circle_r), by = "neigh") %>%
+    dplyr::group_by(neigh) %>%
+    dplyr::mutate(
+      k = dplyr::row_number(),
+      n2 = dplyr::if_else(!is.na(neigh), dplyr::first(n), NA_integer_),
+      theta = ifelse(!is.na(neigh), 2*pi*(k-1)/n2, NA_real_),
+      x_nb = ifelse(!is.na(neigh), ax + dplyr::first(rad_i)*cos(theta), x_split),
+      y_nb = ifelse(!is.na(neigh), ay + dplyr::first(rad_i)*sin(theta), y)
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::transmute(node_id, x = x_nb, y = y_nb, fc_dir, nodeType, label_short, tp, neigh)
+} else {
+  xy_split <- xy_split0 %>%
+    dplyr::transmute(node_id, x = x_split, y = y, fc_dir, nodeType, label_short, tp, neigh)
+}
+
+# ---- edge coords from the new split positions ----
+edge_coords_split <- E_TC_plot_fdr05 %>%
+  dplyr::left_join(xy_split %>% dplyr::rename(subset_1 = node_id, x1 = x, y1 = y), by = "subset_1") %>%
+  dplyr::left_join(xy_split %>% dplyr::rename(subset_2 = node_id, x2 = x, y2 = y), by = "subset_2") %>%
+  dplyr::mutate(edge_time = edge_time_class(subset_1, subset_2))
+
+# reportable overlay coords from split positions (if any)
+edge_coords_overlay_split <- NULL
+if (exists("E_rep_use_fdr", inherits = TRUE) && nrow(E_rep_use_fdr) > 0) {
+
+  E_rep_overlay_split <- E_rep_use_fdr %>%
+    dplyr::transmute(
+      subset_1 = as.character(subset_1),
+      subset_2 = as.character(subset_2),
+      rho_DS   = as.numeric(rho_DS),
+      abs_rho_DS = abs(rho_DS),
+      sign_DS  = dplyr::if_else(is.finite(rho_DS) & rho_DS >= 0, "pos", "neg")
+    )
+
+  edge_coords_overlay_split <- E_rep_overlay_split %>%
+    dplyr::left_join(xy_split %>% dplyr::rename(subset_1 = node_id, x1 = x, y1 = y), by = "subset_1") %>%
+    dplyr::left_join(xy_split %>% dplyr::rename(subset_2 = node_id, x2 = x, y2 = y), by = "subset_2")
+}
+
+# ---- plot window ----
+pad <- 0.12 * span
+xlim2 <- range(xy_split$x, na.rm = TRUE) + c(-pad, pad)
+ylim2 <- range(xy_split$y, na.rm = TRUE) + c(-pad, pad)
+
+# ---- label anchors outside circle (simple rule; no hard mapping) ----
+label_k <- 0.18
+anchor_labels <- if (has_neigh) {
+  anchor_tbl %>%
+    dplyr::mutate(
+      lab_x = ax,
+      lab_y = ay,
+      # place all neighborhood labels above their circles (readability)
+      lab_y = ay + circle_r + label_k * circle_r
+    )
+} else {
+  tibble::tibble()
+}
+
+# Dummy legend rows to guarantee edge_time legend includes all 3 levels
+edge_time_legend_df <- tibble::tibble(
+  x = rep(NA_real_, 3),
+  y = rep(NA_real_, 3),
+  edge_time = factor(c("T2–T2","T3–T3","T2–T3"), levels = c("T2–T2","T3–T3","T2–T3"))
+)
+
+# ============================================================
+# (A) TIME-SPLIT baseline plot
+# ============================================================
+set.seed(20260302)
+p_split <- ggplot() +
+  # circles
+  {if (has_neigh) ggforce::geom_circle(
+    data = anchor_tbl,
+    aes(x0 = ax, y0 = ay, r = circle_r),
+    inherit.aes = FALSE,
+    color = "grey70",
+    linewidth = 0.25
+  )} +
+  {if (has_neigh) geom_label(
+    data = anchor_labels,
+    aes(x = lab_x, y = lab_y, label = label_plain),
+    inherit.aes = FALSE,
+    fill = "white", color = "black",
+    label.size = 0,
+    size = 3.2
+  )} +
+  # edges: time-colored
+  geom_segment(
+    data = edge_coords_split,
+    aes(x = x1, y = y1, xend = x2, yend = y2,
+        linewidth = abs_rho_TC, linetype = sign_TC, color = edge_time),
+    alpha = 0.95,
+    lineend = "round"
+  ) +
+  geom_point(
+    data = edge_time_legend_df,
+    aes(x = x, y = y, color = edge_time),
+    inherit.aes = FALSE
+  ) +
+  scale_color_manual(values = edge_time_color_map, name = "Edge time") +
+  scale_linetype_manual(values = edge_linetype_map, name = "sign(rho_TC)") +
+  scale_linewidth(range = c(0.5, 3.5), guide = "none") +
+  ggnewscale::new_scale_color() +
+  # nodes
+  geom_point(
+    data = xy_split,
+    aes(x = x, y = y, color = fc_dir, shape = nodeType),
+    size = 4.0, stroke = 0.3
+  ) +
+  ggrepel::geom_label_repel(
+    data = xy_split %>% dplyr::filter(is.na(neigh)),
+    aes(x = x, y = y, label = label_short),
+    inherit.aes = FALSE,
+    fill = "white", color = "black",
+    label.size = 0,
+    size = 3.0,
+    box.padding = 0.25,
+    point.padding = 0.15,
+    min.segment.length = 0,
+    segment.color = NA,
+    force = 1.0,
+    max.overlaps = Inf
+  ) +
+  scale_color_manual(values = node_color_map, name = "DS vs TC (foldChange)") +
+  scale_shape_manual(values = c(T = 16, B = 17), name = "Node type") +
+  coord_cartesian(xlim = xlim2, ylim = ylim2, expand = FALSE, clip = "on") +
+  theme_void() +
+  theme(
+    plot.title = element_text(size = 11, face = "bold"),
+    legend.position = "bottom",
+    legend.box = "vertical",
+    legend.text = element_text(size = 7),
+    legend.title = element_text(size = 8),
+    plot.margin = margin(10, 8, 8, 8)
+  ) +
+  labs(title = "TB_combined | TC network (T2 left, T3 right) — EDGE-FDR<0.05")
+
+ggsave(
+  filename = file.path(net_out_root, "TB_combined_TC_network_edgeFDRlt0.05_TIMESPLIT_STAR.pdf"),
+  plot = p_split, width = 6.8, height = 7.0, device = cairo_pdf, limitsize = FALSE
+)
+
+# ============================================================
+# (B) TIME-SPLIT baseline + REPORTABLE overlay
+# ============================================================
+if (!is.null(edge_coords_overlay_split) && nrow(edge_coords_overlay_split) > 0) {
+
+  # overlay thickness relative to baseline (thin)
+  edge_coords_overlay_split <- edge_coords_overlay_split %>%
+    dplyr::left_join(
+      E_TC_plot_fdr05 %>%
+        dplyr::transmute(subset_1, subset_2, abs_rho_TC),
+      by = c("subset_1","subset_2")
+    ) %>%
+    dplyr::mutate(
+      abs_rho_TC = as.numeric(abs_rho_TC),
+      ds_w = pmax(0.12, pmin(0.85, 0.85 * (abs_rho_DS / abs_rho_TC)))
+    )
+
+  set.seed(20260302)
+  p_split_ol <- ggplot() +
+    {if (has_neigh) ggforce::geom_circle(
+      data = anchor_tbl,
+      aes(x0 = ax, y0 = ay, r = circle_r),
+      inherit.aes = FALSE,
+      color = "grey70",
+      linewidth = 0.25
+    )} +
+    {if (has_neigh) geom_label(
+      data = anchor_labels,
+      aes(x = lab_x, y = lab_y, label = label_plain),
+      inherit.aes = FALSE,
+      fill = "white", color = "black",
+      label.size = 0,
+      size = 3.2
+    )} +
+    # baseline edges
+    geom_segment(
+      data = edge_coords_split,
+      aes(x = x1, y = y1, xend = x2, yend = y2,
+          linewidth = abs_rho_TC, linetype = sign_TC, color = edge_time),
+      alpha = 0.75,
+      lineend = "round"
+    ) +
+    geom_point(
+      data = edge_time_legend_df,
+      aes(x = x, y = y, color = edge_time),
+      inherit.aes = FALSE
+    ) +
+    scale_color_manual(values = edge_time_color_map, name = "Edge time") +
+    scale_linewidth(range = c(0.4, 2.2), guide = "none") +
+    scale_linetype_manual(values = c(pos = "solid", neg = "dashed"), guide = "none") +
+    ggnewscale::new_scale_color() +
+    # DS overlay (black)
+    geom_segment(
+      data = edge_coords_overlay_split,
+      aes(x = x1, y = y1, xend = x2, yend = y2, linetype = sign_DS),
+      inherit.aes = FALSE,
+      color = "black",
+      linewidth = edge_coords_overlay_split$ds_w,
+      alpha = 1.0,
+      lineend = "butt"
+    ) +
+    scale_linetype_manual(
+      values = c(pos = "solid", neg = "dashed"),
+      breaks = sort(unique(edge_coords_overlay_split$sign_DS)),
+      drop = TRUE,
+      name = "DS sign (overlay)"
+    ) +
+    # nodes
+    geom_point(
+      data = xy_split,
+      aes(x = x, y = y, color = fc_dir, shape = nodeType),
+      size = 4.0, stroke = 0.3
+    ) +
+    ggrepel::geom_label_repel(
+      data = xy_split %>% dplyr::filter(is.na(neigh)),
+      aes(x = x, y = y, label = label_short),
+      inherit.aes = FALSE,
+      fill = "white", color = "black",
+      label.size = 0,
+      size = 3.0,
+      box.padding = 0.25,
+      point.padding = 0.15,
+      min.segment.length = 0,
+      segment.color = NA,
+      force = 1.0,
+      max.overlaps = Inf
+    ) +
+    scale_color_manual(values = node_color_map, name = "DS vs TC (foldChange)") +
+    scale_shape_manual(values = c(T = 16, B = 17), name = "Node type") +
+    coord_cartesian(xlim = xlim2, ylim = ylim2, expand = FALSE, clip = "on") +
+    theme_void() +
+    theme(
+      plot.title = element_text(size = 11, face = "bold"),
+      legend.position = "bottom",
+      legend.box = "vertical",
+      legend.text = element_text(size = 7),
+      legend.title = element_text(size = 8),
+      plot.margin = margin(10, 8, 8, 8)
+    ) +
+    labs(title = "TB_combined | TC (EDGE-FDR) + REPORTABLE DS overlay — T2 left, T3 right")
+
+  ggsave(
+    filename = file.path(net_out_root, "TB_combined_TC_network_edgeFDRlt0.05_TIMESPLIT_STAR_with_REPORTABLE_overlay_E1.pdf"),
+    plot = p_split_ol, width = 6.8, height = 7.0, device = cairo_pdf, limitsize = FALSE
+  )
+
+} else {
+  audit_add("[SKIP] TIMESPLIT overlay plot skipped: no REPORTABLE edges overlap baseline.")
+}
+
+audit_add("[OK] Wrote TIMESPLIT plots (T2 left, T3 right).")
+```
+
+```{r net_008A_timesplit_wide_v2, message=FALSE}
+# ============================================================
+# APPEND-ONLY v2: TIME-SPLIT (WIDE) + nicer 2-node neighborhoods
+# - Much wider left/right separation
+# - For neighborhoods with n==2, place members left/right of anchor (not opposite on a circle)
+# - Keeps "one label per neighborhood" behavior (members unlabeled by design)
+# ============================================================
+
+stopifnot(exists("E_TC_plot_fdr05", inherits = TRUE))
+stopifnot(exists("nodes_df2", inherits = TRUE))
+stopifnot(exists("coords_all", inherits = TRUE))
+
+node_time <- function(x) {
+  x <- as.character(x)
+  ifelse(startsWith(x, "T2::"), "T2",
+         ifelse(startsWith(x, "T3::"), "T3", NA_character_))
+}
+
+# base coords
+xy_base <- coords_all %>%
+  dplyr::rename(node_id = name, x = x, y = y) %>%
+  dplyr::left_join(nodes_df2, by = "node_id") %>%
+  dplyr::mutate(tp = node_time(node_id))
+stopifnot(all(!is.na(xy_base$tp)))
+
+# ---- MUCH WIDER split ----
+split_coords_wide <- function(df) {
+  df2 <- df %>%
+    dplyr::group_by(tp) %>%
+    dplyr::mutate(
+      x_min = min(x, na.rm = TRUE),
+      x_max = max(x, na.rm = TRUE),
+      x01 = dplyr::if_else(is.finite(x_max - x_min) & (x_max - x_min) > 0,
+                           (x - x_min) / (x_max - x_min),
+                           0.5)
+    ) %>%
+    dplyr::ungroup()
+
+  # wide ranges with a big gap
+  left_lo  <- -3.2
+  left_hi  <- -1.0
+  right_lo <-  1.0
+  right_hi <-  3.2
+
+  df2 %>%
+    dplyr::mutate(
+      x_split = dplyr::if_else(
+        tp == "T2",
+        left_lo + x01 * (left_hi - left_lo),
+        right_lo + x01 * (right_hi - right_lo)
+      )
+    )
+}
+
+xy_split0 <- split_coords_wide(xy_base)
+
+# neighborhoods rebuilt (time-specific)
+terminals_to_cluster <- c("CD127+","CD25+","CD38+","ICOS+","IgD+","CD21+","OX40+")
+
+xy_split0 <- xy_split0 %>%
+  dplyr::mutate(
+    neigh = dplyr::if_else(label_short %in% terminals_to_cluster,
+                           paste0(tp, "::", label_short),
+                           NA_character_)
+  )
+
+cent <- xy_split0 %>%
+  dplyr::filter(!is.na(neigh)) %>%
+  dplyr::group_by(neigh, tp) %>%
+  dplyr::summarise(
+    n = dplyr::n(),
+    cx = mean(x_split, na.rm = TRUE),
+    cy = mean(y, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(n >= 2)
+
+has_neigh <- nrow(cent) > 0
+
+span_y <- diff(range(xy_split0$y, na.rm = TRUE))
+span_x <- diff(range(xy_split0$x_split, na.rm = TRUE))
+span <- max(span_x, span_y)
+
+base_rad <- 0.060 * span
+n_min <- if (has_neigh) min(cent$n, na.rm = TRUE) else 2
+
+anchor_tbl <- if (has_neigh) {
+  cent %>%
+    dplyr::mutate(
+      ax = cx,
+      ay = cy,
+      rad_i = base_rad * sqrt(n / n_min),
+      circle_r = 1.35 * rad_i,
+      label_plain = sub("^[^:]+::", "", neigh)
+    )
+} else tibble::tibble()
+
+# --- placement: n==2 gets left/right offsets, n>=3 gets ring ---
+if (has_neigh) {
+  xy_split <- xy_split0 %>%
+    dplyr::left_join(anchor_tbl %>% dplyr::select(neigh, ax, ay, n, rad_i), by = "neigh") %>%
+    dplyr::group_by(neigh) %>%
+    dplyr::mutate(
+      k = dplyr::row_number(),
+      n2 = dplyr::if_else(!is.na(neigh), dplyr::first(n), NA_integer_),
+
+      # n==2: two points left/right of anchor (prevents "random dot" feel)
+      x_nb = dplyr::case_when(
+        !is.na(neigh) & n2 == 2 & k == 1 ~ ax - 0.65 * dplyr::first(rad_i),
+        !is.na(neigh) & n2 == 2 & k == 2 ~ ax + 0.65 * dplyr::first(rad_i),
+        TRUE ~ NA_real_
+      ),
+      y_nb = dplyr::case_when(
+        !is.na(neigh) & n2 == 2 ~ ay,
+        TRUE ~ NA_real_
+      ),
+
+      # n>=3: ring placement
+      theta = ifelse(!is.na(neigh) & n2 >= 3, 2*pi*(k-1)/n2, NA_real_),
+      x_nb = dplyr::if_else(!is.na(neigh) & n2 >= 3, ax + dplyr::first(rad_i)*cos(theta), x_nb),
+      y_nb = dplyr::if_else(!is.na(neigh) & n2 >= 3, ay + dplyr::first(rad_i)*sin(theta), y_nb),
+
+      # non-neighborhood nodes stay at split coords
+      x_nb = dplyr::if_else(is.na(neigh), x_split, x_nb),
+      y_nb = dplyr::if_else(is.na(neigh), y, y_nb)
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::transmute(node_id, x = x_nb, y = y_nb, fc_dir, nodeType, label_short, tp, neigh)
+} else {
+  xy_split <- xy_split0 %>%
+    dplyr::transmute(node_id, x = x_split, y = y, fc_dir, nodeType, label_short, tp, neigh)
+}
+
+# edges
+edge_coords_split <- E_TC_plot_fdr05 %>%
+  dplyr::left_join(xy_split %>% dplyr::rename(subset_1 = node_id, x1 = x, y1 = y), by = "subset_1") %>%
+  dplyr::left_join(xy_split %>% dplyr::rename(subset_2 = node_id, x2 = x, y2 = y), by = "subset_2") %>%
+  dplyr::mutate(edge_time = edge_time_class(subset_1, subset_2))
+
+# overlay (if present)
+edge_coords_overlay_split <- NULL
+if (exists("E_rep_use_fdr", inherits = TRUE) && nrow(E_rep_use_fdr) > 0) {
+  E_rep_overlay_split <- E_rep_use_fdr %>%
+    dplyr::transmute(subset_1 = as.character(subset_1),
+                     subset_2 = as.character(subset_2),
+                     rho_DS = as.numeric(rho_DS),
+                     abs_rho_DS = abs(rho_DS),
+                     sign_DS = dplyr::if_else(is.finite(rho_DS) & rho_DS >= 0, "pos", "neg"))
+
+  edge_coords_overlay_split <- E_rep_overlay_split %>%
+    dplyr::left_join(xy_split %>% dplyr::rename(subset_1 = node_id, x1 = x, y1 = y), by = "subset_1") %>%
+    dplyr::left_join(xy_split %>% dplyr::rename(subset_2 = node_id, x2 = x, y2 = y), by = "subset_2")
+}
+
+# plot window
+pad <- 0.10 * span
+xlim2 <- range(xy_split$x, na.rm = TRUE) + c(-pad, pad)
+ylim2 <- range(xy_split$y, na.rm = TRUE) + c(-pad, pad)
+
+# anchor labels above circles
+label_k <- 0.18
+anchor_labels <- if (has_neigh) {
+  anchor_tbl %>% dplyr::mutate(lab_x = ax, lab_y = ay + circle_r + label_k*circle_r)
+} else tibble::tibble()
+
+# edge time legend forcing
+edge_time_legend_df <- tibble::tibble(
+  x = rep(NA_real_, 3),
+  y = rep(NA_real_, 3),
+  edge_time = factor(c("T2–T2","T3–T3","T2–T3"), levels = c("T2–T2","T3–T3","T2–T3"))
+)
+
+# baseline plot
+set.seed(20260302)
+p_split_wide <- ggplot() +
+  {if (has_neigh) ggforce::geom_circle(data = anchor_tbl, aes(x0=ax, y0=ay, r=circle_r),
+                                      inherit.aes=FALSE, color="grey70", linewidth=0.25)} +
+  {if (has_neigh) geom_label(data = anchor_labels, aes(x=lab_x, y=lab_y, label=label_plain),
+                             inherit.aes=FALSE, fill="white", color="black", label.size=0, size=3.0)} +
+  geom_segment(
+    data = edge_coords_split,
+    aes(x=x1, y=y1, xend=x2, yend=y2,
+        linewidth=abs_rho_TC, linetype=sign_TC, color=edge_time),
+    alpha=0.95, lineend="round"
+  ) +
+  geom_point(data=edge_time_legend_df, aes(x=x, y=y, color=edge_time), inherit.aes=FALSE) +
+  scale_color_manual(values=edge_time_color_map, name="Edge time") +
+  scale_linetype_manual(values=edge_linetype_map, name="sign(rho_TC)") +
+  scale_linewidth(range=c(0.5, 3.5), guide="none") +
+  ggnewscale::new_scale_color() +
+  geom_point(data=xy_split, aes(x=x, y=y, color=fc_dir, shape=nodeType),
+             size=4.0, stroke=0.3) +
+  ggrepel::geom_label_repel(
+    data = xy_split %>% dplyr::filter(is.na(neigh)),
+    aes(x=x, y=y, label=label_short),
+    inherit.aes=FALSE, fill="white", color="black", label.size=0,
+    size=3.0, box.padding=0.25, point.padding=0.15,
+    min.segment.length=0, segment.color=NA, force=1.0, max.overlaps=Inf
+  ) +
+  scale_color_manual(values=node_color_map, name="DS vs TC (foldChange)") +
+  scale_shape_manual(values=c(T=16, B=17), name="Node type") +
+  coord_cartesian(xlim=xlim2, ylim=ylim2, expand=FALSE, clip="on") +
+  theme_void() +
+  theme(
+    plot.title = element_text(size=11, face="bold"),
+    legend.position="bottom",
+    legend.box="vertical",
+    legend.text=element_text(size=7),
+    legend.title=element_text(size=8),
+    plot.margin=margin(10,8,8,8)
+  ) +
+  labs(title="TB_combined | TC network (WIDE split: T2 left, T3 right) — EDGE-FDR<0.05")
+
+ggsave(
+  filename = file.path(net_out_root, "TB_combined_TC_network_edgeFDRlt0.05_TIMESPLIT_STAR_WIDE_v2.pdf"),
+  plot = p_split_wide, width = 7.8, height = 7.0, device = cairo_pdf, limitsize = FALSE
+)
+
+# overlay plot
+if (!is.null(edge_coords_overlay_split) && nrow(edge_coords_overlay_split) > 0) {
+
+  edge_coords_overlay_split <- edge_coords_overlay_split %>%
+    dplyr::left_join(
+      E_TC_plot_fdr05 %>% dplyr::transmute(subset_1, subset_2, abs_rho_TC),
+      by = c("subset_1","subset_2")
+    ) %>%
+    dplyr::mutate(
+      abs_rho_TC = as.numeric(abs_rho_TC),
+      ds_w = pmax(0.12, pmin(0.85, 0.85 * (abs_rho_DS / abs_rho_TC)))
+    )
+
+  set.seed(20260302)
+  p_split_wide_ol <- ggplot() +
+    {if (has_neigh) ggforce::geom_circle(data = anchor_tbl, aes(x0=ax, y0=ay, r=circle_r),
+                                        inherit.aes=FALSE, color="grey70", linewidth=0.25)} +
+    {if (has_neigh) geom_label(data = anchor_labels, aes(x=lab_x, y=lab_y, label=label_plain),
+                               inherit.aes=FALSE, fill="white", color="black", label.size=0, size=3.0)} +
+    geom_segment(
+      data = edge_coords_split,
+      aes(x=x1, y=y1, xend=x2, yend=y2,
+          linewidth=abs_rho_TC, linetype=sign_TC, color=edge_time),
+      alpha=0.75, lineend="round"
+    ) +
+    geom_point(data=edge_time_legend_df, aes(x=x, y=y, color=edge_time), inherit.aes=FALSE) +
+    scale_color_manual(values=edge_time_color_map, name="Edge time") +
+    scale_linewidth(range=c(0.4, 2.2), guide="none") +
+    scale_linetype_manual(values=c(pos="solid", neg="dashed"), guide="none") +
+    ggnewscale::new_scale_color() +
+    geom_segment(
+      data = edge_coords_overlay_split,
+      aes(x=x1, y=y1, xend=x2, yend=y2, linetype=sign_DS),
+      inherit.aes=FALSE, color="black",
+      linewidth=edge_coords_overlay_split$ds_w, alpha=1.0, lineend="butt"
+    ) +
+    scale_linetype_manual(values=c(pos="solid", neg="dashed"),
+                          breaks=sort(unique(edge_coords_overlay_split$sign_DS)),
+                          drop=TRUE, name="DS sign (overlay)") +
+    geom_point(data=xy_split, aes(x=x, y=y, color=fc_dir, shape=nodeType),
+               size=4.0, stroke=0.3) +
+    ggrepel::geom_label_repel(
+      data = xy_split %>% dplyr::filter(is.na(neigh)),
+      aes(x=x, y=y, label=label_short),
+      inherit.aes=FALSE, fill="white", color="black", label.size=0,
+      size=3.0, box.padding=0.25, point.padding=0.15,
+      min.segment.length=0, segment.color=NA, force=1.0, max.overlaps=Inf
+    ) +
+    scale_color_manual(values=node_color_map, name="DS vs TC (foldChange)") +
+    scale_shape_manual(values=c(T=16, B=17), name="Node type") +
+    coord_cartesian(xlim=xlim2, ylim=ylim2, expand=FALSE, clip="on") +
+    theme_void() +
+    theme(
+      plot.title = element_text(size=11, face="bold"),
+      legend.position="bottom",
+      legend.box="vertical",
+      legend.text=element_text(size=7),
+      legend.title=element_text(size=8),
+      plot.margin=margin(10,8,8,8)
+    ) +
+    labs(title="TB_combined | TC (EDGE-FDR) + REPORTABLE DS overlay — WIDE split (T2 left, T3 right)")
+
+  ggsave(
+    filename = file.path(net_out_root, "TB_combined_TC_network_edgeFDRlt0.05_TIMESPLIT_STAR_WIDE_v2_with_REPORTABLE_overlay_E1.pdf"),
+    plot = p_split_wide_ol, width = 7.8, height = 7.0, device = cairo_pdf, limitsize = FALSE
+  )
+}
+
+audit_add("[OK] Wrote TIMESPLIT WIDE v2 plots.")
+```
+
+
+**What this fixes:**  
+- The split is *much* wider (T2 far left, T3 far right).  
+- The “random dot” inside a 2-node neighborhood is now visibly a **paired node** (left/right of the anchor) instead of a circle-opposite point. That should make the right CD25 neighborhood look sane.
+
+---
+
+## ✅ Append chunk 2: “3D-ish” parallax separation (often looks more natural)
+Instead of hard splitting, we add a “depth” offset based on timepoint:
+
+- T2 gets shifted down-left a bit
+- T3 gets shifted up-right a bit  
+This produces the 3D/parallax impression you described (without real 3D plotting).
+
+```{r net_008B_pseudo3D_parallax, message=FALSE}
+# ============================================================
+# APPEND-ONLY: pseudo-3D parallax layout (T2 vs T3 separated like depth)
+# - preserves the FR topology more than hard splitting
+# - makes T2–T3 edges naturally cross between planes
+# ============================================================
+
+stopifnot(exists("E_TC_plot_fdr05", inherits = TRUE))
+stopifnot(exists("nodes_df2", inherits = TRUE))
+stopifnot(exists("coords_all", inherits = TRUE))
+
+node_time <- function(x) {
+  x <- as.character(x)
+  ifelse(startsWith(x, "T2::"), "T2",
+         ifelse(startsWith(x, "T3::"), "T3", NA_character_))
+}
+
+xy_base <- coords_all %>%
+  dplyr::rename(node_id = name, x = x, y = y) %>%
+  dplyr::left_join(nodes_df2, by = "node_id") %>%
+  dplyr::mutate(tp = node_time(node_id))
+stopifnot(all(!is.na(xy_base$tp)))
+
+span <- max(diff(range(xy_base$x, na.rm=TRUE)), diff(range(xy_base$y, na.rm=TRUE)))
+
+# parallax strength (bigger => more separation)
+dxp <- 0.55 * span
+dyp <- 0.25 * span
+
+xy_par <- xy_base %>%
+  dplyr::mutate(
+    z = dplyr::if_else(tp == "T2", -1, 1),
+    x3 = x + z * dxp,
+    y3 = y + z * dyp
+  ) %>%
+  dplyr::transmute(node_id, x = x3, y = y3, fc_dir, nodeType, label_short, tp)
+
+edge_coords_par <- E_TC_plot_fdr05 %>%
+  dplyr::left_join(xy_par %>% dplyr::rename(subset_1=node_id, x1=x, y1=y), by="subset_1") %>%
+  dplyr::left_join(xy_par %>% dplyr::rename(subset_2=node_id, x2=x, y2=y), by="subset_2") %>%
+  dplyr::mutate(edge_time = edge_time_class(subset_1, subset_2))
+
+pad <- 0.10 * span
+xlim3 <- range(xy_par$x, na.rm=TRUE) + c(-pad, pad)
+ylim3 <- range(xy_par$y, na.rm=TRUE) + c(-pad, pad)
+
+edge_time_legend_df <- tibble::tibble(
+  x = rep(NA_real_, 3),
+  y = rep(NA_real_, 3),
+  edge_time = factor(c("T2–T2","T3–T3","T2–T3"), levels = c("T2–T2","T3–T3","T2–T3"))
+)
+
+set.seed(20260302)
+p_par <- ggplot() +
+  geom_segment(
+    data=edge_coords_par,
+    aes(x=x1,y=y1,xend=x2,yend=y2, linewidth=abs_rho_TC, linetype=sign_TC, color=edge_time),
+    alpha=0.90, lineend="round"
+  ) +
+  geom_point(data=edge_time_legend_df, aes(x=x,y=y,color=edge_time), inherit.aes=FALSE) +
+  scale_color_manual(values=edge_time_color_map, name="Edge time") +
+  scale_linetype_manual(values=edge_linetype_map, name="sign(rho_TC)") +
+  scale_linewidth(range=c(0.5,3.5), guide="none") +
+  ggnewscale::new_scale_color() +
+  geom_point(data=xy_par, aes(x=x,y=y,color=fc_dir,shape=nodeType), size=4.0, stroke=0.3) +
+  ggrepel::geom_label_repel(
+    data=xy_par,
+    aes(x=x,y=y,label=label_short),
+    inherit.aes=FALSE, fill="white", color="black", label.size=0,
+    size=3.0, box.padding=0.25, point.padding=0.15,
+    min.segment.length=0, segment.color=NA, force=1.0, max.overlaps=Inf
+  ) +
+  scale_color_manual(values=node_color_map, name="DS vs TC (foldChange)") +
+  scale_shape_manual(values=c(T=16,B=17), name="Node type") +
+  coord_cartesian(xlim=xlim3, ylim=ylim3, expand=FALSE, clip="on") +
+  theme_void() +
+  theme(
+    plot.title = element_text(size=11, face="bold"),
+    legend.position="bottom",
+    legend.box="vertical",
+    legend.text=element_text(size=7),
+    legend.title=element_text(size=8),
+    plot.margin=margin(10,8,8,8)
+  ) +
+  labs(title="TB_combined | TC network — pseudo-3D parallax (T2 vs T3)")
+
+ggsave(
+  filename=file.path(net_out_root, "TB_combined_TC_network_edgeFDRlt0.05_PSEUDO3D_PARALLAX.pdf"),
+  plot=p_par, width=7.8, height=7.0, device=cairo_pdf, limitsize=FALSE
+)
+
+audit_add("[OK] Wrote pseudo-3D parallax plot.")
+```
+
+```{r net_008C_pseudo3D_parallax_cloud_labels, message=FALSE}
+# ============================================================
+# APPEND-ONLY: Parallax plot with "cloud neighborhoods" + label suppression
+# UPDATED to meet your requirements:
+#   - Visible light-gray transparent clouds
+#   - ACTUAL rotation of T2 CD21/IgD/CD39 mini-structure (CD39–IgD arm left)
+#   - NO label occlusion:
+#       * ALL T2 labels moved to a dedicated top "label gutter"
+#       * faint leader lines from label -> node
+#       * cloud labels also parked/repelled in the gutter with leader lines -> cloud centroid
+#   - Keeps edge geometry exactly as-is
+# Outputs (overwrite):
+#   - TB_combined_TC_network_edgeFDRlt0.05_PSEUDO3D_PARALLAX_CLOUDS.pdf
+#   - TB_combined_TC_network_edgeFDRlt0.05_PSEUDO3D_PARALLAX_CLOUDS_with_REPORTABLE_overlay_E1.pdf
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(ggforce)
+  library(ggnewscale)
+})
+
+stopifnot(exists("xy_par", inherits = TRUE))
+stopifnot(exists("edge_time_color_map", inherits = TRUE))
+stopifnot(exists("edge_linetype_map", inherits = TRUE))
+stopifnot(exists("node_color_map", inherits = TRUE))
+stopifnot(exists("E_TC_plot_fdr05", inherits = TRUE))
+
+# ---- helper: rotate a set of points around (cx,cy) by angle radians ----
+rotate_xy <- function(x, y, cx, cy, ang_rad) {
+  xr <- x - cx
+  yr <- y - cy
+  x2 <- cx + xr * cos(ang_rad) - yr * sin(ang_rad)
+  y2 <- cy + xr * sin(ang_rad) + yr * cos(ang_rad)
+  list(x = x2, y = y2)
+}
+
+# ---------------------------
+# 0) Define T2 groups to "cloud" and suppress labels for
+# ---------------------------
+cloud_groups <- c("CD127+","CD38+","CD25+","CD21+","IgD+","IgD+CD27-")
+
+xy_par2 <- xy_par %>%
+  dplyr::mutate(
+    tp = dplyr::if_else(startsWith(node_id, "T2::"), "T2",
+                        dplyr::if_else(startsWith(node_id, "T3::"), "T3", NA_character_)),
+    is_cloud = (tp == "T2") & (label_short %in% cloud_groups)
+  )
+
+# ---------------------------
+# 1) Rotate T2 CD21/IgD/CD39 mini-structure so CD39–IgD arm projects left
+# ---------------------------
+rot_set <- xy_par2 %>%
+  dplyr::filter(startsWith(node_id, "T2::"),
+                label_short %in% c("CD21+","IgD+","IgD+CD27-","CD39+"))
+
+if (nrow(rot_set) >= 3) {
+  cx <- mean(rot_set$x, na.rm = TRUE)
+  cy <- mean(rot_set$y, na.rm = TRUE)
+
+  # Stronger, visible rotation
+  ang <- -40 * pi / 180
+
+  rot_new <- rotate_xy(rot_set$x, rot_set$y, cx, cy, ang)
+  rot_set2 <- rot_set %>%
+    dplyr::mutate(x_rot = rot_new$x, y_rot = rot_new$y) %>%
+    dplyr::select(node_id, x_rot, y_rot)
+
+  xy_par2 <- xy_par2 %>%
+    dplyr::left_join(rot_set2, by = "node_id") %>%
+    dplyr::mutate(
+      x = dplyr::if_else(!is.na(x_rot), x_rot, x),
+      y = dplyr::if_else(!is.na(y_rot), y_rot, y)
+    ) %>%
+    dplyr::select(-x_rot, -y_rot)
+
+  audit_add("[OK] Rotated T2 CD21/IgD/CD39 group by -40 degrees (clockwise).")
+} else {
+  audit_add("[SKIP] Rotation skipped: not enough T2 CD21/IgD/CD39 nodes present.")
+}
+
+# rebuild baseline edges from updated xy_par2 coords
+edge_coords_par2 <- E_TC_plot_fdr05 %>%
+  dplyr::left_join(xy_par2 %>% dplyr::rename(subset_1=node_id, x1=x, y1=y), by="subset_1") %>%
+  dplyr::left_join(xy_par2 %>% dplyr::rename(subset_2=node_id, x2=x, y2=y), by="subset_2") %>%
+  dplyr::mutate(edge_time = edge_time_class(subset_1, subset_2))
+
+# ---------------------------
+# 2) Clouds + one label per cloud (T2 only)
+# ---------------------------
+cloud_pts <- xy_par2 %>%
+  dplyr::filter(is_cloud) %>%
+  dplyr::group_by(label_short) %>%
+  dplyr::mutate(n_in_group = dplyr::n()) %>%
+  dplyr::ungroup()
+
+cloud_pts2 <- cloud_pts %>% dplyr::filter(n_in_group >= 2)
+
+cloud_labels <- cloud_pts2 %>%
+  dplyr::group_by(label_short) %>%
+  dplyr::summarise(
+    cx = mean(x, na.rm = TRUE),
+    cy = mean(y, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Suppress labels for all nodes that are in cloud groups (T2 only), but keep their points
+xy_labels_free <- xy_par2 %>% dplyr::filter(!(is_cloud))
+
+# plot window (base)
+span2 <- max(diff(range(xy_par2$x, na.rm=TRUE)), diff(range(xy_par2$y, na.rm=TRUE)))
+pad <- 0.10 * span2
+xlim3 <- range(xy_par2$x, na.rm=TRUE) + c(-pad, pad)
+ylim3 <- range(xy_par2$y, na.rm=TRUE) + c(-pad, pad)
+
+# edge time legend forcing
+edge_time_legend_df <- tibble::tibble(
+  x = rep(NA_real_, 3),
+  y = rep(NA_real_, 3),
+  edge_time = factor(c("T2–T2","T3–T3","T2–T3"), levels=c("T2–T2","T3–T3","T2–T3"))
+)
+
+cat("cloud_pts2 rows:", nrow(cloud_pts2), "\n")
+
+# ---------------------------
+# 3) LABEL GUTTER (this is the key to preventing occlusion)
+# ---------------------------
+# A reserved region above the plot where T2 labels go.
+gutter_y_bot <- ylim3[2] + 0.04 * span2
+gutter_y_top <- ylim3[2] + 0.22 * span2
+gutter_y_cloud <- ylim3[2] + 0.26 * span2
+
+# T2 (non-cloud) labels -> top gutter, with leader lines back to nodes
+t2_labels_free <- xy_labels_free %>%
+  dplyr::filter(startsWith(node_id, "T2::")) %>%
+  dplyr::arrange(y, x) %>%
+  dplyr::mutate(i = dplyr::row_number())
+
+if (nrow(t2_labels_free) > 0) {
+  t2_labels_free <- t2_labels_free %>%
+    dplyr::mutate(
+      lab_x = seq(xlim3[1] + 0.03*diff(xlim3), xlim3[2] - 0.03*diff(xlim3), length.out = n()),
+      lab_y = seq(gutter_y_bot, gutter_y_top, length.out = n())
+    )
+}
+
+# T3 labels stay in-plot (lighter repel), with normal leader lines
+t3_labels_free <- xy_labels_free %>%
+  dplyr::filter(startsWith(node_id, "T3::"))
+
+# Cloud labels -> single labels in a separate (higher) gutter row
+cloud_labels2 <- cloud_labels %>%
+  dplyr::transmute(label_short = label_short, ax = cx, ay = cy) %>%
+  dplyr::arrange(ax) %>%
+  dplyr::mutate(i = dplyr::row_number())
+
+if (nrow(cloud_labels2) > 0) {
+  cloud_labels2 <- cloud_labels2 %>%
+    dplyr::mutate(
+      lab_x = seq(xlim3[1] + 0.12*diff(xlim3), xlim3[2] - 0.12*diff(xlim3), length.out = n()),
+      lab_y = rep(gutter_y_cloud, n())
+    )
+}
+
+# Expand y-limits so the gutter is visible
+ylim_gutter <- c(ylim3[1], gutter_y_cloud + 0.06*span2)
+
+# ---------------------------
+# 4) Baseline parallax with clouds + gutter labels
+# ---------------------------
+set.seed(20260302)
+
+p_par_cloud <- ggplot() +
+  # baseline edges
+  geom_segment(
+    data=edge_coords_par2,
+    aes(x=x1,y=y1,xend=x2,yend=y2, linewidth=abs_rho_TC, linetype=sign_TC, color=edge_time),
+    alpha=0.90, lineend="round"
+  ) +
+  geom_point(data=edge_time_legend_df, aes(x=x,y=y,color=edge_time), inherit.aes=FALSE) +
+  scale_color_manual(values=edge_time_color_map, name="Edge time") +
+  scale_linetype_manual(values=edge_linetype_map, name="sign(rho_TC)") +
+  scale_linewidth(range=c(0.5,3.5), guide="none") +
+  ggnewscale::new_scale_color() +
+
+  # visible cloud shadows (light grey)
+  {if (nrow(cloud_pts2) > 0) ggforce::geom_mark_ellipse(
+    data = cloud_pts2,
+    aes(x = x, y = y, group = label_short),
+    inherit.aes = FALSE,
+    expand = unit(4, "mm"),
+    radius = unit(4, "mm"),
+    fill = "grey70",
+    color = "grey60",
+    linewidth = 0.30,
+    alpha = 0.18
+  )} +
+
+  # nodes (all points still shown)
+  geom_point(
+    data = xy_par2,
+    aes(x=x,y=y,color=fc_dir,shape=nodeType),
+    size=4.0, stroke=0.3
+  ) +
+
+  # ---- cloud label leader lines + labels (gutter) ----
+  {if (nrow(cloud_labels2) > 0) geom_segment(
+    data = cloud_labels2,
+    aes(x = lab_x, y = lab_y, xend = ax, yend = ay),
+    inherit.aes = FALSE,
+    color = "grey60", linewidth = 0.30, alpha = 0.60
+  )} +
+  {if (nrow(cloud_labels2) > 0) geom_label(
+    data = cloud_labels2,
+    aes(x = lab_x, y = lab_y, label = label_short),
+    inherit.aes = FALSE,
+    fill = "white", color = "black",
+    label.size = 0, size = 3.0
+  )} +
+
+  # ---- T2 label gutter: leader lines + labels (NO occlusion) ----
+  {if (nrow(t2_labels_free) > 0) geom_segment(
+    data = t2_labels_free,
+    aes(x = lab_x, y = lab_y, xend = x, yend = y),
+    inherit.aes = FALSE,
+    color = "grey60", linewidth = 0.22, alpha = 0.55
+  )} +
+  {if (nrow(t2_labels_free) > 0) geom_label(
+    data = t2_labels_free,
+    aes(x = lab_x, y = lab_y, label = label_short),
+    inherit.aes = FALSE,
+    fill = "white", color = "black",
+    label.size = 0, size = 2.6
+  )} +
+
+  # ---- T3 labels: keep in plot, mild repel ----
+  ggrepel::geom_label_repel(
+    data = t3_labels_free,
+    aes(x=x,y=y,label=label_short),
+    inherit.aes=FALSE,
+    fill="white", color="black", label.size=0,
+    size=2.7,
+    box.padding=0.25, point.padding=0.20,
+    min.segment.length=0,
+    segment.color="grey70", segment.alpha=0.45, segment.size=0.18,
+    force=1.0,
+    max.overlaps=Inf
+  ) +
+
+  scale_color_manual(values=node_color_map, name="DS vs TC (foldChange)") +
+  scale_shape_manual(values=c(T=16,B=17), name="Node type") +
+  coord_cartesian(xlim=xlim3, ylim=ylim_gutter, expand=FALSE, clip="off") +
+  theme_void() +
+  theme(
+    plot.title = element_text(size=11, face="bold"),
+    legend.position="bottom",
+    legend.box="vertical",
+    legend.text=element_text(size=7),
+    legend.title=element_text(size=8),
+    plot.margin=margin(22,8,8,8)  # extra top margin for gutter labels
+  ) +
+  labs(title="TB_combined | TC network — pseudo-3D parallax — CLOUDS + GUTTER LABELS")
+
+ggsave(
+  filename=file.path(net_out_root, "TB_combined_TC_network_edgeFDRlt0.05_PSEUDO3D_PARALLAX_CLOUDS.pdf"),
+  plot=p_par_cloud, width=8.4, height=7.2, device=cairo_pdf, limitsize=FALSE
+)
+
+# ---------------------------
+# 5) Overlay version (if reportable edges exist)
+# ---------------------------
+if (exists("E_rep_use_fdr", inherits=TRUE) && nrow(E_rep_use_fdr) > 0) {
+
+  E_rep_overlay_split <- E_rep_use_fdr %>%
+    dplyr::transmute(subset_1=as.character(subset_1),
+                     subset_2=as.character(subset_2),
+                     rho_DS=as.numeric(rho_DS),
+                     abs_rho_DS=abs(rho_DS),
+                     sign_DS=dplyr::if_else(is.finite(rho_DS) & rho_DS >= 0, "pos", "neg"))
+
+  edge_coords_overlay_par <- E_rep_overlay_split %>%
+    dplyr::left_join(xy_par2 %>% dplyr::rename(subset_1=node_id, x1=x, y1=y), by="subset_1") %>%
+    dplyr::left_join(xy_par2 %>% dplyr::rename(subset_2=node_id, x2=x, y2=y), by="subset_2")
+
+  edge_coords_overlay_par <- edge_coords_overlay_par %>%
+    dplyr::left_join(E_TC_plot_fdr05 %>% dplyr::transmute(subset_1, subset_2, abs_rho_TC),
+                     by=c("subset_1","subset_2")) %>%
+    dplyr::mutate(
+      abs_rho_TC = as.numeric(abs_rho_TC),
+      ds_w = pmax(0.12, pmin(0.85, 0.85 * (abs_rho_DS / abs_rho_TC)))
+    )
+
+  set.seed(20260302)
+  p_par_cloud_ol <- ggplot() +
+    geom_segment(
+      data=edge_coords_par2,
+      aes(x=x1,y=y1,xend=x2,yend=y2, linewidth=abs_rho_TC, linetype=sign_TC, color=edge_time),
+      alpha=0.70, lineend="round"
+    ) +
+    geom_point(data=edge_time_legend_df, aes(x=x,y=y,color=edge_time), inherit.aes=FALSE) +
+    scale_color_manual(values=edge_time_color_map, name="Edge time") +
+    scale_linetype_manual(values=c(pos="solid", neg="dashed"), guide="none") +
+    scale_linewidth(range=c(0.4,2.2), guide="none") +
+    ggnewscale::new_scale_color() +
+
+    {if (nrow(cloud_pts2) > 0) ggforce::geom_mark_ellipse(
+      data = cloud_pts2,
+      aes(x = x, y = y, group = label_short),
+      inherit.aes = FALSE,
+      expand = unit(4, "mm"),
+      radius = unit(4, "mm"),
+      fill = "grey70",
+      color = "grey60",
+      linewidth = 0.30,
+      alpha = 0.18
+    )} +
+
+    # DS overlay black
+    geom_segment(
+      data=edge_coords_overlay_par,
+      aes(x=x1,y=y1,xend=x2,yend=y2, linetype=sign_DS),
+      inherit.aes=FALSE, color="black",
+      linewidth=edge_coords_overlay_par$ds_w, alpha=1.0, lineend="butt"
+    ) +
+    scale_linetype_manual(values=c(pos="solid", neg="dashed"), name="DS sign (overlay)") +
+
+    geom_point(
+      data = xy_par2,
+      aes(x=x,y=y,color=fc_dir,shape=nodeType),
+      size=4.0, stroke=0.3
+    ) +
+
+    # cloud label gutter
+    {if (nrow(cloud_labels2) > 0) geom_segment(
+      data = cloud_labels2,
+      aes(x = lab_x, y = lab_y, xend = ax, yend = ay),
+      inherit.aes = FALSE,
+      color = "grey60", linewidth = 0.30, alpha = 0.60
+    )} +
+    {if (nrow(cloud_labels2) > 0) geom_label(
+      data = cloud_labels2,
+      aes(x = lab_x, y = lab_y, label = label_short),
+      inherit.aes = FALSE,
+      fill = "white", color = "black",
+      label.size = 0, size = 3.0
+    )} +
+
+    # T2 label gutter
+    {if (nrow(t2_labels_free) > 0) geom_segment(
+      data = t2_labels_free,
+      aes(x = lab_x, y = lab_y, xend = x, yend = y),
+      inherit.aes = FALSE,
+      color = "grey60", linewidth = 0.22, alpha = 0.55
+    )} +
+    {if (nrow(t2_labels_free) > 0) geom_label(
+      data = t2_labels_free,
+      aes(x = lab_x, y = lab_y, label = label_short),
+      inherit.aes = FALSE,
+      fill = "white", color = "black",
+      label.size = 0, size = 2.6
+    )} +
+
+    # T3 labels repel in-plot
+    ggrepel::geom_label_repel(
+      data = t3_labels_free,
+      aes(x=x,y=y,label=label_short),
+      inherit.aes=FALSE,
+      fill="white", color="black", label.size=0,
+      size=2.7,
+      box.padding=0.25, point.padding=0.20,
+      min.segment.length=0,
+      segment.color="grey70", segment.alpha=0.45, segment.size=0.18,
+      force=1.0,
+      max.overlaps=Inf
+    ) +
+
+    scale_color_manual(values=node_color_map, name="DS vs TC (foldChange)") +
+    scale_shape_manual(values=c(T=16,B=17), name="Node type") +
+    coord_cartesian(xlim=xlim3, ylim=ylim_gutter, expand=FALSE, clip="off") +
+    theme_void() +
+    theme(
+      plot.title = element_text(size=11, face="bold"),
+      legend.position="bottom",
+      legend.box="vertical",
+      legend.text=element_text(size=7),
+      legend.title=element_text(size=8),
+      plot.margin=margin(22,8,8,8)
+    ) +
+    labs(title="TB_combined | TC (EDGE-FDR) + REPORTABLE DS overlay — parallax — CLOUDS + GUTTER LABELS")
+
+  ggsave(
+    filename=file.path(net_out_root, "TB_combined_TC_network_edgeFDRlt0.05_PSEUDO3D_PARALLAX_CLOUDS_with_REPORTABLE_overlay_E1.pdf"),
+    plot=p_par_cloud_ol, width=8.4, height=7.2, device=cairo_pdf, limitsize=FALSE
+  )
+}
+
+audit_add("[OK] Wrote parallax CLOUD plots with T2 gutter labels + leader lines.")
+```
+
+
+
+# Notas about dendrogram correctness:
+
+No reclustering drift:
+Every dendrogram is built from hc <- hclust(as.dist(1 - Cmat)) where Cmat is the exact correlation matrix used for the exported tables. The ordering ord comes from that same hc, and the plotted matrix is C[ord, ord]. No alternative clustering ever happens.
+
+Residual vs raw ordering:
+In the code above, the residualAge heatmap dendrogram/order comes from the residual correlation matrix (because that’s what is being plotted). If you instead want residual heatmaps to use the raw ordering (like your older network code did), say so and I’ll make that change surgically.

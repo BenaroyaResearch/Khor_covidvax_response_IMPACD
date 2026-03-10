@@ -1,0 +1,746 @@
+---
+title: "Antigen specific T cell flow T3 titre clock Feature Selection Pipeline"
+output: html_document
+date: "2026-02-09"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Antigen specific T cell flow T3 titre clock Feature Selection Pipeline chunk 1
+
+```{r Antigen specific T cell flow T3 titre clock Feature Selection Pipeline for TitreClock Modeling}
+## Unfiltered flow Tcell antigen-specific T3 titre feature selection pipeline
+
+
+
+# ============================
+# Flow T cells: T3 titre correlation (TC only, spike only)
+# Subsets @ T1, T2, T3; compartments: antigen_specific, global
+# Across 10 T-cell Rdata files
+# ============================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(readr)
+  library(stringr)
+  library(purrr)
+  library(tibble)
+  library(glue)
+  library(stats)
+})
+
+# -----------------------------
+# CONFIG
+# -----------------------------
+t_counts_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow"
+
+tcell_files <- c("CD4RO+")
+
+
+titre_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T3_titre_linearRegression/log2titre_age_predAge_sampleName_korLabId.csv"
+
+out_base <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Tcell/Unfiltered"
+dir.create(out_base, recursive = TRUE, showWarnings = FALSE)
+
+#compartments <- c("antigen_specific", "global")
+compartments <- c("antigen_specific")
+
+timepoints   <- c("T1", "T2", "T3")
+
+#alpha_screen <- 0.05
+alpha_p <- 0.05  # nominal p-value threshold
+
+
+# -----------------------------
+# HELPERS
+# -----------------------------
+
+map_to_studyGroup <- function(pt_raw) {
+  x <- toupper(trimws(as.character(pt_raw)))
+  ds_vals <- c("DS","DOWN","DOWN SYNDROME","TRISOMY21","TRISOMY 21","T21")
+  tc_vals <- c("TC","CONTROL","CTRL","HEALTHY CONTROL","HC","EU","EUPLOID",
+               "NDS","NON-DS","NON DS","NONDS")
+  out <- ifelse(x %in% ds_vals, "DS",
+                ifelse(x %in% tc_vals, "TC", NA_character_))
+  out
+}
+
+load_tcell_matrices <- function(file_tag) {
+  path <- file.path(t_counts_dir, paste0(file_tag, ".Rdata"))
+  if (!file.exists(path)) stop("Missing T-cell Rdata: ", path)
+  
+  e <- new.env(parent = emptyenv())
+  nm <- load(path, envir = e)
+  
+  if (!"matrices" %in% nm) {
+    stop("Rdata ", basename(path), " does not contain 'matrices'. Objects present: ",
+         paste(nm, collapse = ", "))
+  }
+  matrices <- get("matrices", envir = e)
+  
+  pctParent0    <- matrices[["pctParent"]]
+  popCounts0    <- matrices[["popCounts"]]
+  parentCounts0 <- matrices[["parentCounts"]]
+  nodes0        <- matrices[["nodes"]]
+  design0       <- matrices[["design"]]
+  
+  fix_mat <- function(M) {
+    if ("subset" %in% colnames(M)) {
+      subset_ids  <- M[["subset"]]
+      sample_cols <- setdiff(colnames(M), "subset")
+      M2 <- as.matrix(M[, sample_cols, drop = FALSE])
+      rownames(M2) <- subset_ids
+      return(M2)
+    } else {
+      return(as.matrix(M))
+    }
+  }
+  
+  pctParent0    <- fix_mat(pctParent0)
+  popCounts0    <- fix_mat(popCounts0)
+  parentCounts0 <- fix_mat(parentCounts0)
+  
+  if (!"sampleName" %in% names(design0)) {
+    if ("ALId" %in% names(design0)) {
+      design0$sampleName <- design0$ALId
+    } else {
+      stop("design must contain either 'sampleName' or 'ALId'.")
+    }
+  }
+  
+  if (!"studyGroup" %in% names(design0)) {
+    if ("patientType" %in% names(design0)) {
+      design0$studyGroup <- map_to_studyGroup(design0$patientType)
+    } else {
+      stop("design has neither 'studyGroup' nor 'patientType'.")
+    }
+  }
+  
+  if (!"conditionLong" %in% names(design0)) {
+    stop("design for ", file_tag, " lacks 'conditionLong' column.")
+  }
+  
+  design0 <- design0 %>%
+    mutate(
+      sampleName    = as.character(sampleName),
+      timePoint     = as.character(timePoint),
+      studyGroup    = factor(studyGroup, levels = c("TC","DS")),
+      conditionLong = as.character(conditionLong),
+      khorLabId     = as.character(khorLabId)
+    )
+  
+  list(
+    pctParent    = pctParent0,
+    popCounts    = popCounts0,
+    parentCounts = parentCounts0,
+    nodes        = nodes0,
+    design       = design0
+  )
+}
+
+# shared parser with B cells
+parse_subset_flow <- function(subset_name) {
+  parts <- strsplit(subset_name, "/", fixed = TRUE)[[1]]
+  if (length(parts) == 0) {
+    return(tibble(
+      subset        = subset_name,
+      compartment   = NA_character_,
+      depth         = NA_integer_,
+      terminal_node = NA_character_,
+      modifier_1    = NA_character_,
+      modifier_2    = NA_character_,
+      path          = NA_character_
+    ))
+  }
+  
+  known_comp <- c("antigen_specific", "global")
+  
+  # Case 1: B-cell style: "antigen_specific/CD86+" or "global/CD27+/CXCR3+"
+  if (length(parts) >= 2 && parts[1] %in% known_comp) {
+    compartment <- parts[1]
+    gates       <- parts[-1]
+    
+    # Case 2: T-cell style: "CD4RO+/antigen_specific/CD127+/CD154+/CXCR3_dim+"
+  } else if (length(parts) >= 3 && parts[2] %in% known_comp) {
+    compartment <- parts[2]
+    gates       <- if (length(parts) > 2) parts[-c(1, 2)] else character(0)
+    
+    # Fallback: we don't recognize the pattern – treat everything after first as gates
+  } else {
+    compartment <- NA_character_
+    gates       <- if (length(parts) > 1) parts[-1] else character(0)
+  }
+  
+  depth <- length(gates)
+  terminal_node <- if (depth >= 1) gates[depth] else NA_character_
+  modifier_1    <- if (depth >= 2) gates[1]     else NA_character_
+  modifier_2    <- if (depth >= 3) gates[2]     else NA_character_
+  path_in_comp  <- if (depth >= 1) paste(gates, collapse = "/") else NA_character_
+  
+  tibble(
+    subset        = subset_name,
+    compartment   = compartment,
+    depth         = depth,
+    terminal_node = terminal_node,
+    modifier_1    = modifier_1,
+    modifier_2    = modifier_2,
+    path          = path_in_comp
+  )
+}
+
+
+# per-subset fit for T cells (TC, spike, given screen)
+fit_one_subset_t_titre <- function(subset_name, pct, pop, parent, des_tp_tc, screen_comp, screen_tp, file_tag) {
+  stopifnot(subset_name %in% rownames(pct),
+            subset_name %in% rownames(pop),
+            subset_name %in% rownames(parent))
+  
+  samp <- des_tp_tc$sampleName
+  if (length(samp) < 3L) return(NULL)
+  
+  if (!all(samp %in% colnames(pct)) ||
+      !all(samp %in% colnames(pop)) ||
+      !all(samp %in% colnames(parent))) return(NULL)
+  
+  y_vec <- as.numeric(pct[subset_name, samp])
+  wt    <- as.numeric(parent[subset_name, samp])
+  titre <- des_tp_tc$log2_titre[match(samp, des_tp_tc$sampleName)]
+  
+  if (any(is.na(y_vec)) || any(is.na(wt)) || any(is.na(titre))) return(NULL)
+  
+  med_pop <- stats::median(as.numeric(pop[subset_name, samp]), na.rm = TRUE)
+  if (!is.finite(med_pop) || med_pop <= 10) return(NULL)
+  
+  # Spearman for FDR
+  sp <- suppressWarnings(cor.test(y_vec, titre, method = "spearman", exact = FALSE))
+  p_spear <- unname(sp$p.value)
+  
+  # Weighted OLS for slope/se/t
+  df_fit <- tibble(y = y_vec, log2_titre = titre, wt = wt)
+  lm_fit <- tryCatch(lm(y ~ log2_titre, data = df_fit, weights = wt), error = function(e) e)
+  if (inherits(lm_fit, "error")) return(NULL)
+  co <- tryCatch(coef(summary(lm_fit)), error = function(e) e)
+  if (inherits(co, "error") || !"log2_titre" %in% rownames(co)) return(NULL)
+  
+  slope <- unname(co["log2_titre","Estimate"])
+  se    <- unname(co["log2_titre","Std. Error"])
+  tval  <- unname(co["log2_titre","t value"])
+  
+  meta <- parse_subset_flow(subset_name)
+  banned <- c("CD69+", "CD154+")
+  if (meta$terminal_node %in% banned ||
+      meta$modifier_1    %in% banned ||
+      meta$modifier_2    %in% banned) return(NULL)
+  
+  tibble(
+    file                    = file_tag,
+    compartment             = screen_comp,
+    timePoint               = screen_tp,
+    subset                  = subset_name,
+    n_controls              = length(samp),
+    median_popCount_control = med_pop,
+    slope_titre             = slope,
+    se_titre                = se,
+    t_titre                 = tval,
+    p_titre                 = p_spear,
+    depth                   = meta$depth,
+    terminal_node           = meta$terminal_node,
+    modifier_1              = meta$modifier_1,
+    modifier_2              = meta$modifier_2,
+    path                    = meta$path
+  )
+}
+
+# -----------------------------
+# TITRE TABLE (TC only, keyed by khorLabId)
+# -----------------------------
+titre_df <- readr::read_csv(titre_csv, show_col_types = FALSE) %>%
+  mutate(
+    khorLabId  = as.character(khorLabId),
+    Group      = as.character(Group),
+    log2_titre = as.numeric(log2_titre)
+  )
+
+tc_titre_khor <- titre_df %>%
+  filter(Group == "TC") %>%
+  select(khorLabId, log2_titre) %>%
+  distinct(khorLabId, .keep_all = TRUE)
+
+# -----------------------------
+# MAIN: screens across all T-cell files
+# -----------------------------
+
+for (comp in compartments) {
+  for (tp in timepoints) {
+    screen_label <- paste(comp, tp, sep = "_")
+    message(glue("==== Flow T titre screen: {screen_label} (spike only) ===="))
+    
+    screen_dir <- file.path(out_base, screen_label)
+    dir.create(screen_dir, recursive = TRUE, showWarnings = FALSE)
+    
+    res_all_files <- list()
+    
+    for (file_tag in tcell_files) {
+      lst <- load_tcell_matrices(file_tag)
+      pct0   <- lst$pctParent
+      pop0   <- lst$popCounts
+      par0   <- lst$parentCounts
+      nodes0 <- lst$nodes
+      design0<- lst$design
+      
+      nodes_comp <- nodes0[nodes0$compartment == comp, , drop = FALSE]
+      if (nrow(nodes_comp) == 0) {
+        message("  [", file_tag, "] no nodes for compartment ", comp, "; skipping file.")
+        next
+      }
+      subset_ids_comp <- intersect(nodes_comp$subset, rownames(pct0))
+      if (length(subset_ids_comp) == 0) {
+        message("  [", file_tag, "] no subsets in matrices for compartment ", comp, "; skipping file.")
+        next
+      }
+      
+      # TC, timepoint, spike; attach T3 titre by khorLabId
+      des_tp_tc <- design0 %>%
+        filter(
+          studyGroup    == "TC",
+          timePoint     == tp,
+          conditionLong == "spike"
+        ) %>%
+        mutate(khorLabId = as.character(khorLabId)) %>%
+        left_join(tc_titre_khor, by = "khorLabId") %>%
+        filter(!is.na(log2_titre))
+      
+      if (nrow(des_tp_tc) == 0) {
+        message("  [", file_tag, "] no TC spike samples with T3 titre at ", tp, "; skipping file.")
+        next
+      }
+      
+      pct <- pct0[subset_ids_comp, , drop = FALSE]
+      pop <- pop0[subset_ids_comp, , drop = FALSE]
+      par <- par0[subset_ids_comp, , drop = FALSE]
+      
+      res_list <- lapply(rownames(pct), function(ss) {
+        fit_one_subset_t_titre(
+          subset_name = ss,
+          pct         = pct,
+          pop         = pop,
+          parent      = par,
+          des_tp_tc   = des_tp_tc,
+          screen_comp = comp,
+          screen_tp   = tp,
+          file_tag    = file_tag
+        )
+      })
+      res_df <- bind_rows(res_list)
+      if (nrow(res_df) > 0) {
+        res_all_files[[file_tag]] <- res_df
+      }
+    } # end file loop
+    
+    if (length(res_all_files) == 0) {
+      message("  ⚠️ No valid tests for screen ", screen_label, "; skipping.")
+      next
+    }
+    
+    res_screen <- bind_rows(res_all_files)
+    
+    res_screen <- res_screen %>%
+      mutate(FDR_screen = p.adjust(p_titre, method = "BH")) %>%
+      arrange(FDR_screen, p_titre)
+    
+    all_out_path <- file.path(screen_dir, "titre_screen_all_results.csv")
+    sig_out_path <- file.path(screen_dir, "titre_screen_significant_Plt05.csv")
+    
+    
+    readr::write_csv(res_screen, all_out_path)
+    
+    # sig_df <- res_screen %>%
+    #   filter(FDR_screen < alpha_screen)
+    sig_df <- res_screen %>%
+      filter(p_titre < alpha_p)
+    
+    readr::write_csv(sig_df, sig_out_path)
+    
+    message("  Wrote: ", all_out_path,
+            " (n=", nrow(res_screen), "), sig: ", nrow(sig_df),
+            " @ FDR_screen < ", alpha_screen)
+    
+    message(glue("==== Done Flow T titre screen: {screen_label} ===="))
+  }
+}
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+})
+
+base_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Tcell/Unfiltered"
+
+# screens you want to prune; adjust to c("antigen_specific_T1","antigen_specific_T3")
+# if you only care about T1 & T3
+screens <- c("antigen_specific_T1",
+             "antigen_specific_T2",
+             "antigen_specific_T3")
+
+banned <- c("CD69+", "CD154+")
+
+has_banned <- function(x) {
+  x %in% banned
+}
+
+for (scr in screens) {
+  in_path <- file.path(base_dir, scr, "titre_screen_significant_Plt05.csv")
+  
+  if (!file.exists(in_path)) {
+    message("⚠️ No significant file for ", scr, " at ", in_path)
+    next
+  }
+  
+  message("Pruning CD69+/CD154+ subsets in ", scr)
+  df <- readr::read_csv(in_path, show_col_types = FALSE)
+  
+  # sanity check
+  if (!all(c("terminal_node","modifier_1","modifier_2") %in% names(df))) {
+    stop("Expected columns terminal_node/modifier_1/modifier_2 missing in ", in_path)
+  }
+  
+  drop_flag <- has_banned(df$terminal_node) |
+    has_banned(df$modifier_1)    |
+    has_banned(df$modifier_2)
+  
+  n_before <- nrow(df)
+  n_drop   <- sum(drop_flag, na.rm = TRUE)
+  n_keep   <- n_before - n_drop
+  
+  df_pruned <- df[!drop_flag, , drop = FALSE]
+  
+  # overwrite the same file
+  readr::write_csv(df_pruned, in_path)
+  
+  message("  ", scr, ": kept ", n_keep, " of ", n_before,
+          " rows (dropped ", n_drop, " with CD69+/CD154+).")
+}
+
+
+
+# ============================
+# MASTER (post-prune): combine antigen_specific hits across T1/T2/T3 (TC only)
+# Keep only FDR_screen < 0.05
+# Final safety sweep: remove any subset containing CD69+/CD154+ anywhere
+# Writes: antigen_specific_ALL_T1T2T3_significant_Plt05_MASTER.csv
+# ============================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(purrr)
+  library(stringr)
+})
+
+`%||%` <- function(a,b) if (!is.null(a)) a else b
+base_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Tcell/Unfiltered"
+tps      <- c("T1","T2","T3")
+banned   <- c("CD69+", "CD154+")
+#alpha_screen <- 0.05
+alpha_p <- 0.05  # nominal p-value threshold
+
+master_list <- purrr::map(tps, function(tp) {
+  scr <- paste0("antigen_specific_", tp)
+  fp  <- file.path(base_dir, scr, "titre_screen_significant_Plt05.csv")
+  
+  if (!file.exists(fp)) {
+    message("⚠️ Missing sig file for ", scr, ": ", fp)
+    return(NULL)
+  }
+  
+  df <- readr::read_csv(fp, show_col_types = FALSE)
+  
+  # hard type normalization to prevent bind_rows failures
+  df <- df %>%
+    mutate(
+      n_controls              = as.integer(n_controls),
+      median_popCount_control = as.numeric(median_popCount_control),
+      slope_titre             = as.numeric(slope_titre),
+      se_titre                = as.numeric(se_titre),
+      t_titre                 = as.numeric(t_titre),
+      p_titre                 = as.numeric(p_titre),
+      FDR_screen              = as.numeric(FDR_screen),
+      depth                   = as.integer(depth),
+      timePoint               = as.character(timePoint %||% tp),
+      compartment             = as.character(compartment %||% "antigen_specific"),
+      subset                  = as.character(subset),
+      terminal_node           = as.character(terminal_node),
+      modifier_1              = as.character(modifier_1),
+      modifier_2              = as.character(modifier_2)
+    )
+  
+  df %>%
+    mutate(timePoint = tp, compartment = "antigen_specific") %>%
+    filter(is.finite(p_titre), p_titre < alpha_p)
+})
+
+master_df <- dplyr::bind_rows(master_list)
+
+# final safety sweep: nothing banned anywhere in subset string OR in the parsed columns
+has_banned_anywhere <- function(x) {
+  # subset strings contain '+' so use fixed matching
+  str_detect(x, fixed("CD69+")) | str_detect(x, fixed("CD154+"))
+}
+
+if (nrow(master_df) > 0) {
+  drop_flag <- has_banned_anywhere(master_df$subset) |
+    master_df$terminal_node %in% banned |
+    master_df$modifier_1    %in% banned |
+    master_df$modifier_2    %in% banned
+  
+  n_before <- nrow(master_df)
+  master_df <- master_df[!drop_flag, , drop = FALSE]
+  message("MASTER ban sweep: kept ", nrow(master_df), " of ", n_before,
+          " (dropped ", sum(drop_flag, na.rm = TRUE), " containing CD69+/CD154+).")
+  
+  master_df <- master_df %>%
+    arrange(match(timePoint, c("T1","T2","T3")), p_titre, FDR_screen)
+}
+
+master_out <- file.path(base_dir, "antigen_specific_ALL_T1T2T3_significant_Plt05_MASTER.csv")
+
+if (nrow(master_df) == 0) {
+  message("⚠️ MASTER not written: no rows with FDR_screen < 0.05 across T1/T2/T3 after ban sweep.")
+} else {
+  readr::write_csv(master_df, master_out)
+  message("✅ Wrote MASTER: ", master_out, " (n=", nrow(master_df), ")")
+}
+
+# ============================
+# FINAL PRUNE: keep 1 subset per unique terminal_node
+# Priority: smallest p_titre, then largest |slope_titre|
+# Writes: ..._MASTER_PRUNED_uniqueTerminal.csv
+# ============================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(readr)
+})
+
+# If you're in a fresh session, uncomment to reload the master you just wrote:
+# master_out <- file.path(base_dir, "antigen_specific_ALL_T1T2T3_significant_Plt05_MASTER.csv")
+# master_df  <- readr::read_csv(master_out, show_col_types = FALSE)
+
+stopifnot(exists("master_df"))
+stopifnot(all(c("terminal_node","p_titre","slope_titre") %in% names(master_df)))
+
+df2 <- master_df %>%
+  filter(!is.na(terminal_node), terminal_node != "",
+         is.finite(p_titre), is.finite(slope_titre))
+
+n_before <- nrow(df2)
+
+df_pruned_terminal <- df2 %>%
+  mutate(abs_slope = abs(slope_titre)) %>%
+  arrange(terminal_node, p_titre, desc(abs_slope)) %>%
+  group_by(terminal_node) %>%
+  slice(1) %>%
+  ungroup() %>%
+  select(-abs_slope)
+
+n_after <- nrow(df_pruned_terminal)
+
+# output path
+pruned_out <- file.path(
+  base_dir,
+  "antigen_specific_ALL_T1T2T3_significant_Plt05_MASTER_PRUNED_uniqueTerminal.csv"
+)
+
+readr::write_csv(df_pruned_terminal, pruned_out)
+
+message("PRUNE unique terminal_node: kept ", n_after, " of ", n_before,
+        " rows (one per terminal_node). Wrote: ", pruned_out)
+
+# ============================
+# PLOTS: 4 subset correlations (pctParent vs T3 log2 titre), TC + DS
+# - Uses final PRUNED master table (unique terminal_node)
+# - For each of the first 4 subsets: plot TC + DS (colored), with separate lm fits
+# - Samples are taken from the subset’s own timePoint (T1/T2/T3) and conditionLong == "spike"
+# Outputs:
+#   clock_dir/subset_corr_plots/ (or base_dir/subset_corr_plots/)
+# ============================
+
+suppressPackageStartupMessages({
+  library(readr)
+  library(dplyr)
+  library(tibble)
+  library(stringr)
+  library(ggplot2)
+})
+
+# ---- Paths ----
+t_counts_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow"
+rdata_path   <- file.path(t_counts_dir, "CD4RO+.Rdata")
+
+titre_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T3_titre_linearRegression/log2titre_age_predAge_sampleName_korLabId.csv"
+
+base_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Tcell/Unfiltered"
+master_pruned_fp <- file.path(
+  base_dir,
+  "antigen_specific_ALL_T1T2T3_significant_Plt05_MASTER_PRUNED_uniqueTerminal.csv"
+)
+
+plot_dir <- file.path(base_dir, "subset_corr_plots")
+dir.create(plot_dir, recursive = TRUE, showWarnings = FALSE)
+
+# ---- Load final 4 subsets ----
+stopifnot(file.exists(master_pruned_fp))
+sel4 <- readr::read_csv(master_pruned_fp, show_col_types = FALSE) %>%
+  mutate(
+    subset    = as.character(subset),
+    timePoint = as.character(timePoint)
+  ) %>%
+  slice_head(n = 4)
+
+if (nrow(sel4) == 0) stop("No rows found in final pruned master table: ", master_pruned_fp)
+if (nrow(sel4) < 4) message("Note: pruned master has <4 rows (n=", nrow(sel4), "); plotting what is available.")
+
+# ---- Load CD4RO+ matrices/design ----
+e <- new.env(parent = emptyenv())
+nm <- load(rdata_path, envir = e)
+if (!"matrices" %in% nm) stop("CD4RO+.Rdata missing 'matrices'. Objects: ", paste(nm, collapse = ", "))
+matrices <- get("matrices", envir = e)
+
+fix_mat <- function(M) {
+  if ("subset" %in% colnames(M)) {
+    subset_ids  <- M[["subset"]]
+    sample_cols <- setdiff(colnames(M), "subset")
+    M2 <- as.matrix(M[, sample_cols, drop = FALSE])
+    rownames(M2) <- subset_ids
+    return(M2)
+  } else {
+    return(as.matrix(M))
+  }
+}
+
+pctParent <- fix_mat(matrices[["pctParent"]])
+design    <- matrices[["design"]] %>%
+  mutate(
+    sampleName    = as.character(sampleName),
+    timePoint     = as.character(timePoint),
+    studyGroup    = as.character(patientType),
+    conditionLong = as.character(conditionLong),
+    khorLabId     = as.character(khorLabId)
+  )
+
+# ---- Load titres ----
+titre_tbl <- readr::read_csv(titre_csv, show_col_types = FALSE) %>%
+  transmute(
+    khorLabId  = as.character(khorLabId),
+    Group      = as.character(Group),
+    log2_titre = as.numeric(log2_titre)
+  )
+
+
+# ---- Plot helper ----
+pal_group <- c(TC = "#0533ff", DS = "#ff2600")
+pt_size   <- 3
+pt_stroke <- 0.3
+base_size <- 10
+
+plot_one <- function(subset_name, tp) {
+  if (!subset_name %in% rownames(pctParent)) {
+    message("⚠️ subset not found in pctParent rows: ", subset_name)
+    return(NULL)
+  }
+
+  d <- design %>%
+  filter(timePoint == tp, conditionLong == "spike") %>%
+  select(sampleName, khorLabId) %>%
+  left_join(titre_tbl, by = "khorLabId") %>%
+  filter(Group %in% c("TC","DS"), is.finite(log2_titre))
+
+
+  if (nrow(d) < 3) {
+    message("⚠️ Not enough samples with titre for subset ", subset_name, " at ", tp)
+    return(NULL)
+  }
+
+  # attach pctParent values
+  keep <- intersect(d$sampleName, colnames(pctParent))
+  d <- d %>%
+    filter(sampleName %in% keep) %>%
+    mutate(pctParent = as.numeric(pctParent[subset_name, sampleName, drop = TRUE])) %>%
+    filter(is.finite(pctParent))
+
+  if (nrow(d) < 3) {
+    message("⚠️ Not enough samples with pctParent+titre for subset ", subset_name, " at ", tp)
+    return(NULL)
+  }
+
+  # Spearman per group for annotation
+  rho_lab <- d %>%
+  group_by(Group) %>%
+  summarise(
+    n = dplyr::n(),
+    rho = suppressWarnings(cor(pctParent, log2_titre, method = "spearman")),
+    p   = suppressWarnings(cor.test(pctParent, log2_titre, method = "spearman", exact = FALSE)$p.value),
+    .groups = "drop"
+  ) %>%
+  mutate(lab = paste0(Group, ": rho=", formatC(rho, digits = 2, format = "f"),
+                      ", p=", format.pval(p, digits = 2), ", n=", n))
+
+
+  label <- {
+    bits <- strsplit(subset_name, "/", fixed = TRUE)[[1]]
+    if (length(bits) < 2) subset_name else paste0(tp, "  ", paste(bits[-length(bits)], collapse="/"), "::", tail(bits,1))
+  }
+
+  ggplot(d, aes(x = log2_titre, y = pctParent, color = Group)) +
+  geom_point(size = pt_size, alpha = 0.95) +
+  geom_smooth(aes(group = Group), method = "lm", se = TRUE,
+            color = "black", fill = "grey75", alpha = 0.30, linewidth = 0.6)+
+  scale_color_manual(values = pal_group) +
+  labs(title = label, x = "T3 log2 titre", y = "pctParent") +
+  theme_classic(base_size = base_size) +
+  theme(legend.position = "right") +
+  annotate("text", x = -Inf, y = Inf,
+           hjust = -0.02, vjust = 1.1, size = 3,
+           label = paste(rho_lab$lab, collapse = "\n"))
+
+}
+
+# ---- Build 4 plots + save ----
+plots <- vector("list", length = nrow(sel4))
+names(plots) <- sel4$subset
+
+for (i in seq_len(nrow(sel4))) {
+  ss <- sel4$subset[i]
+  tp <- sel4$timePoint[i]
+
+  p <- plot_one(ss, tp)
+  if (is.null(p)) next
+
+  plots[[i]] <- p
+  fn <- str_replace_all(paste0(tp, "_", ss), "[^A-Za-z0-9_\\-]+", "_")
+
+  ggsave(file.path(plot_dir, paste0("corr_", fn, ".pdf")),
+         p, width = 5.8, height = 4.4, device = cairo_pdf)
+  ggsave(file.path(plot_dir, paste0("corr_", fn, ".png")),
+         p, width = 5.8, height = 4.4, dpi = 300)
+}
+
+# Optional: combined 2x2 grid (only if patchwork is installed/loaded elsewhere)
+if (requireNamespace("patchwork", quietly = TRUE)) {
+  suppressPackageStartupMessages(library(patchwork))
+  p_grid <- patchwork::wrap_plots(Filter(Negate(is.null), plots), ncol = 2) +
+    patchwork::plot_annotation(title = "pctParent vs T3 log2 titre (TC & DS), final 4 subsets")
+  ggsave(file.path(plot_dir, "ALL4_corr_grid.pdf"),
+         p_grid, width = 11.6, height = 8.8, device = cairo_pdf)
+  ggsave(file.path(plot_dir, "ALL4_corr_grid.png"),
+         p_grid, width = 11.6, height = 8.8, dpi = 300)
+}
+
+message("Done: wrote correlation plots to ", plot_dir)
+
+
+```
+

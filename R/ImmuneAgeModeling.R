@@ -233,11 +233,28 @@ cat("Max |row mean|:", round(max(abs(row_mean_ctrl)), 3), "\n")
 cat("Row SD range :", round(range(row_sd_ctrl), 3), "\n")
 
 
-# ===== STEP 3: PCA on controls; project DS; build clock; plots =====
+
 # ===== STEP 3: PCA on controls; project DS; build clock; plots =====
 suppressPackageStartupMessages({
   library(readr); library(dplyr); library(ggplot2); library(scales)
 })
+# --- Parse batch token like "B17" from sampleName without regex ---
+get_batch_from_sample <- function(sampleName) {
+  parts <- strsplit(as.character(sampleName), "_", fixed = TRUE)
+  vapply(parts, function(x) {
+    # find token that starts with "B" and has an integer after it
+    idx <- which(startsWith(x, "B"))
+    if (length(idx) == 0) return(NA_character_)
+    # choose the first valid B<number>
+    for (j in idx) {
+      tok <- x[[j]]
+      if (nchar(tok) < 2) next
+      num <- suppressWarnings(as.integer(substr(tok, 2, nchar(tok))))
+      if (!is.na(num)) return(paste0("B", num))
+    }
+    NA_character_
+  }, FUN.VALUE = character(1))
+}
 
 base    <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF"
 out_dir <- file.path(base, "Clock_0.75_unfiltered")
@@ -257,6 +274,9 @@ pc_ctrl <- pca_ctrl$x
 pc_ds <- if (ncol(z_ds) > 0) predict(pca_ctrl, newdata = t(z_ds)) else
   matrix(numeric(), nrow = 0, ncol = ncol(pc_ctrl),
          dimnames = list(character(), colnames(pc_ctrl)))
+
+
+
 
 # Explained variance + scree
 expl_var <- tibble(PC = paste0("PC", seq_along(pca_ctrl$sdev)),
@@ -286,27 +306,252 @@ if (nrow(pc_ds) > 0)
             file.path(out_dir, "pc_scores_ds.csv"))
 
 # Ages (align)
-get_age_tbl <- function(sf, pool) {
+# Ages + sex (align)
+get_meta_tbl <- function(sf, pool) {
   src_cache[[sf]]$design %>%
     filter(sampleName %in% pool) %>%
-    select(sampleName, ageAtDraw)
+    transmute(
+      sampleName = as.character(sampleName),
+      Age = suppressWarnings(as.numeric(ageAtDraw)),
+      sex = tolower(as.character(sex))
+    )
 }
-age_ctrl <- bind_rows(lapply(names(src_cache), get_age_tbl, pool = colnames(z_ctrl))) %>%
-  distinct(sampleName, .keep_all = TRUE) %>% rename(Age = ageAtDraw)
-age_ds   <- bind_rows(lapply(names(src_cache), get_age_tbl, pool = colnames(z_ds))) %>%
-  distinct(sampleName, .keep_all = TRUE) %>% rename(Age = ageAtDraw)
+
+meta_ctrl <- bind_rows(lapply(names(src_cache), get_meta_tbl, pool = colnames(z_ctrl))) %>%
+  distinct(sampleName, .keep_all = TRUE) %>%
+  filter(is.finite(Age), sex %in% c("female","male")) %>%
+  mutate(sex = factor(sex, levels = c("female","male")))
+
+meta_ds <- bind_rows(lapply(names(src_cache), get_meta_tbl, pool = colnames(z_ds))) %>%
+  distinct(sampleName, .keep_all = TRUE) %>%
+  filter(is.finite(Age), sex %in% c("female","male")) %>%
+  mutate(sex = factor(sex, levels = levels(meta_ctrl$sex)))
+
+# ============================================================
+# PCA score plots (PC1 vs PC2) — Controls trained PCA
+#   - Plot 1: Controls only (colored + labeled by Age)
+#   - Plot 2: Controls + projected DS (same space)
+# ============================================================
+
+# Guard: need at least 2 PCs to make a PC1 vs PC2 plot
+if (ncol(pc_ctrl) < 2) {
+  stop("PCA returned <2 components; cannot plot PC1 vs PC2. ncol(pc_ctrl) = ", ncol(pc_ctrl))
+}
+
+# % variance for axis labels
+var_pct <- (pca_ctrl$sdev^2) / sum(pca_ctrl$sdev^2)
+pc1_lab <- paste0("PC1 (", scales::percent(var_pct[1], accuracy = 0.1), ")")
+pc2_lab <- paste0("PC2 (", scales::percent(var_pct[2], accuracy = 0.1), ")")
+
+# Controls scores + Age
+df_pca_ctrl <- tibble::tibble(
+  sampleName = rownames(pc_ctrl),
+  PC1 = pc_ctrl[, "PC1", drop = TRUE],
+  PC2 = pc_ctrl[, "PC2", drop = TRUE]
+) %>%
+  dplyr::left_join(meta_ctrl %>% dplyr::select(sampleName, Age), by = "sampleName") %>%
+  dplyr::filter(is.finite(PC1), is.finite(PC2), is.finite(Age))
+# Add Batch
+df_pca_ctrl <- df_pca_ctrl %>%
+  dplyr::mutate(Batch = get_batch_from_sample(sampleName)) %>%
+  dplyr::filter(!is.na(Batch)) %>%
+  dplyr::mutate(Batch = factor(Batch, levels = sort(unique(Batch))))
+
+p_pca_ctrl_byBatch <- ggplot2::ggplot(df_pca_ctrl, ggplot2::aes(x = PC1, y = PC2)) +
+  ggplot2::geom_point(ggplot2::aes(color = Batch), size = 4.0, alpha = 0.95) +
+  ggplot2::labs(
+    title = "Controls PCA (PC1 vs PC2) colored by Batch",
+    subtitle = "If batch drives PC2/PC1, you’ll see separation by color",
+    x = pc1_lab, y = pc2_lab
+  ) +
+  ggplot2::theme_classic(base_size = 10) +
+  ggplot2::theme(plot.title.position = "plot")
+
+ggplot2::ggsave(
+  file.path(out_dir, "pca_scores_PC1_PC2_controls_byBatch.pdf"),
+  p_pca_ctrl_byBatch, width = 7.0, height = 5.5, device = cairo_pdf
+)
+# Does Batch explain PC2?
+fit_pc2_batch <- lm(PC2 ~ Batch, data = df_pca_ctrl)
+fit_pc2_age_batch <- lm(PC2 ~ Age + Batch, data = df_pca_ctrl)
+
+capture.output(summary(fit_pc2_batch),
+               file = file.path(out_dir, "lm_PC2_byBatch_controls.txt"))
+capture.output(summary(fit_pc2_age_batch),
+               file = file.path(out_dir, "lm_PC2_byAgePlusBatch_controls.txt"))
+
+# Optional: also check PC1 (since PC1 is your “age axis”)
+fit_pc1_batch <- lm(PC1 ~ Batch, data = df_pca_ctrl)
+fit_pc1_age_batch <- lm(PC1 ~ Age + Batch, data = df_pca_ctrl)
+
+capture.output(summary(fit_pc1_batch),
+               file = file.path(out_dir, "lm_PC1_byBatch_controls.txt"))
+capture.output(summary(fit_pc1_age_batch),
+               file = file.path(out_dir, "lm_PC1_byAgePlusBatch_controls.txt"))
+
+p_pca_ctrl <- ggplot2::ggplot(df_pca_ctrl, ggplot2::aes(x = PC1, y = PC2)) +
+  ggplot2::geom_point(ggplot2::aes(color = Age), size = 4.0, alpha = 0.95) +
+  ggplot2::scale_color_gradient(
+    low  = "yellow",
+    high = "purple",
+    name = "Age"
+  ) +
+  ggplot2::labs(
+    title = "PCA scores (Controls @ T1): PC1 vs PC2",
+    subtitle = "Points colored by chronological age",
+    x = pc1_lab, y = pc2_lab
+  ) +
+  ggplot2::theme_classic(base_size = 10) +
+  ggplot2::theme(plot.title.position = "plot")
+
+
+ggplot2::ggsave(
+  file.path(out_dir, "pca_scores_PC1_PC2_controls_Age.pdf"),
+  p_pca_ctrl, width = 7.0, height = 5.5, device = cairo_pdf
+)
+
+# Controls + projected DS (if present)
+if (nrow(pc_ds) > 0) {
+  
+  if (ncol(pc_ds) < 2) {
+    stop("DS projection returned <2 components; cannot plot PC1 vs PC2. ncol(pc_ds) = ", ncol(pc_ds))
+  }
+  
+  df_pca_ds <- tibble::tibble(
+    sampleName = rownames(pc_ds),
+    PC1 = pc_ds[, "PC1", drop = TRUE],
+    PC2 = pc_ds[, "PC2", drop = TRUE]
+  ) %>%
+    dplyr::left_join(meta_ds %>% dplyr::select(sampleName, Age), by = "sampleName") %>%
+    dplyr::filter(is.finite(PC1), is.finite(PC2), is.finite(Age))
+  
+  df_pca_both <- dplyr::bind_rows(
+    df_pca_ctrl %>% dplyr::mutate(Group = "TC"),
+    df_pca_ds   %>% dplyr::mutate(Group = "DS")
+  ) %>%
+    dplyr::mutate(Group = factor(Group, levels = c("TC","DS")))
+  
+  p_pca_both <- ggplot2::ggplot(df_pca_both, ggplot2::aes(x = PC1, y = PC2)) +
+    ggplot2::geom_point(ggplot2::aes(color = Age, shape = Group), size = 4.0, alpha = 0.95) +
+    ggplot2::scale_color_gradient(
+      low  = "yellow",
+      high = "purple",
+      name = "Age"
+    ) +
+    ggplot2::scale_shape_manual(values = c(TC = 16, DS = 17)) +
+    ggplot2::labs(
+      title = "PCA scores (Controls trained) with DS projection: PC1 vs PC2",
+      subtitle = "Color = age; shape = group",
+      x = pc1_lab, y = pc2_lab
+    ) +
+    ggplot2::theme_classic(base_size = 10) +
+    ggplot2::theme(plot.title.position = "plot")
+  
+  
+  ggplot2::ggsave(
+    file.path(out_dir, "pca_scores_PC1_PC2_controlsPlusDS_Age.pdf"),
+    p_pca_both, width = 7.0, height = 5.5, device = cairo_pdf
+  )
+}
 
 df_ctrl <- tibble(sampleName = rownames(pc_ctrl), PC1 = pc_ctrl[, "PC1", drop = TRUE]) %>%
-  left_join(age_ctrl, by = "sampleName")
-df_ds   <- tibble(sampleName = rownames(pc_ds),   PC1 = pc_ds[, "PC1", drop = TRUE]) %>%
-  left_join(age_ds,   by = "sampleName")
+  left_join(meta_ctrl, by = "sampleName")
+
+df_ds <- tibble(sampleName = rownames(pc_ds), PC1 = pc_ds[, "PC1", drop = TRUE]) %>%
+  left_join(meta_ds, by = "sampleName")
+
+# ---- Shared axes for TC + DS (PC1 vs Age) ----
+xlim_shared <- range(c(df_ctrl$PC1, df_ds$PC1), na.rm = TRUE)
+ylim_shared <- range(c(df_ctrl$Age, df_ds$Age), na.rm = TRUE)
 
 # Clock: Age ~ PC1 (Controls)
-clock_fit <- lm(Age ~ PC1, data = df_ctrl)
+clock_fit <- lm(Age ~ PC1 + sex, data = df_ctrl)
+# ---- Single "overall" line from the sex-adjusted model: marginalize over sex in CONTROLS ----
+# Assumes df_ctrl$sex is a factor with levels c("female","male") (female ref)
+co <- coef(clock_fit)
+
+b0   <- unname(co["(Intercept)"])
+bPC1 <- unname(co["PC1"])
+
+# coefficient name for male effect depends on factor coding; with levels c("female","male") it's usually "sexmale"
+sex_term_name <- paste0("sex", levels(df_ctrl$sex)[2])
+bMale <- if (sex_term_name %in% names(co)) unname(co[sex_term_name]) else 0
+
+# proportion male among controls used in the fit (non-missing sex)
+p_male <- mean(df_ctrl$sex == levels(df_ctrl$sex)[2], na.rm = TRUE)
+
+# single marginal intercept (averaged over sex distribution in controls)
+intercept_overall <- b0 + bMale * p_male
+slope_overall     <- bPC1
+
+# ---- 95% CI band for the sex-marginalized control line ----
+Vb    <- vcov(clock_fit)
+dfres <- df.residual(clock_fit)
+tcrit <- qt(0.975, df = dfres)
+
+pc_grid <- seq(xlim_shared[1], xlim_shared[2], length.out = 200)
+
+coef_names <- names(co)
+
+make_xvec <- function(pc1_val) {
+  x <- rep(0, length(coef_names))
+  names(x) <- coef_names
+  if ("(Intercept)" %in% coef_names) x["(Intercept)"] <- 1
+  if ("PC1" %in% coef_names)         x["PC1"] <- pc1_val
+  if (sex_term_name %in% coef_names) x[sex_term_name] <- p_male
+  x
+}
+
+fit_vec <- numeric(length(pc_grid))
+se_vec  <- numeric(length(pc_grid))
+
+for (i in seq_along(pc_grid)) {
+  x <- make_xvec(pc_grid[i])
+  fit_vec[i] <- sum(x * co[names(x)])
+  se_vec[i]  <- sqrt(as.numeric(t(x) %*% Vb[names(x), names(x), drop = FALSE] %*% x))
+}
+
+df_ci <- tibble(
+  PC1 = pc_grid,
+  fit = fit_vec,
+  lwr = fit_vec - tcrit * se_vec,
+  upr = fit_vec + tcrit * se_vec
+)
+
+
 df_ctrl$ControlAge <- predict(clock_fit, newdata = df_ctrl)
 df_ds$ControlAge   <- predict(clock_fit, newdata = df_ds)
 df_ctrl$DiffAge    <- df_ctrl$ControlAge - df_ctrl$Age
 df_ds$DiffAge      <- df_ds$ControlAge   - df_ds$Age
+# ============================================================
+# Chronological age vs immune age (ControlAge) — plot + export
+# ============================================================
+stopifnot("ControlAge" %in% names(df_ctrl), "ControlAge" %in% names(df_ds))
+
+df_pred <- bind_rows(
+  df_ctrl %>% transmute(Group = "TC", Age, ControlAge),
+  df_ds   %>% transmute(Group = "DS", Age, ControlAge)
+) %>%
+  filter(is.finite(Age), is.finite(ControlAge)) %>%
+  mutate(Group = factor(Group, levels = c("TC","DS")))
+
+p_pred <- ggplot(df_pred, aes(x = Age, y = ControlAge, color = Group)) +
+  geom_abline(slope = 1, intercept = 0, linetype = 2, color = "grey60") +
+  geom_point(size = 2.8, alpha = 0.9) +
+  stat_smooth(method = "lm", se = FALSE, linewidth = 0.8) +
+  scale_color_manual(values = pal, name = "Group") +
+  coord_equal() +
+  labs(
+    title = "Chronological age vs immune age (control-trained clock)",
+    subtitle = "Immune age = predicted age from controls-fit model: Age ~ PC1 + sex",
+    x = "Chronological age (years)",
+    y = "Immune age (predicted years)"
+  ) +
+  theme_classic(base_size = 10) +
+  theme(plot.title.position = "plot")
+
+ggsave(file.path(out_dir, "panel_ChronoAge_vs_ImmuneAge.pdf"), p_pred, width = 7.5, height = 6.0, device = cairo_pdf)
+ggsave(file.path(out_dir, "panel_ChronoAge_vs_ImmuneAge.png"), p_pred, width = 7.5, height = 6.0, dpi = 300)
 
 # Save clock summary + per-sample tables
 capture.output(print(summary(clock_fit)),
@@ -317,74 +562,217 @@ write_csv(df_ds,   file.path(out_dir, "ds_PC1_Age_ControlAge_DiffAge.csv"))
 # r^2 for annotation
 r2_ctrl <- round(summary(clock_fit)$r.squared, 2)
 
-# Plots
-# (1) Controls: PC1 vs Age with fit + 95% band
-p_tc <- ggplot(df_ctrl, aes(x = PC1, y = Age)) +
-  geom_point(color = pal["TC"], size = 2.6, alpha = 0.9) +
-  geom_smooth(method = "lm", se = TRUE, color = "grey20", fill = "grey70", alpha = 0.35) +
-  annotate("text", x = Inf, y = Inf, label = paste0("R^2 = ", r2_ctrl),
-           hjust = 1.1, vjust = 1.2, size = 5) +
-  labs(title = "Controls (TC): Age vs PC1", x = "PC1", y = "Age (years)") +
-  theme_classic(base_size = 14) +
-  theme(plot.title.position = "plot")
 
-# (2) Down Syndrome: PC1 vs Age; show the control fit line only (reference)
+# ============================================================
+# STEP 3: Plots (UPDATED to match 09 ENERO 2026 aesthetics)
+#   - Scatter panels use "CURRENT CORRECT CORRELATION PLOTTING AESTHETICS"
+#   - DiffAge boxplot uses "CURRENT CORRECT BOXPLOT AESTHETICS"
+# ============================================================
+
+# ----------------------------
+# A) CORRELATION AESTHETICS (scatter panels)
+# ----------------------------
+base_size <- 8
+pal_group <- c(TC = "#0533ff", DS = "#ff2600")
+pt_sizes  <- c(6, 9)
+
+axis_lw   <- 0.125
+smooth_lw <- 0.25
+
+corr_geom_point <- function(pt_size, group_label) {
+  geom_point(
+    shape = 16,
+    size  = pt_size,
+    color = pal_group[group_label]
+  )
+}
+
+corr_geom_smooth <- geom_smooth(
+  method    = "lm",
+  se        = TRUE,
+  color     = "black",
+  fill      = "grey75",
+  alpha     = 0.35,
+  linewidth = smooth_lw
+)
+
+corr_annotate_text <- function(x_annot, y_annot, label) {
+  annotate(
+    "text",
+    x = x_annot, y = y_annot, label = label,
+    hjust = 0, vjust = 1,
+    size = 3
+  )
+}
+
+corr_theme <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black"),
+    plot.title.position = "plot"
+  )
+# ---- Shared axes for TC + DS (PC1 vs Age) ----
+xlim_shared <- range(c(df_ctrl$PC1, df_ds$PC1), na.rm = TRUE)
+ylim_shared <- range(c(df_ctrl$Age, df_ds$Age), na.rm = TRUE)
+
+
+
+p_tc <- ggplot(df_ctrl, aes(x = PC1, y = Age)) +
+  geom_ribbon(
+    data = df_ci,
+    aes(x = PC1, ymin = lwr, ymax = upr),
+    inherit.aes = FALSE,
+    fill = "grey75",
+    alpha = 0.35
+  ) +
+  corr_geom_point(pt_size = 6, group_label = "TC") +
+  geom_abline(
+    intercept = intercept_overall,
+    slope     = slope_overall,
+    color = "black",
+    linewidth = smooth_lw
+  ) +
+  corr_annotate_text(
+    x_annot = -Inf, y_annot = Inf,
+    label   = paste0("R^2 = ", r2_ctrl)
+  ) +
+  coord_cartesian(xlim = xlim_shared, ylim = ylim_shared) +
+  labs(title = "Controls (TC): Age vs PC1", x = "PC1", y = "Age (years)") +
+  corr_theme
+
+
+
 p_ds <- ggplot(df_ds, aes(x = PC1, y = Age)) +
-  geom_point(color = pal["DS"], size = 2.6, alpha = 0.9) +
-  geom_abline(intercept = coef(clock_fit)[1], slope = coef(clock_fit)[2],
-              color = "grey20") +
+  geom_ribbon(
+    data = df_ci,
+    aes(x = PC1, ymin = lwr, ymax = upr),
+    inherit.aes = FALSE,
+    fill = "grey75",
+    alpha = 0.35
+  ) +
+  corr_geom_point(pt_size = 6, group_label = "DS") +
+  geom_abline(
+    intercept = intercept_overall,
+    slope     = slope_overall,
+    color = "black",
+    linewidth = smooth_lw
+  ) +
+  coord_cartesian(xlim = xlim_shared, ylim = ylim_shared) +
   labs(title = "Down Syndrome (DS): Age vs PC1 (projected)",
        x = "PC1", y = "Age (years)") +
-  theme_classic(base_size = 14) +
-  theme(plot.title.position = "plot")
+  corr_theme
 
-# (3) DiffAge box + jitter; Mann–Whitney / Wilcoxon rank-sum p
+# ============================================================
+# B) BOXPLOT AESTHETICS (DiffAge panel)
+# ============================================================
+
 df_box <- bind_rows(
   df_ctrl %>% transmute(Group = "TC", DiffAge),
   df_ds   %>% transmute(Group = "DS", DiffAge)
-)
-pval <- tryCatch(wilcox.test(DiffAge ~ Group, data = df_box)$p.value, error=function(e) NA_real_)
-p_lab <- if (is.na(pval)) "p = NA" else paste0("Mann–Whitney p = ", format.pval(pval, digits = 2))
+) %>%
+  mutate(Group = factor(Group, levels = c("TC","DS")))  # <-- TC first
 
-p_box <- ggplot(df_box, aes(x = Group, y = DiffAge, fill = Group)) +
-  geom_boxplot(width = 0.55, alpha = 0.85, outlier.shape = NA, colour = "black") +
-  geom_jitter(width = 0.12, size = 2.2, alpha = 0.85, colour = "black") +
-  scale_fill_manual(values = pal) +
+pval  <- tryCatch(wilcox.test(DiffAge ~ Group, data = df_box)$p.value, error=function(e) NA_real_)
+p_lab <- if (is.na(pval)) "p = NA" else paste0("p = ", formatC(pval, format = "g", digits = 2))
+
+box_w   <- 0.50
+inset   <- 0.04
+jitter_w <- (box_w / 2) - inset   # <-- keeps dots within/near box width
+
+set.seed(1)  # <-- optional, makes jitter stable across exports
+
+p_box <- ggplot(df_box, aes(x = Group, y = DiffAge)) +
+  geom_point(
+    aes(color = Group),
+    shape = 16,
+    size  = 6,
+    alpha = 1,
+    position = position_jitter(width = jitter_w, height = 0)
+  ) +
+  geom_boxplot(
+    aes(group = Group),
+    color = "black",
+    fill  = NA,
+    outlier.shape = NA,
+    width = box_w,
+    linewidth = 0.55
+  ) +
+  scale_color_manual(values = pal_group) +
   geom_hline(yintercept = 0, linetype = 2, colour = "grey40") +
-  #annotate("text", x = 1.5, y = max(df_box$DiffAge, na.rm = TRUE) * 1.05, label = p_lab, size = 5) +
-  labs(title = "Immune age – chronological age (DiffAge)", x = NULL, y = "DiffAge (years)") +
-  theme_classic(base_size = 14) +
-  theme(legend.position = "none", plot.title.position = "plot")
-# Put the Mann–Whitney stat a bit higher if needed, then add the +5.8 text just below it
-y_top   <- max(df_box$DiffAge, na.rm = TRUE)
+  theme_bw() +
+  theme(
+    panel.grid = element_blank(),
+    legend.position = "none",
+    plot.title = element_blank(),
+    axis.line = element_line(linewidth = 0.125, color = "black"),
+    panel.border = element_rect(linewidth = 0.125, color = "black", fill = NA),
+    axis.ticks = element_line(linewidth = 0.125, color = "black"),
+    plot.margin = margin(t = 14, r = 8, b = 8, l = 8)
+  ) +
+  labs(x = NULL, y = "DiffAge (years)", title = NULL)
+
+
+# p-line + p-text (styled like your template)
+yrng   <- range(df_box$DiffAge, na.rm = TRUE)
+y_line <- yrng[2] + 0.10 * diff(yrng)
+y_text <- y_line + 0.04 * diff(yrng)
+
+# two groups at x=1 and x=2
+x_min2 <- 1 + inset
+x_max2 <- 2 - inset
+x_mid  <- (x_min2 + x_max2) / 2
+
+# ---- compute DS − TC label OUTSIDE the ggplot + chain ----
+delta_years <- median(df_box$DiffAge[df_box$Group == "DS"], na.rm = TRUE) -
+  median(df_box$DiffAge[df_box$Group == "TC"], na.rm = TRUE)
+
+delta_lab <- sprintf("%+.1f years (DS \u2212 TC)", delta_years)
+
+# ---- now add geoms ----
 p_box <- p_box +
-  annotate("text", x = 1.5, y = y_top * 1.09, label = p_lab, size = 4) +
-  annotate("text", x = 1.5, y = y_top * 1.02, label = "+8.2 years (DS − TC)", size = 3)
-# Make everything smaller so titles don’t get cut off
-shrink_theme <- theme(
-  text        = element_text(size = 9),
-  plot.title  = element_text(size = 10),
-  axis.title  = element_text(size = 9),
-  axis.text   = element_text(size = 8),
-  legend.title= element_text(size = 8),
-  legend.text = element_text(size = 8)
-)
+  geom_segment(
+    aes(x = x_min2, xend = x_max2, y = y_line, yend = y_line),
+    inherit.aes = FALSE,
+    linewidth = 0.45,
+    color = "black"
+  ) +
+  geom_text(
+    aes(x = x_mid, y = y_text, label = p_lab),
+    inherit.aes = FALSE,
+    size = 4.2,
+    color = "black"
+  ) +
+  geom_text(
+    aes(x = x_mid, y = y_line - 0.06 * diff(yrng), label = delta_lab),
+    inherit.aes = FALSE,
+    size = 3,
+    color = "black"
+  ) +
+  coord_cartesian(ylim = c(yrng[1], y_text + 0.03 * diff(yrng)))
 
-p_tc <- p_tc + shrink_theme
-p_ds <- p_ds + shrink_theme
-p_box<- p_box + shrink_theme
 
-# Save figures
-ggsave(file.path(out_dir, "panel_TC_PC1_vs_Age.pdf"), p_tc, width = 5.5, height = 4.5, device = cairo_pdf)
-ggsave(file.path(out_dir, "panel_DS_PC1_vs_Age.pdf"), p_ds, width = 5.5, height = 4.5, device = cairo_pdf)
+# ----------------------------
+# C) SAVE FIGURES (use your same dims)
+# ----------------------------
+ggsave(file.path(out_dir, "panel_TC_PC1_vs_Age.pdf"), p_tc,  width = 5.5, height = 4.5, device = cairo_pdf)
+ggsave(file.path(out_dir, "panel_DS_PC1_vs_Age.pdf"), p_ds,  width = 5.5, height = 4.5, device = cairo_pdf)
 ggsave(file.path(out_dir, "panel_DiffAge_boxplot.pdf"), p_box, width = 5.0, height = 4.8, device = cairo_pdf)
 
-ggsave(file.path(out_dir, "panel_TC_PC1_vs_Age.png"), p_tc, width = 5.5, height = 4.5, dpi = 300)
-ggsave(file.path(out_dir, "panel_DS_PC1_vs_Age.png"), p_ds, width = 5.5, height = 4.5, dpi = 300)
+ggsave(file.path(out_dir, "panel_TC_PC1_vs_Age.png"), p_tc,  width = 5.5, height = 4.5, dpi = 300)
+ggsave(file.path(out_dir, "panel_DS_PC1_vs_Age.png"), p_ds,  width = 5.5, height = 4.5, dpi = 300)
 ggsave(file.path(out_dir, "panel_DiffAge_boxplot.png"), p_box, width = 5.0, height = 4.8, dpi = 300)
 
 message("STEP 3 complete. Plots + tables written to: ", out_dir)
 
+###---------- calculation of mean and median DiffAge in DS----------------------#####################
+# Mean difference (DS − TC)
+diff_mean <- mean(df_ds$DiffAge, na.rm = TRUE) - mean(df_ctrl$DiffAge, na.rm = TRUE)
+
+# Median difference (DS − TC)
+diff_median <- median(df_ds$DiffAge, na.rm = TRUE) - median(df_ctrl$DiffAge, na.rm = TRUE)
+
+diff_mean
+diff_median
 
 # ===== SNIPPET 1: per-subset behavior (z-score vs Age), TC & DS with separate fits =====
 suppressPackageStartupMessages({
@@ -408,15 +796,44 @@ z_ds    <- cache2$z_ds
 src_cache <- cache2$src_cache
 
 # helper to assemble ages for a set of sample IDs
-get_age_tbl <- function(sf, pool) {
+# get_age_tbl <- function(sf, pool) {
+#   src_cache[[sf]]$design %>%
+#     filter(sampleName %in% pool) %>%
+#     transmute(sampleName, Age = suppressWarnings(as.numeric(ageAtDraw)))
+# }
+# age_ctrl <- bind_rows(lapply(names(src_cache), get_age_tbl, pool = colnames(z_ctrl))) %>%
+#   distinct(sampleName, .keep_all = TRUE)
+# age_ds   <- bind_rows(lapply(names(src_cache), get_age_tbl, pool = colnames(z_ds))) %>%
+#   distinct(sampleName, .keep_all = TRUE)
+# Ages + sex (align)
+get_meta_tbl <- function(sf, pool) {
   src_cache[[sf]]$design %>%
     filter(sampleName %in% pool) %>%
-    transmute(sampleName, Age = suppressWarnings(as.numeric(ageAtDraw)))
+    transmute(
+      sampleName = as.character(sampleName),
+      Age = suppressWarnings(as.numeric(ageAtDraw)),
+      sex = tolower(as.character(sex))  # <-- your values are "female"/"male"
+    )
 }
-age_ctrl <- bind_rows(lapply(names(src_cache), get_age_tbl, pool = colnames(z_ctrl))) %>%
-  distinct(sampleName, .keep_all = TRUE)
-age_ds   <- bind_rows(lapply(names(src_cache), get_age_tbl, pool = colnames(z_ds))) %>%
-  distinct(sampleName, .keep_all = TRUE)
+
+meta_ctrl <- bind_rows(lapply(names(src_cache), get_meta_tbl, pool = colnames(z_ctrl))) %>%
+  distinct(sampleName, .keep_all = TRUE) %>%
+  filter(is.finite(Age), sex %in% c("female","male")) %>%
+  mutate(sex = factor(sex, levels = c("female","male")))  # <-- choose reference (female)
+
+meta_ds <- bind_rows(lapply(names(src_cache), get_meta_tbl, pool = colnames(z_ds))) %>%
+  distinct(sampleName, .keep_all = TRUE) %>%
+  filter(is.finite(Age), sex %in% c("female","male")) %>%
+  mutate(sex = factor(sex, levels = levels(meta_ctrl$sex))) # <-- align levels to controls
+# ---- add these right here (SNIPPET 1 needs age_ctrl/age_ds) ----
+age_ctrl <- meta_ctrl %>% select(sampleName, Age)
+age_ds   <- meta_ds   %>% select(sampleName, Age)
+
+# df_ctrl <- tibble(sampleName = rownames(pc_ctrl), PC1 = pc_ctrl[, "PC1", drop = TRUE]) %>%
+#   left_join(meta_ctrl, by = "sampleName")
+# 
+# df_ds <- tibble(sampleName = rownames(pc_ds), PC1 = pc_ds[, "PC1", drop = TRUE]) %>%
+#   left_join(meta_ds, by = "sampleName")
 
 # build a plotting function for one feature
 plot_one_subset <- function(feat) {
@@ -622,65 +1039,6 @@ p_vol <- ggplot(V, aes(x = slope_age, y = neglogFDR)) +
 y_top <- max(V$neglogFDR, na.rm = TRUE) + 0.1
 p_vol <- p_vol + scale_y_continuous(limits = c(2, y_top), expand = c(0, 0))
 
-# # RIGHT-side labels: closer nudge, smaller padding
-# p_vol <- p_vol + ggrepel::geom_text_repel(
-#   data = subset(V, side == "right"),
-#   aes(label = subset, color = Direction),
-#   direction = "y",
-#   hjust = 0,
-#   nudge_x = x_pad * 0.55,        # << closer to points
-#   size = 2,
-#   box.padding = 0.30,            # << tighter boxes; vert space between subset names
-#   point.padding = 0.15,            # << tighter boxes; vert space between subset names
-#   segment.size = 0.25,
-#   segment.color = "grey55",
-#   segment.alpha = 0.7,
-#   min.segment.length = 0.05,
-#   max.overlaps = Inf,
-#   show.legend = FALSE
-# )
-# 
-# # LEFT-side labels: closer nudge, smaller padding
-# p_vol <- p_vol + ggrepel::geom_text_repel(
-#   data = subset(V, side == "left"),
-#   aes(label = subset, color = Direction),
-#   direction = "y",
-#   hjust = 1,
-#   nudge_x = -x_pad * 0.55,       # << closer to points
-#   size = 2.,
-#   box.padding = 0.4,
-#   point.padding = 0.15,
-#   segment.size = 0.25,
-#   segment.color = "grey55",
-#   segment.alpha = 0.7,
-#   min.segment.length = 0.05,
-#   max.overlaps = Inf,
-#   show.legend = FALSE
-# )
-
-# Remove the old repel layers, then add this single, all-direction repel
-# p_vol <- p_vol +
-#   ggrepel::geom_text_repel(
-#     aes(label = subset, color = Direction),
-#     direction       = "both",   # <-- repel in x and y
-#     nudge_x         = 0,        # keep labels near points
-#     nudge_y         = 0,
-#     size            = 2.5,      # <-- bigger, readable font
-#     box.padding     = 0.18,     # tight boxes so labels can pack
-#     point.padding   = 0.20,
-#     min.segment.length = 0,
-#     segment.size    = 0.25,
-#     segment.color   = "grey55",
-#     segment.alpha   = 0.7,
-#     force           = 2,        # balanced push
-#     force_pull      = 1,
-#     max.overlaps    = Inf,      # keep all labels
-#     max.iter        = 200000,   # let it fully resolve
-#     max.time        = 10,
-#     show.legend     = FALSE
-#   ) +
-#   coord_cartesian(clip = "off")  # allow labels to extend past panel
-
 
 # Remove the old repel layers, then add this single, all-direction repel
 p_vol <- p_vol +
@@ -806,46 +1164,86 @@ summ <- per_sample %>%
 
 write_csv(summ, out_csv)
 
+
 # --- volcano plots (raw p and FDR) ---
 pal_dir <- c("DS older (Δ>0)" = "#1b9e77", "DS younger (Δ<0)" = "#d95f02")
+
+# ---- label/repel knobs (tune once, used twice) ----
+label_size_pt   <- 4.5     # big + readable
+repel_box_pad   <- 0.55
+repel_point_pad <- 0.30
+repel_force     <- 2.2
+repel_pull      <- 0.6
+seg_size        <- 0.25
+
+# give labels room outside panel
+volcano_theme <- theme_classic(base_size = 12) +
+  theme(
+    plot.title.position = "plot",
+    plot.margin = margin(t = 10, r = 35, b = 10, l = 10)  # extra right margin for labels
+  )
 
 p_raw <- ggplot(summ, aes(x = delta, y = neglogP, color = Direction)) +
   geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
   geom_vline(xintercept = 0, linetype = 2, color = "grey65") +
   geom_point(size = 2.8, alpha = 0.95) +
-  ggrepel::geom_text_repel(aes(label = subset), size = 2.4, max.overlaps = Inf, show.legend = FALSE) +
+  ggrepel::geom_text_repel(
+    aes(label = subset),
+    size = label_size_pt,
+    max.overlaps = Inf,
+    show.legend = FALSE,
+    box.padding = repel_box_pad,
+    point.padding = repel_point_pad,
+    force = repel_force,
+    force_pull = repel_pull,
+    min.segment.length = 0,
+    segment.size = seg_size,
+    seed = 1
+  ) +
   scale_color_manual(values = pal_dir, name = NULL) +
-  labs(title = "Mini-clock volcano (UNFILTERED): Δ median DiffAge (DS − TC) vs −log10(p)",
-       subtitle = "Controls fit Age ~ z_subset + sex; predict ControlAge_subset; DiffAge_subset = ControlAge_subset − Age",
-       x = expression(Delta*" median DiffAge (DS − TC) [years]"),
-       y = expression(-log[10]*"(p)")) +
-  theme_classic(base_size = 10) +
-  theme(plot.title.position = "plot")
+  labs(
+    title = "Mini-clock volcano (UNFILTERED): Δ median DiffAge (DS − TC) vs −log10(p)",
+    subtitle = "Controls fit Age ~ z_subset + sex; predict ControlAge_subset; DiffAge_subset = ControlAge_subset − Age",
+    x = expression(Delta*" median DiffAge (DS − TC) [years]"),
+    y = expression(-log[10]*"(p)")
+  ) +
+  volcano_theme +
+  coord_cartesian(clip = "off")
 
 p_fdr <- ggplot(summ, aes(x = delta, y = neglogFDR, color = Direction)) +
   geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
   geom_vline(xintercept = 0, linetype = 2, color = "grey65") +
   geom_point(size = 2.8, alpha = 0.95) +
-  ggrepel::geom_text_repel(aes(label = subset), size = 2.4, max.overlaps = Inf, show.legend = FALSE) +
+  ggrepel::geom_text_repel(
+    aes(label = subset),
+    size = label_size_pt,
+    max.overlaps = Inf,
+    show.legend = FALSE,
+    box.padding = repel_box_pad,
+    point.padding = repel_point_pad,
+    force = repel_force,
+    force_pull = repel_pull,
+    min.segment.length = 0,
+    segment.size = seg_size,
+    seed = 1
+  ) +
   scale_color_manual(values = pal_dir, name = NULL) +
-  labs(title = "Mini-clock volcano (UNFILTERED): Δ median DiffAge (DS − TC) vs −log10(FDR)",
-       subtitle = "Controls fit Age ~ z_subset + sex; predict ControlAge_subset; DiffAge_subset = ControlAge_subset − Age",
-       x = expression(Delta*" median DiffAge (DS − TC) [years]"),
-       y = expression(-log[10]*"(FDR)")) +
-  theme_classic(base_size = 12) +
-  theme(plot.title.position = "plot")
+  labs(
+    title = "Mini-clock volcano (UNFILTERED): Δ median DiffAge (DS − TC) vs −log10(FDR)",
+    subtitle = "Controls fit Age ~ z_subset + sex; predict ControlAge_subset; DiffAge_subset = ControlAge_subset − Age",
+    x = expression(Delta*" median DiffAge (DS − TC) [years]"),
+    y = expression(-log[10]*"(FDR)")
+  ) +
+  volcano_theme +
+  coord_cartesian(clip = "off")
 
-ggsave(file.path(base_unf, "volcano_miniclock_DSvsTC_rawP_UNFILTERED.pdf"), p_raw, width = 11, height = 7, device = cairo_pdf)
-ggsave(file.path(base_unf, "volcano_miniclock_DSvsTC_rawP_UNFILTERED.png"), p_raw, width = 11, height = 7, dpi = 300)
-ggsave(file.path(base_unf, "volcano_miniclock_DSvsTC_FDR_UNFILTERED.pdf"),  p_fdr, width = 11, height = 7, device = cairo_pdf)
-ggsave(file.path(base_unf, "volcano_miniclock_DSvsTC_FDR_UNFILTERED.png"),  p_fdr, width = 11, height = 7, dpi = 300)
+# Export a little larger so the big labels don’t fight the canvas
+ggsave(file.path(base_unf, "volcano_miniclock_DSvsTC_rawP_UNFILTERED.pdf"), p_raw, width = 13, height = 8.5, device = cairo_pdf)
+ggsave(file.path(base_unf, "volcano_miniclock_DSvsTC_rawP_UNFILTERED.png"), p_raw, width = 13, height = 8.5, dpi = 300)
+ggsave(file.path(base_unf, "volcano_miniclock_DSvsTC_FDR_UNFILTERED.pdf"),  p_fdr, width = 13, height = 8.5, device = cairo_pdf)
+ggsave(file.path(base_unf, "volcano_miniclock_DSvsTC_FDR_UNFILTERED.png"),  p_fdr, width = 13, height = 8.5, dpi = 300)
 
 message("Wrote: ", out_csv, " and volcano plots (rawP & FDR) to ", base_unf)
-
-
-
-
-
 
 
 # ==== Age vs Predicted Age for one subset ====
@@ -885,27 +1283,78 @@ get_design_for <- function(samples, group) {
     dplyr::filter(is.finite(Age), !is.na(sex))
 }
 
+
+
 # --- gather sample ids and long z for the target subset only ---
 ctrl_samples <- setdiff(names(Zc), "subset")
 ds_samples   <- setdiff(names(Zd), "subset")
 
-Zc_long <- Zc %>% dplyr::filter(subset == subset_str) %>%
-  tidyr::pivot_longer(-subset, names_to = "sampleName", values_to = "z")
+# normalize labels to avoid invisible whitespace/case mismatches
+subset_str_n <- trimws(subset_str)
+Zc <- Zc %>% mutate(subset = trimws(as.character(subset)))
+Zd <- Zd %>% mutate(subset = trimws(as.character(subset)))
 
-Zd_long <- Zd %>% dplyr::filter(subset == subset_str) %>%
-  tidyr::pivot_longer(-subset, names_to = "sampleName", values_to = "z")
+# 1) hard check: does the subset exist in controls?
+if (!subset_str_n %in% Zc$subset) {
+  # show a few "near" candidates using fixed substring search (NOT regex)
+  key <- "CD8Teff/Tstem"
+  near <- Zc$subset[grepl(key, Zc$subset, fixed = TRUE)]
+  stop(
+    "subset_str not found in Zc$subset.\n",
+    "subset_str = '", subset_str, "'\n",
+    "After trimws = '", subset_str_n, "'\n",
+    "Example available subsets (first 20):\n - ",
+    paste(head(Zc$subset, 20), collapse = "\n - "),
+    if (length(near) > 0) paste0("\n\nCandidates containing '", key, "':\n - ", paste(near, collapse = "\n - ")) else ""
+  )
+}
 
-D_ctrl <- get_design_for(ctrl_samples, "TC")
-D_ds   <- get_design_for(ds_samples,   "DS")
+# pivot ONLY the target subset
+Zc_long <- Zc %>% filter(subset == subset_str_n) %>%
+  pivot_longer(-subset, names_to = "sampleName", values_to = "z") %>%
+  mutate(sampleName = trimws(as.character(sampleName)))
 
-Dc <- Zc_long %>% dplyr::semi_join(D_ctrl, by = "sampleName") %>%
-  dplyr::left_join(D_ctrl, by = "sampleName") %>%
-  dplyr::filter(is.finite(z), is.finite(Age))
-Dd <- Zd_long %>% dplyr::semi_join(D_ds, by = "sampleName") %>%
-  dplyr::left_join(D_ds, by = "sampleName") %>%
-  dplyr::filter(is.finite(z), is.finite(Age))
+Zd_long <- Zd %>% filter(subset == subset_str_n) %>%
+  pivot_longer(-subset, names_to = "sampleName", values_to = "z") %>%
+  mutate(sampleName = trimws(as.character(sampleName)))
 
-stopifnot(nrow(Dc) > 0)
+D_ctrl <- get_design_for(ctrl_samples, "TC") %>%
+  mutate(sampleName = trimws(as.character(sampleName)))
+D_ds   <- get_design_for(ds_samples,   "DS") %>%
+  mutate(sampleName = trimws(as.character(sampleName)))
+
+# diagnostics: sample overlap and NA situation
+ov_ctrl <- length(intersect(Zc_long$sampleName, D_ctrl$sampleName))
+msg <- paste0(
+  "Diagnostics for subset '", subset_str_n, "':\n",
+  "  Zc_long rows = ", nrow(Zc_long), "\n",
+  "  D_ctrl rows  = ", nrow(D_ctrl), "\n",
+  "  sample overlap (controls) = ", ov_ctrl, "\n",
+  "  non-NA z in controls = ", sum(is.finite(Zc_long$z)), "\n"
+)
+message(msg)
+
+# build Dc / Dd WITHOUT semi_join first (more informative), then filter
+Dc <- Zc_long %>%
+  left_join(D_ctrl, by = "sampleName") %>%
+  filter(is.finite(z), is.finite(Age))
+
+Dd <- Zd_long %>%
+  left_join(D_ds, by = "sampleName") %>%
+  filter(is.finite(z), is.finite(Age))
+
+# now the stop tells you it's truly empty after join + filters
+if (nrow(Dc) == 0) {
+  stop(
+    "No usable control rows for subset after joining Age/sex and filtering finite z/Age.\n",
+    "Likely causes:\n",
+    "  (a) sampleName mismatch between Zc columns and design sampleName,\n",
+    "  (b) Age missing/non-numeric for matched samples,\n",
+    "  (c) all z are NA for this subset in controls.\n",
+    "See diagnostics message above."
+  )
+}
+
 
 # --- fit control-trained mini-clock: Age ~ z + sex (controls only) ---
 fit <- lm(Age ~ z + sex, data = Dc)

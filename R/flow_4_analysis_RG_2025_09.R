@@ -745,6 +745,12 @@ run_DS_vs_TC = function(cellSubset) {
         
         
         # --- DIAGNOSTIC: end ---------------------------------------------------------------------
+        # ---- Guard: nothing to model ----
+        if (is.null(pctParent) || nrow(pctParent) == 0) {
+          message("⚠️ 0 subsets to model for ", analysis_suffix, " — skipping.")
+          next
+        }
+        
         models <- runModel(
           pctParent, popCounts, weights, design_filtered,
           family = "gaussian",

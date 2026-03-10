@@ -64,8 +64,8 @@ opts_chunk$set(fig.width=6, fig.height=5, cache = TRUE, warning=FALSE, message=F
 # Setup colors
 
 ```{r load data}
-
-colors = c()
+colors <- list()
+#colors = c()
 
 # colors$heatmap = colorRamp2(c(-4, 0, 4), c("#0033a0", "white", "#FE5000")) # colors for the heatmap
 
@@ -98,9 +98,98 @@ names(colors$volcano) = c("down", "up", "ns")
 # make a color map ageAtDraw
 # colors$ageAtDraw = colorRamp2(c(min(design$ageAtDraw), max(design$ageAtDraw)), c("#E7E7E7", "#818181")) # colors for the heatmap
 colors$ageAtDraw = colorRamp2(c(5, 52), c("#E7E7E7", "#818181")) # colors for the heatmap
+
+is.list(colors)
+names(colors)
 ```
 
 # Run DS vs TC comparisons
+# Anno and timepoint addition to newly created naive_CD4_AIMpp.Rdata, only! (RG 08 Enero 2026)
+
+```{r annotate_naive_CD4_AIMpp, message=TRUE}
+
+library(dplyr)
+library(readr)
+
+# ---- Paths ----
+baseDir <- "/Users/rgomez/Khor_covidvax_response_IMPACD"
+target_file <- file.path(baseDir, "data/counts/flow", "naive_CD4_AIMpp.Rdata")
+
+stopifnot(file.exists(target_file))
+
+metadata_annotation <- read.csv(
+  file.path(baseDir, "flow_annotation", "DS_with_annotation_flow.csv"),
+  stringsAsFactors = FALSE
+)
+
+timepoint_key <- read.csv(
+  file.path(baseDir, "flow_annotation", "longitudinalDrawDescription_Timepoint_key.csv"),
+  stringsAsFactors = FALSE
+)
+
+# ---- Load the one matrices object ----
+message("\nAnnotating ONLY: ", target_file)
+load(target_file)  # loads "matrices"
+stopifnot(exists("matrices"))
+
+# Basic structure checks
+stopifnot(is.list(matrices))
+stopifnot("design" %in% names(matrices))
+stopifnot(is.data.frame(matrices$design))
+stopifnot("sampleName" %in% colnames(matrices$design))
+
+# ---- 1) Patch metadata for a small set of samples ----
+samples_needing_update <- c(
+  "exp_D_MN_B06_AL044", "exp_C_CE_B06_AL044", "exp_A_DM_B06_AL044", "exp_B_SP_B06_AL044",
+  "exp_A_DM_B08_AL065", "exp_B_SP_B08_AL065", "exp_D_MN_B08_AL065", "exp_C_CE_B08_AL065",
+  "exp_C_CE_B08_AL069", "exp_A_DM_B08_AL069", "exp_B_SP_B08_AL069", "exp_D_MN_B08_AL069",
+  "exp_C_CE_B17_AL149", "exp_B_SP_B17_AL149", "exp_D_MN_B17_AL149", "exp_A_DM_B17_AL149",
+  "exp_A_DM_B17_AL158", "exp_B_SP_B17_AL158", "exp_C_CE_B17_AL158", "exp_D_MN_B17_AL158"
+)
+
+update_metadata <- metadata_annotation %>%
+  filter(sampleName %in% samples_needing_update) %>%
+  select(sampleName, ageAtDraw, sex, longitudinalDrawDescription, patientType)
+
+# Join + fill only missing values (existing values win)
+matrices$design <- matrices$design %>%
+  left_join(update_metadata, by = "sampleName", suffix = c("", ".new")) %>%
+  mutate(
+    ageAtDraw = coalesce(ageAtDraw, ageAtDraw.new),
+    sex = coalesce(sex, sex.new),
+    longitudinalDrawDescription = coalesce(longitudinalDrawDescription, longitudinalDrawDescription.new),
+    patientType = coalesce(patientType, patientType.new)
+  ) %>%
+  select(-ends_with(".new"))
+
+# ---- 2) Add/refresh timePoint from longitudinalDrawDescription ----
+# (timepoint_key must have columns: longitudinalDrawDescription, timePoint)
+matrices$design <- matrices$design %>%
+  left_join(timepoint_key, by = "longitudinalDrawDescription") %>%
+  rename(timePoint = timePoint)
+
+# ---- 3) One-off timePoint correction for AL073 samples (set to T1) ----
+samples_timePoint_fix <- c(
+  "exp_C_CE_B09_AL073",
+  "exp_A_DM_B09_AL073",
+  "exp_B_SP_B09_AL073"
+)
+
+matrices$design <- matrices$design %>%
+  mutate(timePoint = ifelse(sampleName %in% samples_timePoint_fix, "T1", timePoint))
+
+# ---- Quick verification ----
+message("Rows in design: ", nrow(matrices$design))
+message("Non-NA timePoint: ", sum(!is.na(matrices$design$timePoint)))
+message("AL073 timePoint values: ")
+print(matrices$design %>% filter(sampleName %in% samples_timePoint_fix) %>% select(sampleName, longitudinalDrawDescription, timePoint))
+
+# ---- Save back to the same file ----
+save(matrices, file = target_file)
+message("✅ Annotated and saved: ", target_file)
+
+
+```
 
 ```{r load functions and figure out files}
 
@@ -256,21 +345,21 @@ source("R/flow_4_analysis_RG_2025_09.R")
 # }
 
 
-source("R/flow_3_analysis_RG_2025_05.R")
-
-# list all R data files  excluding "Bcells_non-PB.Rdata"
-files <- list.files("data/counts/flow", pattern = "\\.Rdata$", full.names = TRUE)
-files <- files[basename(files) != "Bcells_non-PB.Rdata"] # explicit exclusion
-
-for (file in files) {
-  file_base <- tools::file_path_sans_ext(basename(file))
-  run_DS_vs_TC(file_base)
-}
+# source("R/flow_3_analysis_RG_2025_05.R")
+# 
+# # list all R data files  excluding "Bcells_non-PB.Rdata"
+# files <- list.files("data/counts/flow", pattern = "\\.Rdata$", full.names = TRUE)
+# files <- files[basename(files) != "Bcells_non-PB.Rdata"] # explicit exclusion
+# 
+# for (file in files) {
+#   file_base <- tools::file_path_sans_ext(basename(file))
+#   run_DS_vs_TC(file_base)
+# }
 
 ####run just one Rdata object; usually for testing
 source("R/flow_4_analysis_RG_2025_09.R")
 #source("R/TFHflow_3_analysis_RG_2025_05.R") # use for super slim populations
-run_DS_vs_TC("CD4RO+")
+run_DS_vs_TC("naive_CD4_AIMpp")
 
 #### to resume remaining analyses after debugging ########
 

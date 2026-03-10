@@ -1,0 +1,1064 @@
+---
+title: "Unfiltered B and T cell antigen specific Flow T3 titreclock modeling"
+output: html_document
+date: "2026-02-09"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Antigen specific B cell flow T3 titre clock modeling chunk 1
+
+```{r TitreClock Modeling}
+# ==== Build Flow B-cell pctParent matrices for selected Flow features (B only; antigen_specific; pooled T1–T3) ====
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(purrr)
+  library(tibble); library(stringr)
+})
+
+# -----------------------------
+# PATHS
+# -----------------------------
+# Master table: B cells, antigen_specific hits across T1–T3 (already significant, but we will enforce FDR_screen < 0.05)
+b_master_path <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Bcell/Unfiltered/antigen_specific_ALL_T1T2T3_significant_FDRlt05_MASTER.csv"
+
+# Flow B Rdata location
+b_rdata_path  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data_RG_2025_05/roots/Full_object_Bcells.Rdata"
+
+# Titre CSV (khorLabId + log2 titre) -- source of truth for TC/DS subject identity
+titre_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T3_titre_linearRegression/log2titre_age_predAge_sampleName_korLabId.csv"
+
+# Output folder for Flow TitreClock feature matrices (B only; pooled T1–T3)
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Bcell/Unfiltered/FeatureMatrices_ALLTP_antigen_specific_T3titre"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Also write the pruned modeling table here
+out_pruned_tbl <- file.path(out_dir, "antigen_specific_ALL_T1T2T3_pruned_unique_terminalNode_forModel.csv")
+
+# -----------------------------
+# SELECTED FEATURES: B only (antigen_specific), then prune to 1 subset per terminal_node (across all timePoints pooled)
+# -----------------------------
+if (!file.exists(b_master_path)) stop("Missing master table: ", b_master_path)
+
+B0 <- readr::read_csv(b_master_path, show_col_types = FALSE)
+
+need_cols <- c("file","compartment","timePoint","subset","terminal_node","slope_titre","FDR_screen")
+miss <- setdiff(need_cols, names(B0))
+if (length(miss)) stop("Master table missing required columns: ", paste(miss, collapse = ", "))
+
+B_use <- B0 %>%
+  mutate(
+    file         = as.character(file),
+    compartment  = as.character(compartment),
+    timePoint    = as.character(timePoint),
+    subset       = as.character(subset),
+    terminal_node= as.character(terminal_node),
+    slope_titre  = suppressWarnings(as.numeric(slope_titre)),
+    FDR_screen   = suppressWarnings(as.numeric(FDR_screen))
+  ) %>%
+  filter(compartment == "antigen_specific",
+         is.finite(FDR_screen),
+         FDR_screen < 0.05)
+
+if (nrow(B_use) == 0) stop("No rows after filtering compartment == antigen_specific and FDR_screen < 0.05.")
+
+# Prune for modeling: unique terminal_node across ALL timePoints pooled
+# Rule: lowest FDR_screen, then greatest abs(slope_titre); if perfect tie remains, keep both.
+B_pruned <- B_use %>%
+  mutate(abs_slope_titre = abs(slope_titre)) %>%
+  group_by(terminal_node) %>%
+  filter(FDR_screen == min(FDR_screen, na.rm = TRUE)) %>%
+  filter(abs_slope_titre == max(abs_slope_titre, na.rm = TRUE)) %>%
+  ungroup() %>%
+  select(-abs_slope_titre) %>%
+  distinct(file, timePoint, subset, terminal_node, .keep_all = TRUE)
+
+if (nrow(B_pruned) == 0) stop("Terminal-node pruning produced zero rows; unexpected.")
+
+# Write the pruned modeling table
+write_csv(B_pruned, out_pruned_tbl)
+message("Wrote pruned modeling table (unique terminal node, ties kept) → ", out_pruned_tbl)
+
+# Features to model = pruned table rows (file_tag should be Full_object_Bcells for all, but we keep as-is)
+sel <- B_pruned %>%
+  select(file, timePoint, subset, terminal_node, slope_titre, FDR_screen) %>%
+  distinct()
+
+# -----------------------------
+# TITRE CSV: TC/DS by khorLabId (source of truth)
+# -----------------------------
+titre_df <- readr::read_csv(titre_csv, show_col_types = FALSE) %>%
+  mutate(
+    khorLabId  = as.character(khorLabId),
+    Group      = as.character(Group),
+    log2_titre = suppressWarnings(as.numeric(log2_titre))
+  )
+
+tc_khor <- titre_df %>% filter(Group == "TC") %>% pull(khorLabId) %>% unique()
+ds_khor <- titre_df %>% filter(Group == "DS") %>% pull(khorLabId) %>% unique()
+
+if (length(tc_khor) == 0) stop("No TC khorLabId found in titre CSV.")
+if (length(ds_khor) == 0) message("Note: no DS khorLabId found in titre CSV (DS matrix may be empty).")
+
+# -----------------------------
+# Loader for Flow B Rdata (pctParent + design)
+# -----------------------------
+map_to_studyGroup <- function(pt_raw) {
+  x <- toupper(trimws(as.character(pt_raw)))
+  ds_vals <- c("DS","DOWN","DOWN SYNDROME","TRISOMY21","TRISOMY 21","T21")
+  tc_vals <- c("TC","CONTROL","CTRL","HEALTHY CONTROL","HC","EU","EUPLOID",
+               "NDS","NON-DS","NON DS","NONDS")
+  out <- ifelse(x %in% ds_vals, "DS",
+                ifelse(x %in% tc_vals, "TC", NA_character_))
+  out
+}
+
+load_bcell_pct_design <- function() {
+  path <- b_rdata_path
+  if (!file.exists(path)) stop("Missing Bcell Rdata: ", path)
+
+  e  <- new.env(parent = emptyenv())
+  nm <- load(path, envir = e)
+
+  # B-cell alias logic
+  if (exists("matrices", envir = e, inherits = FALSE)) {
+    matrices <- get("matrices", envir = e)
+  } else if ("nonPB_Bcells" %in% nm) {
+    matrices <- get("nonPB_Bcells", envir = e)
+  } else if ("Bcells_non_PB" %in% nm) {
+    matrices <- get("Bcells_non_PB", envir = e)
+  } else if ("New_matrices_Bcells" %in% nm) {
+    matrices <- get("New_matrices_Bcells", envir = e)
+  } else {
+    stop("Could not find 'matrices' or known Bcell aliases in ", basename(path),
+         ". Objects present: ", paste(nm, collapse = ", "))
+  }
+
+  pctParent0 <- matrices[["pctParent"]]
+  design0    <- matrices[["design"]]
+
+  # normalize pctParent
+  if ("subset" %in% colnames(pctParent0)) {
+    subset_ids  <- pctParent0[["subset"]]
+    sample_cols <- setdiff(colnames(pctParent0), "subset")
+    pctParent0  <- as.matrix(pctParent0[, sample_cols, drop = FALSE])
+    rownames(pctParent0) <- subset_ids
+  } else {
+    pctParent0 <- as.matrix(pctParent0)
+  }
+
+  # normalize design
+  if (!"sampleName" %in% names(design0)) {
+    if ("ALId" %in% names(design0)) {
+      design0$sampleName <- design0$ALId
+    } else {
+      stop("Bcell design lacks 'sampleName' or 'ALId'.")
+    }
+  }
+  if (!"studyGroup" %in% names(design0)) {
+    if ("patientType" %in% names(design0)) {
+      design0$studyGroup <- map_to_studyGroup(design0$patientType)
+    } else {
+      stop("Bcell design lacks 'studyGroup' and 'patientType'.")
+    }
+  }
+  if (!"khorLabId" %in% names(design0)) {
+    stop("Bcell design lacks 'khorLabId'.")
+  }
+  if (!"timePoint" %in% names(design0)) {
+    stop("Bcell design lacks 'timePoint'.")
+  }
+
+  design0 <- design0 %>%
+    mutate(
+      sampleName = as.character(sampleName),
+      timePoint  = as.character(timePoint),
+      studyGroup = as.character(studyGroup),
+      khorLabId  = as.character(khorLabId)
+    )
+
+  list(pctParent = pctParent0, design = design0)
+}
+
+# -----------------------------
+# Build sample manifests by timePoint (ALIds), intersecting TC/DS khorLabId sets from titre CSV
+# -----------------------------
+src <- load_bcell_pct_design()
+pct <- src$pctParent
+des <- src$design %>%
+  filter(!is.na(khorLabId) & khorLabId != "",
+         !is.na(sampleName) & sampleName != "",
+         !is.na(timePoint) & timePoint != "")
+
+tps_needed <- sort(unique(sel$timePoint))
+if (length(tps_needed) == 0) stop("No timePoint values in selected feature table.")
+
+samples_by_tp <- setNames(vector("list", length(tps_needed)), tps_needed)
+
+for (tp in tps_needed) {
+  des_tp <- des %>% filter(timePoint == tp)
+
+  tc_tp <- des_tp %>%
+    filter(khorLabId %in% tc_khor) %>%
+    pull(sampleName) %>% unique()
+
+  ds_tp <- des_tp %>%
+    filter(khorLabId %in% ds_khor) %>%
+    pull(sampleName) %>% unique()
+
+  samples_by_tp[[tp]] <- list(tc = tc_tp, ds = ds_tp)
+}
+
+all_tc_cols <- unique(unlist(lapply(samples_by_tp, function(x) x$tc)))
+all_ds_cols <- unique(unlist(lapply(samples_by_tp, function(x) x$ds)))
+
+if (length(all_tc_cols) == 0) stop("No TC Flow samples across requested timePoints after khorLabId intersection.")
+
+# -----------------------------
+# Helper: extract one feature vector for one timePoint into union sample columns
+# -----------------------------
+get_vec_tp <- function(feat, tp, samples_union) {
+  # Start as NA for all union samples
+  v <- rep(NA_real_, length(samples_union))
+  names(v) <- samples_union
+
+  if (!feat %in% rownames(pct)) return(v)
+
+  samples_tp <- samples_by_tp[[tp]] %||% list(tc = character(), ds = character())
+  # We will fill only those samples that exist for this timePoint and are in the union
+  keep <- intersect(samples_union, colnames(pct))
+  keep_tp <- intersect(keep, c(samples_tp$tc, samples_tp$ds))
+
+  if (length(keep_tp)) {
+    v[keep_tp] <- as.numeric(pct[feat, keep_tp, drop = TRUE])
+  }
+  v
+}
+
+`%||%` <- function(a,b) if (!is.null(a)) a else b
+
+# -----------------------------
+# Assemble matrices (rows = features, cols = union of samples across T1–T3)
+# -----------------------------
+features <- sel %>%
+  transmute(feature = subset, timePoint = timePoint)
+
+mat_tc <- matrix(NA_real_, nrow = nrow(features), ncol = length(all_tc_cols),
+                 dimnames = list(features$feature, all_tc_cols))
+mat_ds <- matrix(NA_real_, nrow = nrow(features), ncol = length(all_ds_cols),
+                 dimnames = list(features$feature, all_ds_cols))
+
+# Fill per feature using its timePoint-matched samples
+for (i in seq_len(nrow(features))) {
+  feat <- features$feature[i]
+  tp   <- features$timePoint[i]
+
+  if (!tp %in% names(samples_by_tp)) next
+
+  # TC: fill only TC samples for that timePoint
+  tc_tp <- samples_by_tp[[tp]]$tc
+  if (length(tc_tp) && length(all_tc_cols)) {
+    v_tc <- rep(NA_real_, length(all_tc_cols)); names(v_tc) <- all_tc_cols
+    keep_tc <- intersect(tc_tp, intersect(all_tc_cols, colnames(pct)))
+    if (length(keep_tc) && feat %in% rownames(pct)) {
+      v_tc[keep_tc] <- as.numeric(pct[feat, keep_tc, drop = TRUE])
+    }
+    mat_tc[feat, ] <- v_tc
+  }
+
+  # DS: fill only DS samples for that timePoint
+  ds_tp <- samples_by_tp[[tp]]$ds
+  if (length(ds_tp) && length(all_ds_cols)) {
+    v_ds <- rep(NA_real_, length(all_ds_cols)); names(v_ds) <- all_ds_cols
+    keep_ds <- intersect(ds_tp, intersect(all_ds_cols, colnames(pct)))
+    if (length(keep_ds) && feat %in% rownames(pct)) {
+      v_ds[keep_ds] <- as.numeric(pct[feat, keep_ds, drop = TRUE])
+    }
+    mat_ds[feat, ] <- v_ds
+  }
+}
+
+# -----------------------------
+# Write outputs
+# -----------------------------
+write_csv(
+  tibble(feature = rownames(mat_tc)) %>% bind_cols(as_tibble(mat_tc, rownames = NULL)),
+  file.path(out_dir, "raw_tc_matrix.csv")
+)
+
+write_csv(
+  tibble(feature = rownames(mat_ds)) %>% bind_cols(as_tibble(mat_ds, rownames = NULL)),
+  file.path(out_dir, "raw_ds_matrix.csv")
+)
+
+write_csv(tibble(sampleName = all_tc_cols), file.path(out_dir, "samples_tc.csv"))
+write_csv(tibble(sampleName = all_ds_cols), file.path(out_dir, "samples_ds.csv"))
+
+message("Flow FeatureMatrices built (B cells; antigen_specific; pooled T1–T3; timePoint-matched) → ", out_dir)
+
+```
+
+## Antigen specific B cell flow T3 titre clock modeling chunk 2 - Add ALId onto titre CSV (pointed to ALLTP matrices)
+```{r TitreClock Modeling : put ALId onto titre Csv }
+# =====================================================================
+# STEP 0: Add ALId to titre CSV using CD4RO+.Rdata (ALId ↔ khorLabId)
+# =====================================================================
+
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(purrr); library(tibble)
+})
+
+# Paths (UPDATED to ALLTP feature matrices)
+samples_tc_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Bcell/Unfiltered/FeatureMatrices_ALLTP_antigen_specific_T3titre/samples_tc.csv"
+samples_ds_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Bcell/Unfiltered/FeatureMatrices_ALLTP_antigen_specific_T3titre/samples_ds.csv"
+
+cd4ro_rdata  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/flow/CD4RO+.Rdata"
+titre_csv_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T3_titre_linearRegression/log2titre_age_predAge_sampleName_korLabId.csv"
+
+# Load Flow sample manifests (these sampleName values are ALId)
+tc_ALIds <- read_csv(samples_tc_fp, show_col_types = FALSE) %>%
+  pull(sampleName) %>% unique()
+
+ds_ALIds <- read_csv(samples_ds_fp, show_col_types = FALSE) %>%
+  pull(sampleName) %>% unique()
+
+flow_ALIds <- unique(c(tc_ALIds, ds_ALIds))
+message("STEP0: total unique Flow ALIds from FeatureMatrices_ALLTP: ", length(flow_ALIds))
+
+# Load CD4RO+.Rdata and extract ALId ↔ khorLabId from matrices$design
+e <- new.env(parent = emptyenv())
+nm <- load(cd4ro_rdata, envir = e)
+
+if (!"matrices" %in% nm) {
+  stop("CD4RO+.Rdata does not contain 'matrices'. Objects present: ", paste(nm, collapse = ", "))
+}
+matrices_cd4 <- get("matrices", envir = e)
+design_cd4   <- matrices_cd4[["design"]]
+
+alid_map_raw <- design_cd4 %>%
+  transmute(ALId      = as.character(ALId),
+            khorLabId = as.character(khorLabId)) %>%
+  filter(ALId %in% flow_ALIds,
+         !is.na(ALId), ALId != "",
+         !is.na(khorLabId), khorLabId != "") %>%
+  distinct(ALId, khorLabId)
+
+# If any ALId maps to multiple khorLabId, keep first
+alid_map <- alid_map_raw %>%
+  group_by(ALId) %>%
+  slice(1) %>%
+  ungroup()
+
+message("STEP0: mapped ", nrow(alid_map), " Flow ALIds to khorLabId via CD4RO+ design.")
+
+# Attach ALId to titre CSV (by khorLabId)
+titre_df <- read_csv(titre_csv_fp, show_col_types = FALSE) %>%
+  mutate(khorLabId = as.character(khorLabId))
+
+titre_aug <- titre_df %>%
+  left_join(alid_map, by = "khorLabId")
+
+message("STEP0: titre rows = ", nrow(titre_df),
+        " | rows with non-NA ALId after join = ",
+        sum(!is.na(titre_aug$ALId)))
+
+# Overwrite titre CSV with ALId column included
+write_csv(titre_aug, titre_csv_fp)
+message("STEP0: updated titre CSV with ALId column → ", titre_csv_fp)
+```
+
+## Antigen specific B cell flow T3 titre clock modeling chunk 3  — PCA + Clock + Plots (ALLTP, correct aesthetics, TC CI ribbon over DS)
+```{r TitreClock Modeling : tables and Plotz}
+# =====================================================================
+# T3 titre model (Flow, B cells): PCA on TC z, fit log2_titre ~ PC1 (TC only), project DS
+# Features: antigen_specific subsets significant (FDR_screen < 0.05) across T1–T3,
+#           pruned to unique terminal_node (ties kept).
+# Matrices: pooled samples across T1–T3, but each feature is timePoint-matched.
+# =====================================================================
+
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(purrr); library(tibble)
+  library(ggplot2); library(ggrepel); library(scales); library(stringr)
+  library(rstatix); library(patchwork)
+})
+
+# -------- Paths (UPDATED) --------
+mat_dir   <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Bcell/Unfiltered/FeatureMatrices_ALLTP_antigen_specific_T3titre"
+clock_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Bcell/Unfiltered/TitreClock_ALLTP_antigen_specific_T3titre"
+dir.create(clock_dir, recursive = TRUE, showWarnings = FALSE)
+
+tc_mat_fp <- file.path(mat_dir, "raw_tc_matrix.csv")
+ds_mat_fp <- file.path(mat_dir, "raw_ds_matrix.csv")
+
+# Updated titre CSV (now includes ALId)
+titre_csv <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/T3_titre_linearRegression/log2titre_age_predAge_sampleName_korLabId.csv"
+
+# Original (UNPRUNED) master hit table for terminal-node frequency plotting
+b_master_path <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/vax_response/Flow/Bcell/Unfiltered/antigen_specific_ALL_T1T2T3_significant_FDRlt05_MASTER.csv"
+
+`%||%` <- function(a,b) if (!is.null(a)) a else b
+
+# ============================================================
+# Plot aesthetics (your house style)
+# ============================================================
+
+# ---- Colors + order ----
+pal <- c(TC = "#0533ff", DS = "#ff2600")
+
+# ---- Boxplot knobs ----
+base_size <- 8
+axis_lw   <- 0.125
+dodge_w   <- 0.70
+box_w     <- 0.50
+jitter_w  <- box_w
+inset     <- 0.04
+
+make_group_boxplot <- function(df_in, yvar, ylab, pt_size = 6) {
+
+  stopifnot(all(c("Group", yvar) %in% names(df_in)))
+
+  dfp <- df_in %>%
+    dplyr::mutate(
+      Group = factor(as.character(Group), levels = c("TC","DS")),
+      y = suppressWarnings(as.numeric(.data[[yvar]]))
+    ) %>%
+    dplyr::filter(is.finite(y), !is.na(Group))
+
+  p_wilcox <- tryCatch(stats::wilcox.test(y ~ Group, data = dfp)$p.value,
+                       error = function(e) NA_real_)
+  p_lab <- if (is.finite(p_wilcox)) paste0("p = ", formatC(p_wilcox, format = "g", digits = 2)) else "p = NA"
+
+  yrng   <- range(dfp$y, na.rm = TRUE)
+  y_line <- yrng[2] + 0.10 * diff(yrng)
+  y_text <- y_line + 0.04 * diff(yrng)
+
+  anno_group <- tibble(
+    x_min2 = 1 + inset,
+    x_max2 = 2 - inset,
+    x_mid  = (1 + inset + 2 - inset) / 2,
+    y_line = y_line,
+    y_text = y_text,
+    p_lab  = p_lab
+  )
+
+  ggplot(dfp, aes(x = Group, y = y)) +
+    geom_hline(yintercept = 0, linetype = 2, color = "grey60", linewidth = 0.35) +
+    geom_point(
+      aes(color = Group),
+      shape = 16,
+      size  = pt_size,
+      alpha = 1,
+      position = position_jitterdodge(
+        jitter.width  = jitter_w,
+        jitter.height = 0,
+        dodge.width   = dodge_w
+      )
+    ) +
+    geom_boxplot(
+      aes(group = Group),
+      color = "black",
+      fill  = NA,
+      outlier.shape = NA,
+      width = 0.55,
+      linewidth = 0.55,
+      position = position_dodge(width = dodge_w)
+    ) +
+    scale_color_manual(values = pal) +
+    theme_bw(base_size = base_size) +
+    theme(
+      panel.grid = element_blank(),
+      legend.position = "none",
+      plot.title = element_blank(),
+      axis.line = element_line(linewidth = axis_lw, color = "black"),
+      panel.border = element_rect(linewidth = axis_lw, color = "black", fill = NA),
+      axis.ticks = element_line(linewidth = axis_lw, color = "black"),
+      plot.margin = margin(t = 14, r = 8, b = 8, l = 8)
+    ) +
+    labs(x = NULL, y = ylab, title = NULL) +
+    geom_segment(
+      data = anno_group,
+      aes(x = x_min2, xend = x_max2, y = y_line, yend = y_line),
+      inherit.aes = FALSE,
+      linewidth = 0.45,
+      color = "black"
+    ) +
+    geom_text(
+      data = anno_group,
+      aes(x = x_mid, y = y_text, label = p_lab),
+      inherit.aes = FALSE,
+      size = 4.2,
+      color = "black"
+    ) +
+    coord_cartesian(ylim = c(yrng[1], y_text + 0.03 * diff(yrng)))
+}
+
+# ---- Correlation aesthetics ----
+pt_sizes   <- c(6, 9)
+smooth_lw  <- 0.25
+
+corr_geom_point <- function(pt_size, group_label) {
+  geom_point(
+    shape = 16,
+    size  = pt_size,
+    color = pal[group_label]
+  )
+}
+
+corr_geom_smooth <- geom_smooth(
+  method    = "lm",
+  se        = TRUE,
+  color     = "black",
+  fill      = "grey75",
+  alpha     = 0.35,
+  linewidth = smooth_lw
+)
+
+corr_theme <- theme_classic(base_size = base_size) +
+  theme(
+    axis.line  = element_line(linewidth = axis_lw, color = "black"),
+    axis.ticks = element_line(linewidth = axis_lw, color = "black")
+  )
+
+# ============================
+# STEP 1: Load raw matrices
+# ============================
+tc_df <- read_csv(tc_mat_fp, show_col_types = FALSE)
+ds_df <- read_csv(ds_mat_fp, show_col_types = FALSE)
+
+stopifnot("feature" %in% names(tc_df))
+features <- tc_df$feature
+
+mat_tc <- as.matrix(tc_df[, setdiff(names(tc_df), "feature"), drop = FALSE])
+rownames(mat_tc) <- features
+
+features_ds <- ds_df$feature
+mat_ds <- as.matrix(ds_df[, setdiff(names(ds_df), "feature"), drop = FALSE])
+rownames(mat_ds) <- features_ds
+
+# Align DS rows to TC rows (may be empty or partial)
+common_feats <- intersect(rownames(mat_tc), rownames(mat_ds))
+if (length(common_feats) == 0) {
+  warning("No overlapping features between TC and DS matrices; proceeding with TC only.")
+  mat_ds <- mat_ds[0, , drop = FALSE]
+} else {
+  mat_ds <- mat_ds[rownames(mat_tc)[rownames(mat_tc) %in% common_feats], , drop = FALSE]
+  # Ensure exact TC row order
+  mat_ds <- mat_ds[rownames(mat_tc)[rownames(mat_tc) %in% rownames(mat_ds)], , drop = FALSE]
+}
+
+saveRDS(list(mat_tc = mat_tc, mat_ds = mat_ds),
+        file = file.path(clock_dir, "STEP1_cache.rds"))
+message("STEP 1: cached TC/DS raw matrices → STEP1_cache.rds")
+
+# ============================
+# STEP 2: TC-anchored z-scoring
+# ============================
+mu_tc <- apply(mat_tc, 1, function(x) mean(x, na.rm = TRUE))
+sd_tc <- apply(mat_tc, 1, function(x) sd(x,   na.rm = TRUE))
+
+keep <- which(is.finite(sd_tc) & sd_tc > 0)
+if (length(keep) < nrow(mat_tc)) {
+  dropped <- setdiff(rownames(mat_tc), rownames(mat_tc)[keep])
+  message("Dropping ", length(dropped), " feature(s) with sd=0/NA in TC: ",
+          paste(dropped, collapse = " | "))
+  mat_tc <- mat_tc[keep, , drop = FALSE]
+  if (nrow(mat_ds) > 0) mat_ds <- mat_ds[rownames(mat_tc)[rownames(mat_tc) %in% rownames(mat_ds)], , drop = FALSE]
+  mu_tc  <- mu_tc[keep]
+  sd_tc  <- sd_tc[keep]
+}
+
+z_tc <- sweep(sweep(mat_tc, 1, mu_tc, `-`), 1, sd_tc, `/`)
+
+z_ds <- matrix(numeric(), nrow = nrow(z_tc), ncol = 0,
+               dimnames = list(rownames(z_tc), character()))
+if (nrow(mat_ds) > 0 && ncol(mat_ds) > 0) {
+  # Only z-score DS for the overlapping features we retained
+  mat_ds2 <- mat_ds[rownames(z_tc)[rownames(z_tc) %in% rownames(mat_ds)], , drop = FALSE]
+  # Ensure same row order as z_tc
+  mat_ds2 <- mat_ds2[rownames(z_tc)[rownames(z_tc) %in% rownames(mat_ds2)], , drop = FALSE]
+
+  z_ds <- sweep(sweep(mat_ds2, 1, mu_tc[rownames(mat_ds2)], `-`), 1, sd_tc[rownames(mat_ds2)], `/`)
+  if (anyNA(z_ds)) {
+    n_na <- sum(is.na(z_ds))
+    message("Imputing ", n_na, " NA(s) in DS z-matrix to 0 (control mean).")
+    z_ds[is.na(z_ds)] <- 0
+  }
+}
+
+write_csv(tibble(feature = names(mu_tc), mu_ctrl = mu_tc, sd_ctrl = sd_tc),
+          file.path(clock_dir, "control_means_sds.csv"))
+write_csv(tibble(feature = rownames(z_tc)) %>% bind_cols(as_tibble(z_tc)),
+          file.path(clock_dir, "z_tc.csv"))
+write_csv(tibble(feature = rownames(z_ds)) %>% bind_cols(as_tibble(z_ds)),
+          file.path(clock_dir, "z_ds.csv"))
+
+saveRDS(list(z_tc = z_tc, z_ds = z_ds, mu_ctrl = mu_tc, sd_ctrl = sd_tc),
+        file = file.path(clock_dir, "STEP2_cache.rds"))
+message("STEP 2: wrote z-matrices + QC → STEP2_cache.rds")
+
+# ============================
+# STEP 3: PCA on TC only; project DS
+# ============================
+X_tc <- t(z_tc)                              # samples × features
+pca_tc <- prcomp(X_tc, center = FALSE, scale. = FALSE)
+pc_tc  <- pca_tc$x                           # samples × PCs
+
+pc_ds <- matrix(numeric(), nrow = 0, ncol = ncol(pc_tc),
+                dimnames = list(character(), colnames(pc_tc)))
+if (ncol(z_ds) > 0) {
+  pc_ds <- predict(pca_tc, newdata = t(z_ds))
+}
+
+expl_var <- tibble(
+  PC = paste0("PC", seq_along(pca_tc$sdev)),
+  sdev = pca_tc$sdev,
+  var_explained = (pca_tc$sdev^2) / sum(pca_tc$sdev^2),
+  cum_var = cumsum(var_explained)
+)
+write_csv(expl_var, file.path(clock_dir, "pca_explained_variance.csv"))
+
+write_csv(as_tibble(pca_tc$rotation, rownames = "feature"),
+          file.path(clock_dir, "pca_loadings_rotation.csv"))
+write_csv(as_tibble(pc_tc, rownames = "ALId"),
+          file.path(clock_dir, "pc_scores_tc.csv"))
+if (nrow(pc_ds) > 0) {
+  write_csv(as_tibble(pc_ds, rownames = "ALId"),
+            file.path(clock_dir, "pc_scores_ds.csv"))
+}
+
+# ============================
+# Fit log2_titre ~ PC1 (TC only); project DS; compute DiffT3_titre
+# ============================
+titre_tbl <- read_csv(titre_csv, show_col_types = FALSE) %>%
+  transmute(ALId      = as.character(ALId.x),
+            Group     = as.character(Group),
+            log2_titre = suppressWarnings(as.numeric(log2_titre)))
+
+df_tc <- tibble(ALId = rownames(pc_tc),
+                PC1  = pc_tc[, "PC1", drop = TRUE]) %>%
+  left_join(titre_tbl %>% filter(Group == "TC"), by = "ALId") %>%
+  filter(is.finite(PC1), is.finite(log2_titre))
+stopifnot(nrow(df_tc) > 2)
+
+titre_fit <- lm(log2_titre ~ PC1, data = df_tc)
+
+df_tc$ControlTitre <- predict(titre_fit, newdata = df_tc)
+df_tc$DiffT3_titre <- df_tc$ControlTitre - df_tc$log2_titre
+df_tc$Group <- "TC"
+
+df_ds <- tibble(ALId = rownames(pc_ds),
+                PC1  = if (nrow(pc_ds) > 0) pc_ds[, "PC1", drop = TRUE] else numeric(0)) %>%
+  left_join(titre_tbl %>% filter(Group == "DS"), by = "ALId") %>%
+  filter(is.finite(PC1), is.finite(log2_titre))
+
+if (nrow(df_ds) > 0) {
+  df_ds$ControlTitre <- predict(titre_fit, newdata = df_ds)
+  df_ds$DiffT3_titre <- df_ds$ControlTitre - df_ds$log2_titre
+  df_ds$Group <- "DS"
+}
+
+capture.output(print(summary(titre_fit)),
+               file = file.path(clock_dir, "titre_clock_fit_summary.txt"))
+write_csv(df_tc, file.path(clock_dir, "tc_PC1_log2Titre_ControlTitre_DiffT3.csv"))
+if (nrow(df_ds) > 0) {
+  write_csv(df_ds, file.path(clock_dir, "ds_PC1_log2Titre_ControlTitre_DiffT3.csv"))
+}
+
+# ============================
+# Correlation plots (TC panel; DS panel with TC smooth+CI overlay); SAME LIMITS
+# ============================
+df_all <- bind_rows(df_tc, df_ds)
+
+# Shared limits across TC+DS
+x_rng <- range(df_all$PC1, na.rm = TRUE)
+y_rng <- range(df_all$log2_titre, na.rm = TRUE)
+x_pad <- 0.06 * diff(x_rng)
+y_pad <- 0.06 * diff(y_rng)
+x_limits <- c(x_rng[1] - x_pad, x_rng[2] + x_pad)
+y_limits <- c(y_rng[1] - y_pad, y_rng[2] + y_pad)
+
+# TC plot
+p_tc <- ggplot(df_tc, aes(x = PC1, y = log2_titre)) +
+  corr_geom_point(pt_size = 6, group_label = "TC") +
+  corr_geom_smooth +
+  coord_cartesian(xlim = x_limits, ylim = y_limits) +
+  labs(title = "Controls (TC): log2 titre vs PC1",
+       x = "PC1", y = "log2 titre") +
+  corr_theme
+
+ggsave(file.path(clock_dir, "panel_TC_PC1_vs_log2Titre.pdf"),
+       p_tc, width = 5.5, height = 4.5, device = cairo_pdf)
+ggsave(file.path(clock_dir, "panel_TC_PC1_vs_log2Titre.png"),
+       p_tc, width = 5.5, height = 4.5, dpi = 300)
+
+# DS plot with TC smooth+CI overlay
+if (nrow(df_ds) > 0) {
+
+  p_ds <- ggplot(df_ds, aes(x = PC1, y = log2_titre)) +
+    # TC overlay: same model, includes CI ribbon
+    geom_smooth(
+      data = df_tc,
+      mapping = aes(x = PC1, y = log2_titre),
+      method    = "lm",
+      se        = TRUE,
+      color     = "black",
+      fill      = "grey75",
+      alpha     = 0.35,
+      linewidth = smooth_lw,
+      inherit.aes = FALSE
+    ) +
+    corr_geom_point(pt_size = 6, group_label = "DS") +
+    coord_cartesian(xlim = x_limits, ylim = y_limits) +
+    labs(title = "Down Syndrome (DS): log2 titre vs PC1 (TC fit + CI shown)",
+         x = "PC1", y = "log2 titre") +
+    corr_theme
+
+  ggsave(file.path(clock_dir, "panel_DS_PC1_vs_log2Titre.pdf"),
+         p_ds, width = 5.5, height = 4.5, device = cairo_pdf)
+  ggsave(file.path(clock_dir, "panel_DS_PC1_vs_log2Titre.png"),
+         p_ds, width = 5.5, height = 4.5, dpi = 300)
+}
+
+# ============================
+# DiffT3 boxplot (house style; TC first)
+# ============================
+df_box <- bind_rows(
+  df_tc %>% transmute(Group = "TC", DiffT3_titre),
+  df_ds %>% transmute(Group = "DS", DiffT3_titre)
+)
+
+if (nrow(df_box) > 0) {
+  p_box <- make_group_boxplot(
+    df_in = df_box,
+    yvar  = "DiffT3_titre",
+    ylab  = "ControlTitre − observed titre (log2)"
+  )
+
+  ggsave(file.path(clock_dir, "panel_DiffT3_boxplot.pdf"),
+         p_box, width = 5.0, height = 4.8, device = cairo_pdf)
+  ggsave(file.path(clock_dir, "panel_DiffT3_boxplot.png"),
+         p_box, width = 5.0, height = 4.8, dpi = 300)
+}
+
+# ============================
+# SNIPPET 1: per-subset behavior (z vs log2 titre), TC & DS (optional small multiples)
+# ============================
+dir.create(file.path(clock_dir, "subset_plots"), showWarnings = FALSE)
+
+titre_tc <- titre_tbl %>%
+  filter(Group == "TC", ALId %in% colnames(z_tc)) %>%
+  select(ALId, log2_titre)
+
+titre_ds <- titre_tbl %>%
+  filter(Group == "DS", ALId %in% colnames(z_ds)) %>%
+  select(ALId, log2_titre)
+
+plot_one_subset <- function(feat) {
+
+  d_tc <- tibble(ALId = colnames(z_tc),
+                 z    = as.numeric(z_tc[feat, ])) %>%
+    left_join(titre_tc, by = "ALId") %>%
+    mutate(Group = "TC") %>%
+    filter(is.finite(z), is.finite(log2_titre))
+
+  d_ds <- tibble(ALId = colnames(z_ds),
+                 z    = if (ncol(z_ds) > 0) as.numeric(z_ds[feat, ]) else numeric(0)) %>%
+    left_join(titre_ds, by = "ALId") %>%
+    mutate(Group = "DS") %>%
+    filter(is.finite(z), is.finite(log2_titre))
+
+  d <- bind_rows(d_tc, d_ds)
+
+  # shared limits across groups for this subset
+  xr <- range(d$log2_titre, na.rm = TRUE)
+  yr <- range(d$z, na.rm = TRUE)
+  xpad <- 0.06 * diff(xr)
+  ypad <- 0.06 * diff(yr)
+  xl <- c(xr[1] - xpad, xr[2] + xpad)
+  yl <- c(yr[1] - ypad, yr[2] + ypad)
+
+  ggplot(d, aes(x = log2_titre, y = z)) +
+    geom_point(
+      data = d %>% filter(Group == "TC"),
+      mapping = aes(x = log2_titre, y = z),
+      shape = 16, size = 6, color = pal["TC"]
+    ) +
+    geom_point(
+      data = d %>% filter(Group == "DS"),
+      mapping = aes(x = log2_titre, y = z),
+      shape = 16, size = 6, color = pal["DS"]
+    ) +
+    geom_smooth(
+      data = d %>% filter(Group == "TC"),
+      mapping = aes(x = log2_titre, y = z),
+      method = "lm", se = TRUE, color = "black", fill = "grey75", alpha = 0.35, linewidth = smooth_lw
+    ) +
+    geom_smooth(
+      data = d %>% filter(Group == "DS"),
+      mapping = aes(x = log2_titre, y = z),
+      method = "lm", se = TRUE, color = "black", fill = "grey75", alpha = 0.35, linewidth = smooth_lw
+    ) +
+    coord_cartesian(xlim = xl, ylim = yl) +
+    labs(title = feat, x = "log2 titre", y = "z-score (TC-anchored)") +
+    corr_theme +
+    theme(legend.position = "none")
+}
+
+features_vec <- rownames(z_tc)
+plots <- vector("list", length = length(features_vec))
+names(plots) <- features_vec
+
+for (i in seq_along(features_vec)) {
+  feat <- features_vec[i]
+  p <- plot_one_subset(feat)
+  plots[[i]] <- p
+  fn <- str_replace_all(feat, "[^A-Za-z0-9_\\-]+", "_")
+  ggsave(file.path(clock_dir, "subset_plots", paste0("subset_", fn, ".pdf")),
+         p, width = 5.5, height = 4.5, device = cairo_pdf)
+  ggsave(file.path(clock_dir, "subset_plots", paste0("subset_", fn, ".png")),
+         p, width = 5.5, height = 4.5, dpi = 300)
+}
+
+master <- wrap_plots(plots, ncol = 5) +
+  plot_annotation(title = "Per-subset behavior: z vs log2 titre (B cells; pooled T1–T3)")
+ggsave(file.path(clock_dir, "subset_plots", "ALL_subsets_small_multiples.pdf"),
+       master, width = 22, height = 15, device = cairo_pdf)
+ggsave(file.path(clock_dir, "subset_plots", "ALL_subsets_small_multiples.png"),
+       master, width = 22, height = 15, dpi = 250)
+message("SNIPPET 1: wrote subset plots (B cells; pooled T1–T3)")
+
+# ============================
+# SNIPPET 2: PC1 loadings bars (colored by lineage; Bcells only)
+# ============================
+pal_lineage <- c("Bcells" = "#7788DD")
+
+loadings_fp <- file.path(clock_dir, "pca_loadings_rotation.csv")
+if (file.exists(loadings_fp)) {
+  L <- readr::read_csv(loadings_fp, show_col_types = FALSE)
+  if (!"feature" %in% names(L)) {
+    rn <- intersect(names(L), c("X1","rowname","subset","Feature","feature"))
+    if (length(rn) == 0) stop("Loadings file missing 'feature' column.")
+    names(L)[names(L) == rn[1]] <- "feature"
+  }
+  stopifnot("PC1" %in% names(L))
+
+  DF <- L %>%
+    dplyr::mutate(
+      feature = stringr::str_squish(as.character(feature)),
+      lineage = "Bcells"
+    ) %>%
+    dplyr::select(feature, loading = PC1, lineage) %>%
+    dplyr::mutate(abs_loading = abs(loading)) %>%
+    dplyr::arrange(desc(abs_loading)) %>%
+    dplyr::mutate(feature_f = factor(feature, levels = rev(feature)))
+
+  p_load <- ggplot(DF, aes(x = loading, y = feature_f, fill = lineage)) +
+    geom_col(width = 0.7, color = "black", linewidth = 0.2) +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey60") +
+    scale_fill_manual(values = pal_lineage, drop = FALSE, name = "Lineage") +
+    labs(
+      title = "PC1 loadings (B cells; pooled T1–T3)",
+      x = "PC1 loading (signed)", y = NULL
+    ) +
+    theme_classic(base_size = base_size) +
+    theme(
+      axis.line  = element_line(linewidth = axis_lw, color = "black"),
+      axis.ticks = element_line(linewidth = axis_lw, color = "black"),
+      plot.title.position = "plot",
+      axis.text.y = element_text(size = 7),
+      legend.position = "right"
+    )
+
+  ggsave(file.path(clock_dir, "pc1_loadings_bars_lineage.pdf"),
+         p_load, width = 8.5, height = 7.5, device = cairo_pdf)
+  ggsave(file.path(clock_dir, "pc1_loadings_bars_lineage.png"),
+         p_load, width = 8.5, height = 7.5, dpi = 300)
+
+  message("SNIPPET 2: wrote PC1 loading bars colored by lineage (Bcells) → ", clock_dir)
+}
+
+# ============================
+# SNIPPET 3: Hit-table volcano using FDR_screen (source of truth)
+# x = slope_titre, y = -log10(FDR_screen)
+# ============================
+if (file.exists(b_master_path)) {
+  V0 <- read_csv(b_master_path, show_col_types = FALSE)
+
+  need_cols <- c("compartment","subset","slope_titre","FDR_screen")
+  miss <- setdiff(need_cols, names(V0))
+  if (length(miss) == 0) {
+
+    V <- V0 %>%
+      mutate(
+        compartment = as.character(compartment),
+        subset      = as.character(subset),
+        slope_titre = suppressWarnings(as.numeric(slope_titre)),
+        FDR_screen  = suppressWarnings(as.numeric(FDR_screen))
+      ) %>%
+      filter(compartment == "antigen_specific",
+             is.finite(FDR_screen),
+             FDR_screen < 0.05,
+             is.finite(slope_titre)) %>%
+      mutate(
+        neglogFDR = -log10(pmax(FDR_screen, 1e-300)),
+        Direction = if_else(slope_titre >= 0, "↑ with titre", "↓ with titre")
+      )
+
+    if (nrow(V) > 0) {
+      pal_dir <- c("↑ with titre" = "#1b9e77", "↓ with titre" = "#d95f02")
+    
+     # add shortened labels once
+V <- V %>%
+  dplyr::mutate(subset_label = stringr::str_remove(subset, "^antigen_specific/"))
+
+# label table (currently same filter as V, but keeps structure for later tightening)
+label_tbl <- V %>%
+  dplyr::filter(is.finite(FDR_screen) & FDR_screen < 0.05)
+
+
+      p_vol <- ggplot(V, aes(x = slope_titre, y = neglogFDR, color = Direction)) +
+        geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
+        geom_vline(xintercept = 0, linetype = 2, color = "grey65") +
+        geom_point(size = 2.8, alpha = 0.95) +
+        ggrepel::geom_text_repel(
+          data = label_tbl,
+          aes(label = subset_label),
+          size = 5.2, max.overlaps = Inf, show.legend = FALSE,
+          box.padding = 0.70,
+          point.padding = 0.35,
+          force = 3.5,
+          force_pull = 0.4,
+          min.segment.length = 0,
+          segment.size = 0.25,
+          seed = 1
+        ) +
+        scale_color_manual(values = pal_dir, name = NULL, na.translate = FALSE, drop = TRUE) +
+        labs(
+          title = "B cell Flow antigen-specific titre hits (T1–T3 pooled)",
+          subtitle = "x = slope_titre; y = −log10(FDR_screen); dashed line = FDR 0.05",
+          x = "slope_titre (pp / log2 titre unit)",
+          y = expression(-log[10]*"(FDR_screen)")
+        ) +
+        theme_classic(base_size = 12) +
+        theme(plot.title.position = "plot") +
+        coord_cartesian(clip = "off")
+
+      ggsave(file.path(clock_dir, "volcano_titre_hits_Bcells_ALLTP_FDRscreen.pdf"),
+             p_vol, width = 13, height = 8.5, device = cairo_pdf)
+      ggsave(file.path(clock_dir, "volcano_titre_hits_Bcells_ALLTP_FDRscreen.png"),
+             p_vol, width = 13, height = 8.5, dpi = 300)
+      message("SNIPPET 3: wrote volcano (FDR_screen) in ", clock_dir)
+    }
+  }
+}
+
+# ============================
+# Terminal-node frequency across rows (UNPRUNED master table; pooled) — POLAR (bullseye)
+# freq = n_rows(terminal_node) / total_rows
+# ============================
+if (file.exists(b_master_path)) {
+
+  pal_lineage <- c("Bcells" = "#7788DD")
+  lineage_levels <- names(pal_lineage)
+
+  D0 <- readr::read_csv(b_master_path, show_col_types = FALSE)
+
+  need_cols <- c("compartment","terminal_node","FDR_screen")
+  miss <- setdiff(need_cols, names(D0))
+  if (length(miss)) stop("Terminal-node block: missing columns: ", paste(miss, collapse = ", "))
+
+  D <- D0 %>%
+    dplyr::mutate(
+      compartment   = as.character(compartment),
+      terminal_node = stringr::str_squish(as.character(terminal_node)),
+      FDR_screen    = suppressWarnings(as.numeric(FDR_screen)),
+      lineage2      = "Bcells"
+    ) %>%
+    dplyr::filter(
+      compartment == "antigen_specific",
+      is.finite(FDR_screen), FDR_screen < 0.05,
+      !is.na(terminal_node), terminal_node != ""
+    )
+
+  if (nrow(D) == 0) stop("Terminal-node block: no rows after filtering.")
+
+  # Frequencies pooled across rows (denom = total rows)
+  denom <- nrow(D)
+  freq_tbl <- D %>%
+    dplyr::count(lineage2, terminal_node, name = "n") %>%
+    dplyr::mutate(denom_lineage2 = denom, prop = n / denom_lineage2)
+
+  # Write table
+  readr::write_csv(
+    freq_tbl %>% dplyr::arrange(desc(prop), terminal_node),
+    file.path(clock_dir, "terminalNode_freq_by_rowcount_MASTER_UNPRUNED.csv")
+  )
+
+  # Order nodes by prop
+  node_order <- freq_tbl %>%
+    dplyr::arrange(desc(prop), terminal_node) %>%
+    dplyr::pull(terminal_node)
+
+  # Prepare plot data (keep lineage2 structure so the plotting matches your original style)
+  plot_dat <- freq_tbl %>%
+    dplyr::mutate(
+      lineage2      = factor(lineage2, levels = lineage_levels),
+      terminal_node = factor(terminal_node, levels = node_order),
+      x_pos         = as.numeric(terminal_node)
+    )
+
+  # Bullseye rings (auto up to >= max(prop))
+  max_p <- max(plot_dat$prop, na.rm = TRUE)
+  ring_step <- 0.10
+  ring_breaks <- seq(ring_step, max(ceiling(max_p / ring_step) * ring_step, ring_step), by = ring_step)
+
+  p_polar <- ggplot(plot_dat) +
+    geom_col(
+      aes(x = x_pos, y = prop, fill = lineage2, group = interaction(terminal_node, lineage2)),
+      width     = 0.7,
+      color     = "black",
+      linewidth = 0.3,
+      alpha     = 0.80
+    ) +
+    coord_polar() +
+    scale_fill_manual(values = pal_lineage, drop = FALSE, name = "Lineage") +
+    scale_y_continuous(
+      limits = c(0, max(ring_breaks)),
+      breaks = ring_breaks,
+      labels = scales::percent_format(accuracy = 1),
+      minor_breaks = NULL,
+      expand = expansion(mult = c(0, 0))
+    ) +
+    scale_x_continuous(
+      breaks = seq_along(node_order),
+      labels = node_order,
+      expand = expansion(mult = c(0.02, 0.02))
+    ) +
+    labs(
+      title = "Flow TitreClock (B cells; pooled T1–T3):\nTerminal-node frequency (row-count)",
+      x = NULL, y = NULL
+    ) +
+    theme_bw() +
+    theme(
+      panel.grid.major.y = element_line(color = "grey80", linewidth = 0.7),
+      panel.grid.minor.y = element_blank(),
+      panel.grid.major.x = element_line(color = "grey90", linewidth = 0.4),
+      panel.grid.minor.x = element_blank(),
+      plot.title   = element_text(hjust = 0.5, size = 20, face = "bold"),
+      axis.text.x  = element_text(size = 16, face = "bold", margin = margin(t = 6)),
+      axis.text.y  = element_text(size = 12),
+      legend.title = element_text(size = 16, face = "bold"),
+      legend.text  = element_text(size = 14)
+    )
+
+  ggsave(file.path(clock_dir, "terminalNode_freq_polar_MASTER_UNPRUNED.pdf"),
+         plot = p_polar, width = 12, height = 10, device = cairo_pdf)
+  ggsave(file.path(clock_dir, "terminalNode_freq_polar_MASTER_UNPRUNED.png"),
+         plot = p_polar, width = 12, height = 10, dpi = 500)
+
+  message("Wrote terminal-node POLAR plot + table (unpruned master table) → ", clock_dir)
+}
+
+
+```

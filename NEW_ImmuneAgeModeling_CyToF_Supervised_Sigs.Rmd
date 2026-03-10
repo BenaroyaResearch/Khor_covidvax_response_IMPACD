@@ -1,0 +1,1658 @@
+---
+title: "Supervised Signatures ImmuneAge & Titre Clock"
+output: html_document
+date: "2025-12-16"
+---
+# Build pctParent feature x sample matrices for Unfiltered 6-cluster
+
+```{r Build pctParent feature x sample matrices for Unfiltered 6-cluster}
+# ============================
+# Build pctParent feature x sample matrices for:
+#   signature set: "Unfiltered, 6-cluster"
+#   timePoint: T1
+#   patientType: Control vs Down Syndrome
+# ============================
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(readr)
+  library(stringr)
+})
+
+in_file <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/supervised_signatures_MASTER_CLEANED.Rdata"
+out_dir <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM"
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# ----------------------------
+# Load into isolated env (cold-run safe)
+# ----------------------------
+e <- new.env(parent = emptyenv())
+load(in_file, envir = e)
+
+stopifnot(all(c(
+  "signatures_good","pctParent_good","design_good"
+) %in% ls(e)))
+
+signatures_good <- e$signatures_good
+pctParent_good  <- e$pctParent_good
+design_good     <- e$design_good
+
+# ----------------------------
+# Helpers
+# ----------------------------
+norm_sample_id <- function(x) {
+  x <- as.character(x)
+  x <- sub("\\.fcs_.*$", "", x, ignore.case = TRUE)
+  x <- sub("\\.fcs$", "", x, ignore.case = TRUE)
+  x
+}
+
+# Map patientType strings robustly (no assumptions about exact spelling)
+pt_norm <- function(x) {
+  x <- tolower(trimws(as.character(x)))
+  x
+}
+
+# ----------------------------
+# 1) Filter signatures to name == "Unfiltered, 6-cluster"
+# ----------------------------
+sig_name <- "Unfiltered, 6-cluster"
+
+sig_tbl <- signatures_good %>%
+  filter(name == sig_name) %>%
+  # drop any accidental NA subset rows
+  filter(!is.na(subset) & subset != "")
+
+stopifnot(nrow(sig_tbl) > 0)
+features <- unique(sig_tbl$subset)
+
+# ----------------------------
+# 2) Filter design to timePoint == T1 and non-controls
+# ----------------------------
+stopifnot(all(c("fcsName","timePoint","patientType") %in% names(design_good)))
+
+design_T1 <- design_good %>%
+  mutate(sample_id = norm_sample_id(fcsName)) %>%
+  filter(timePoint == "T1")
+
+stopifnot(nrow(design_T1) > 0)
+
+# Identify Control vs Down Syndrome samples
+# (patientType values vary; we match by normalized text)
+design_T1 <- design_T1 %>%
+  mutate(patientType_norm = pt_norm(patientType))
+
+control_ids <- design_T1 %>%
+  filter(patientType_norm %in% c("tc","control","controls")) %>%
+  pull(sample_id) %>% unique()
+
+ds_ids <- design_T1 %>%
+  filter(patientType_norm %in% c("ds","down syndrome","down_syndrome","downsyndrome")) %>%
+  pull(sample_id) %>% unique()
+
+# If your patientType uses different labels, fail loudly with what we saw
+if (length(control_ids) == 0 || length(ds_ids) == 0) {
+  stop(
+    "Could not resolve Control and/or Down Syndrome sample sets from design_good$patientType.\n",
+    "Unique patientType values at T1 were:\n",
+    paste(sort(unique(design_T1$patientType)), collapse = "\n")
+  )
+}
+
+# ----------------------------
+# 3) Slice pctParent_good by features (rows) and samples (cols)
+# ----------------------------
+stopifnot(!is.null(rownames(pctParent_good)))
+stopifnot(!is.null(colnames(pctParent_good)))
+
+# Keep only features that exist in pctParent_good
+features_in <- intersect(features, rownames(pctParent_good))
+if (length(features_in) == 0) {
+  stop("None of the requested features (subsets) were found as rownames in pctParent_good.")
+}
+
+# Keep only samples that exist in pctParent_good
+control_cols <- intersect(control_ids, colnames(pctParent_good))
+ds_cols      <- intersect(ds_ids,      colnames(pctParent_good))
+
+if (length(control_cols) == 0 || length(ds_cols) == 0) {
+  stop(
+    "No overlapping sample IDs between design_good and pctParent_good columns.\n",
+    "Example design sample_ids:\n",
+    paste(head(design_T1$sample_id, 10), collapse = ", "), "\n",
+    "Example pctParent_good columns:\n",
+    paste(head(colnames(pctParent_good), 10), collapse = ", ")
+  )
+}
+
+mat_control_T1 <- as.matrix(pctParent_good[features_in, control_cols, drop = FALSE])
+mat_ds_T1      <- as.matrix(pctParent_good[features_in, ds_cols,      drop = FALSE])
+
+# ----------------------------
+# 4) Export
+# ----------------------------
+# CSVs (feature x sample)
+write.csv(mat_control_T1, file = file.path(out_dir, "pctParent_Unfiltered_6_cluster_Control_T1.csv"))
+write.csv(mat_ds_T1,      file = file.path(out_dir, "pctParent_Unfiltered_6_cluster_DS_T1.csv"))
+
+# Also save as RDS for perfect fidelity
+saveRDS(mat_control_T1, file = file.path(out_dir, "pctParent_Unfiltered_6_cluster_Control_T1.rds"))
+saveRDS(mat_ds_T1,      file = file.path(out_dir, "pctParent_Unfiltered_6_cluster_DS_T1.rds"))
+
+# Write a small manifest for sanity
+manifest <- list(
+  signature_name = sig_name,
+  timePoint = "T1",
+  n_features_requested = length(features),
+  n_features_present_in_pctParent = length(features_in),
+  n_control_samples = ncol(mat_control_T1),
+  n_ds_samples = ncol(mat_ds_T1),
+  control_sample_ids = colnames(mat_control_T1),
+  ds_sample_ids = colnames(mat_ds_T1)
+)
+saveRDS(manifest, file = file.path(out_dir, "manifest_Unfiltered_6_cluster_T1.rds"))
+
+message("Wrote outputs to: ", out_dir)
+
+```
+
+
+
+## Control-anchored ImmuneAge pipeline using supervised-signature
+
+# prebuilt matrices (Unfiltered 6-cluster)
+
+```{r Control-anchored ImmuneAge pipeline using supervised-signature}
+# ============================================================
+# Control-anchored immune-age pipeline using supervised-signature
+# prebuilt matrices (Unfiltered 6-cluster only)
+# Writes outputs into: <cluster_dir>/Clock/<subfolders>
+# ============================================================
+
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(purrr)
+  library(ggplot2); library(scales); library(stringr)
+  library(ComplexHeatmap); library(circlize); library(grid)
+  library(patchwork); library(ggrepel)
+})
+
+# ---------------------------
+# A) Paths (edit only if needed)
+# ---------------------------
+base <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures"
+
+# 6-cluster ONLY
+cluster_dirs <- c(
+  file.path(base, "Unfiltered_6_cluster_STM")
+)
+
+cleaned_rdata <- "/Users/rgomez/Khor_covidvax_response_IMPACD/data/counts/supervised_signatures_MASTER_CLEANED.Rdata"
+
+# ---------------------------
+# B) Load design_good once
+# ---------------------------
+if (!file.exists(cleaned_rdata)) stop("Missing CLEANED Rdata: ", cleaned_rdata)
+e <- new.env(parent = emptyenv())
+load(cleaned_rdata, envir = e)
+
+if (!exists("design_good", envir = e, inherits = FALSE)) stop("design_good not found in CLEANED Rdata.")
+design_good <- get("design_good", envir = e)
+
+design_good <- design_good %>%
+  mutate(
+    sampleName  = as.character(sampleName),
+    patientType = as.character(patientType),
+    timePoint   = as.character(timePoint),
+    ageAtDraw   = suppressWarnings(as.numeric(ageAtDraw)),
+    sex         = as.character(sex)
+  )
+
+# normalize sex (keep your Male/Female output)
+normalize_sex <- function(x) {
+  v <- trimws(as.character(x))
+  v[v %in% c("M","m","male","Male","MALE")] <- "Male"
+  v[v %in% c("F","f","female","Female","FEMALE")] <- "Female"
+  v
+}
+design_good$sex <- normalize_sex(design_good$sex)
+
+# ---------------------------
+# C) Helpers to load matrices + write as feature-first CSV
+# ---------------------------
+read_pct_matrix <- function(rds_path, csv_path) {
+  if (file.exists(rds_path)) {
+    obj <- readRDS(rds_path)
+    if (is.data.frame(obj)) obj <- as.matrix(obj)
+    if (!is.matrix(obj)) stop("RDS did not contain matrix/data.frame: ", rds_path)
+    storage.mode(obj) <- "numeric"
+    return(obj)
+  }
+
+  if (!file.exists(csv_path)) stop("Missing both RDS and CSV:\n  - ", rds_path, "\n  - ", csv_path)
+
+  X <- read_csv(csv_path, show_col_types = FALSE)
+  feat_col <- names(X)[1]
+  feats <- X[[feat_col]]
+  X[[feat_col]] <- NULL
+  mat <- as.matrix(X)
+  rownames(mat) <- feats
+  storage.mode(mat) <- "numeric"
+  mat
+}
+
+write_feature_csv <- function(mat, path) {
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  write_csv(
+    tibble(feature = rownames(mat)) %>% bind_cols(as_tibble(mat, rownames = NULL)),
+    path
+  )
+}
+
+# filename sanitizer WITHOUT regex: fixed replacements only
+sanitize_filename <- function(x) {
+  s <- as.character(x)
+  # ordered from most common separators to annoying punctuation
+  repl_from <- c("::", "/", "\\", " ", "\t", ":", ";", ",", "(", ")", "[", "]", "{", "}", "+", "=", "%", "<", ">", "|", "?", "*", "\"", "'")
+  repl_to   <- rep("_", length(repl_from))
+  for (i in seq_along(repl_from)) {
+    s <- stringr::str_replace_all(s, stringr::fixed(repl_from[i]), repl_to[i])
+  }
+  # collapse repeated underscores (fixed loop, no regex)
+  for (k in 1:8) s <- stringr::str_replace_all(s, stringr::fixed("__"), "_")
+  s
+}
+
+# ---------------------------
+# D) Main runner for one cluster dir
+# ---------------------------
+run_one <- function(cluster_dir) {
+
+  if (!dir.exists(cluster_dir)) stop("Missing cluster dir: ", cluster_dir)
+
+  run_tag  <- basename(cluster_dir)          # "Unfiltered_6_cluster_STM"
+  core_tag <- sub("_STM$", "", run_tag)      # "Unfiltered_6_cluster"
+
+  message("\n==============================")
+  message("RUN: ", run_tag)
+  message("==============================")
+
+  clock_dir <- file.path(cluster_dir, "Clock")
+  dir.create(clock_dir, recursive = TRUE, showWarnings = FALSE)
+
+  # subfolders
+  dirs <- list(
+    qc         = file.path(clock_dir, "QC"),
+    heatmaps   = file.path(clock_dir, "Heatmaps"),
+    pca        = file.path(clock_dir, "PCA"),
+    subsets    = file.path(clock_dir, "SubsetPlots"),
+    loadings   = file.path(clock_dir, "PC1_Loadings"),
+    volcano    = file.path(clock_dir, "Volcano"),
+    miniclocks = file.path(clock_dir, "MiniClocks"),
+    handcheck  = file.path(clock_dir, "HandCheck")
+  )
+  lapply(dirs, dir.create, recursive = TRUE, showWarnings = FALSE)
+
+  # ---------------------------
+  # STEP 1: load prebuilt matrices
+  # ---------------------------
+  ctrl_rds <- file.path(cluster_dir, paste0("pctParent_", core_tag, "_Control_T1.rds"))
+  ctrl_csv <- file.path(cluster_dir, paste0("pctParent_", core_tag, "_Control_T1.csv"))
+  ds_rds   <- file.path(cluster_dir, paste0("pctParent_", core_tag, "_DS_T1.rds"))
+  ds_csv   <- file.path(cluster_dir, paste0("pctParent_", core_tag, "_DS_T1.csv"))
+
+  mat_ctrl <- read_pct_matrix(ctrl_rds, ctrl_csv)
+  mat_ds   <- read_pct_matrix(ds_rds,   ds_csv)
+
+  # align features intersection (safe + deterministic)
+  common_feats <- intersect(rownames(mat_ctrl), rownames(mat_ds))
+  if (length(common_feats) == 0) stop("No overlapping features between Control and DS matrices for: ", run_tag)
+
+  mat_ctrl <- mat_ctrl[common_feats, , drop = FALSE]
+  mat_ds   <- mat_ds[common_feats,   , drop = FALSE]
+  message("POST intersect dims: features=", nrow(mat_ctrl), " ; ctrl_samples=", ncol(mat_ctrl))
+
+  # design subset: T1 only
+  d_t1 <- design_good %>% filter(timePoint == "T1")
+
+  # ============================================================
+  # PI policy (Controls @ T1): retain only subsets correlated with age
+  # - Test ALL subsets in this cluster: Spearman(pctParent ~ Age) in Controls
+  # - Drop any subset that does NOT correlate
+  # - For retained subsets, if any TC samples are missing for that subset, drop those TC samples
+  # - Log EVERYTHING to QC/PI_missingness_policy_controls.csv
+  # ============================================================
+
+  alpha_corr <- 0.05
+
+  # Control design table (T1 controls only)
+  D_TC <- d_t1 %>%
+    filter(patientType == "Control") %>%
+    transmute(sampleName,
+              Age = suppressWarnings(as.numeric(ageAtDraw))) %>%
+    filter(is.finite(Age))
+
+  all_feats <- rownames(mat_ctrl)
+
+  policy_log <- tibble(
+    subset = character(),
+    n_TC_total = integer(),
+    n_TC_missing = integer(),
+    missing_TC_samples = character(),
+    n_used_for_cor = integer(),
+    spearman_rho = numeric(),
+    spearman_p = numeric(),
+    keep_by_corr = logical(),
+    action = character()
+  )
+
+  drop_features   <- character()
+  drop_TC_samples <- character()
+
+  message("PI-policy: testing ALL subsets for Spearman correlation with age in Controls (alpha=", alpha_corr, ")...")
+
+  for (feat in all_feats) {
+
+    v_all <- as.numeric(mat_ctrl[feat, , drop = TRUE])
+    names(v_all) <- colnames(mat_ctrl)
+
+    miss_samps <- names(v_all)[!is.finite(v_all)]
+    n_miss <- length(miss_samps)
+
+    df <- tibble(sampleName = names(v_all), pct = v_all) %>%
+      left_join(D_TC, by = "sampleName") %>%
+      filter(is.finite(Age), is.finite(pct))
+
+    rho <- NA_real_
+    p   <- NA_real_
+    if (nrow(df) >= 8) {
+      ct <- suppressWarnings(cor.test(df$pct, df$Age, method = "spearman", exact = FALSE))
+      rho <- unname(ct$estimate)
+      p   <- unname(ct$p.value)
+    }
+
+    keep_corr <- is.finite(p) && (p < alpha_corr)
+
+    if (!keep_corr) {
+      drop_features <- union(drop_features, feat)
+      action <- "DROP subset (not correlated with age in Controls)"
+    } else {
+      action <- if (n_miss > 0) "KEEP subset (correlated) ; DROP missing TC samples" else "KEEP subset (correlated)"
+      if (n_miss > 0) drop_TC_samples <- union(drop_TC_samples, miss_samps)
+    }
+
+    policy_log <- bind_rows(policy_log, tibble(
+      subset = feat,
+      n_TC_total = ncol(mat_ctrl),
+      n_TC_missing = n_miss,
+      missing_TC_samples = if (n_miss > 0) paste(miss_samps, collapse = " | ") else "",
+      n_used_for_cor = nrow(df),
+      spearman_rho = rho,
+      spearman_p = p,
+      keep_by_corr = keep_corr,
+      action = action
+    ))
+  }
+
+  write_csv(policy_log, file.path(dirs$qc, "PI_missingness_policy_controls.csv"))
+
+  if (length(drop_features) > 0) {
+    message("PI-policy: dropping ", length(drop_features), " subset(s) that do NOT correlate with age in Controls.")
+    keep_feats <- setdiff(rownames(mat_ctrl), drop_features)
+    mat_ctrl <- mat_ctrl[keep_feats, , drop = FALSE]
+    mat_ds   <- mat_ds[keep_feats,   , drop = FALSE]
+  }
+
+  if (length(drop_TC_samples) > 0) {
+    message("PI-policy: dropping ", length(drop_TC_samples),
+            " Control sample(s) with missing values in retained correlated subsets (PCA requirement).")
+    keep_ctrl <- setdiff(colnames(mat_ctrl), drop_TC_samples)
+    mat_ctrl <- mat_ctrl[, keep_ctrl, drop = FALSE]
+  }
+
+  message("PI-policy DONE: features=", nrow(mat_ctrl), " ; ctrl_samples=", ncol(mat_ctrl))
+  message("POST PI-policy dims: features=", nrow(mat_ctrl), " ; ctrl_samples=", ncol(mat_ctrl))
+
+  cat("Non-finite in mat_ctrl (post-policy):", sum(!is.finite(mat_ctrl)), "\n")
+  cat("n_ctrl_samples_used:", ncol(mat_ctrl), "\n")
+  cat("n_features_used    :", nrow(mat_ctrl), "\n")
+
+  # sample-name sanity against design_good
+  ctrl_samples <- colnames(mat_ctrl)
+  ds_samples   <- colnames(mat_ds)
+
+  miss_ctrl <- setdiff(ctrl_samples, d_t1$sampleName)
+  miss_ds   <- setdiff(ds_samples,   d_t1$sampleName)
+  if (length(miss_ctrl) > 0) message("Warning: ", length(miss_ctrl), " Control sample(s) not found in design_good T1.")
+  if (length(miss_ds)   > 0) message("Warning: ", length(miss_ds),   " DS sample(s) not found in design_good T1.")
+
+  saveRDS(
+    list(run_tag = run_tag, core_tag = core_tag,
+         mat_ctrl = mat_ctrl, mat_ds = mat_ds,
+         design_t1 = d_t1),
+    file = file.path(clock_dir, "STEP1_cache.rds")
+  )
+
+  write_feature_csv(mat_ctrl, file.path(dirs$qc, "raw_ctrl_matrix.csv"))
+  write_feature_csv(mat_ds,   file.path(dirs$qc, "raw_ds_matrix.csv"))
+  write_csv(tibble(sampleName = ctrl_samples), file.path(dirs$qc, "samples_ctrl.csv"))
+  write_csv(tibble(sampleName = ds_samples),   file.path(dirs$qc, "samples_ds.csv"))
+
+  message("STEP 1 done: loaded prebuilt matrices -> ", clock_dir)
+
+  # ---------------------------
+  # STEP 2: control-anchored z-scaling + QC + heatmaps
+  # ---------------------------
+  mu_ctrl <- apply(mat_ctrl, 1, function(x) mean(x, na.rm = TRUE))
+  sd_ctrl <- apply(mat_ctrl, 1, function(x) sd(x,   na.rm = TRUE))
+
+  keep <- which(is.finite(sd_ctrl) & sd_ctrl > 0)
+  if (length(keep) < nrow(mat_ctrl)) {
+    dropped <- setdiff(rownames(mat_ctrl), rownames(mat_ctrl)[keep])
+    message("Dropping ", length(dropped), " feature(s) with sd=0/NA in Controls.")
+    mat_ctrl <- mat_ctrl[keep, , drop = FALSE]
+    mat_ds   <- mat_ds[keep,   , drop = FALSE]
+    mu_ctrl  <- mu_ctrl[keep]
+    sd_ctrl  <- sd_ctrl[keep]
+  }
+  message("POST SD-filter dims: features=", nrow(mat_ctrl), " ; ctrl_samples=", ncol(mat_ctrl))
+
+  z_ctrl <- sweep(sweep(mat_ctrl, 1, mu_ctrl, `-`), 1, sd_ctrl, `/`)
+  z_ds   <- sweep(sweep(mat_ds,   1, mu_ctrl, `-`), 1, sd_ctrl, `/`)
+
+  if (any(!is.finite(z_ctrl))) stop("z_ctrl still has non-finite values after PI-policy. Check QC/PI_missingness_policy_controls.csv")
+  if (any(!is.finite(z_ds)))   stop("z_ds still has non-finite values after PI-policy.")
+
+  if (anyNA(z_ds)) {
+    n_na <- sum(is.na(z_ds))
+    message("Imputing ", n_na, " NA(s) in DS z-matrix to 0 (control mean).")
+    z_ds[is.na(z_ds)] <- 0
+  }
+
+  write_csv(tibble(feature = names(mu_ctrl), mu_ctrl = mu_ctrl, sd_ctrl = sd_ctrl),
+            file.path(dirs$qc, "control_means_sds.csv"))
+  write_feature_csv(z_ctrl, file.path(dirs$qc, "z_ctrl.csv"))
+  write_feature_csv(z_ds,   file.path(dirs$qc, "z_ds.csv"))
+
+  col_fun <- colorRamp2(c(-2, 0, 2), c("#2166AC", "#FFFFFF", "#B2182B"))
+
+  ht_ctrl <- Heatmap(
+    z_ctrl, name = "z", col = col_fun,
+    show_row_names = TRUE, show_column_names = FALSE,
+    row_names_side = "left", row_dend_side = "left",
+    row_names_gp = gpar(fontsize = 9),
+    column_title = paste0("Controls @ T1 (", run_tag, " ; z-scored by control μ,σ)"),
+    heatmap_legend_param = list(title = "z", at = c(-2,0,2), legend_direction = "horizontal")
+  )
+
+  pdf(file.path(dirs$heatmaps, "heatmap_z_ctrl.pdf"), width = 9, height = 10)
+  draw(ht_ctrl, heatmap_legend_side = "bottom", annotation_legend_side = "bottom")
+  dev.off()
+
+  png(file.path(dirs$heatmaps, "heatmap_z_ctrl.png"), width = 1200, height = 1300, res = 150)
+  draw(ht_ctrl, heatmap_legend_side = "bottom", annotation_legend_side = "bottom")
+  dev.off()
+
+  if (ncol(z_ds) > 0) {
+    ht_ds <- Heatmap(
+      z_ds, name = "z", col = col_fun,
+      show_row_names = TRUE, show_column_names = FALSE,
+      row_names_side = "left", row_dend_side = "left",
+      row_names_gp = gpar(fontsize = 9),
+      column_title = paste0("Down Syndrome @ T1 (", run_tag, " ; z-scored by control μ,σ)"),
+      heatmap_legend_param = list(title = "z", at = c(-2,0,2), legend_direction = "horizontal")
+    )
+
+    pdf(file.path(dirs$heatmaps, "heatmap_z_ds.pdf"), width = 9, height = 10)
+    draw(ht_ds, heatmap_legend_side = "bottom", annotation_legend_side = "bottom")
+    dev.off()
+
+    png(file.path(dirs$heatmaps, "heatmap_z_ds.png"), width = 1200, height = 1300, res = 150)
+    draw(ht_ds, heatmap_legend_side = "bottom", annotation_legend_side = "bottom")
+    dev.off()
+  }
+
+  saveRDS(
+    list(z_ctrl = z_ctrl, z_ds = z_ds, mu_ctrl = mu_ctrl, sd_ctrl = sd_ctrl,
+         design_t1 = d_t1, run_tag = run_tag, core_tag = core_tag),
+    file = file.path(clock_dir, "STEP2_cache.rds")
+  )
+
+  message("STEP 2 done: z-matrices + heatmaps -> ", dirs$heatmaps)
+
+  # ---------------------------
+  # STEP 3: PCA on controls; project DS; clock; DiffAge tables + plots
+  # Model: Age ~ PC1 + sex  (Controls)
+  # + single overall line (sex-marginalized) + SAME CI band on TC and DS panels
+  # ---------------------------
+
+  pal_group <- c(TC = "#0533ff", DS = "#ff2600")
+
+  # PCA on controls
+  X_ctrl   <- t(z_ctrl)
+  pca_ctrl <- prcomp(X_ctrl, center = FALSE, scale. = FALSE)
+  pc_ctrl  <- pca_ctrl$x
+
+  # project DS
+  pc_ds <- if (ncol(z_ds) > 0) predict(pca_ctrl, newdata = t(z_ds)) else
+    matrix(numeric(), nrow = 0, ncol = ncol(pc_ctrl),
+           dimnames = list(character(), colnames(pc_ctrl)))
+
+  # explained variance
+  expl_var <- tibble(
+    PC = paste0("PC", seq_along(pca_ctrl$sdev)),
+    sdev = pca_ctrl$sdev,
+    var_explained = (pca_ctrl$sdev^2) / sum(pca_ctrl$sdev^2),
+    cum_var = cumsum(var_explained)
+  )
+  write_csv(expl_var, file.path(dirs$pca, "pca_explained_variance.csv"))
+
+  p_scree <- ggplot(expl_var, aes(x = seq_along(PC), y = var_explained)) +
+    geom_col(fill = "#606dbc", width = 0.7) +
+    geom_line(aes(y = cum_var), color = "grey30") +
+    geom_point(aes(y = cum_var), color = "grey30", size = 1.6) +
+    scale_x_continuous(breaks = scales::pretty_breaks()) +
+    scale_y_continuous(labels = percent_format(accuracy = 1)) +
+    labs(
+      x = "PC", y = "Variance explained",
+      title = paste0("PCA scree (Controls @ T1) — ", run_tag)
+    ) +
+    theme_classic(base_size = 13)
+
+  ggsave(file.path(dirs$pca, "pca_scree.pdf"), p_scree, width = 6, height = 4.5, device = cairo_pdf)
+  ggsave(file.path(dirs$pca, "pca_scree.png"), p_scree, width = 6, height = 4.5, dpi = 300)
+
+  # save loadings + scores
+  write_csv(as_tibble(pca_ctrl$rotation, rownames = "feature"),
+            file.path(dirs$pca, "pca_loadings_rotation.csv"))
+  write_csv(as_tibble(pc_ctrl, rownames = "sampleName"),
+            file.path(dirs$pca, "pc_scores_controls.csv"))
+  if (nrow(pc_ds) > 0) {
+    write_csv(as_tibble(pc_ds, rownames = "sampleName"),
+              file.path(dirs$pca, "pc_scores_ds.csv"))
+  }
+
+  # metadata (Age + sex) from design_good, aligned to samples used
+  meta_ctrl <- d_t1 %>%
+    filter(patientType == "Control", sampleName %in% colnames(z_ctrl)) %>%
+    transmute(
+      sampleName,
+      Age = suppressWarnings(as.numeric(ageAtDraw)),
+      sex = normalize_sex(sex)
+    ) %>%
+    filter(is.finite(Age), sex %in% c("Female","Male")) %>%
+    mutate(sex = factor(sex, levels = c("Female","Male")))
+
+  meta_ds <- d_t1 %>%
+    filter(patientType == "Down Syndrome", sampleName %in% colnames(z_ds)) %>%
+    transmute(
+      sampleName,
+      Age = suppressWarnings(as.numeric(ageAtDraw)),
+      sex = normalize_sex(sex)
+    ) %>%
+    filter(is.finite(Age), sex %in% c("Female","Male")) %>%
+    mutate(sex = factor(sex, levels = levels(meta_ctrl$sex)))
+
+  df_ctrl <- tibble(
+    sampleName = rownames(pc_ctrl),
+    PC1        = pc_ctrl[, "PC1", drop = TRUE]
+  ) %>%
+    left_join(meta_ctrl, by = "sampleName")
+
+  df_ds <- tibble(
+    sampleName = rownames(pc_ds),
+    PC1        = if (nrow(pc_ds) > 0) pc_ds[, "PC1", drop = TRUE] else numeric()
+  ) %>%
+    left_join(meta_ds, by = "sampleName")
+
+  # shared axes
+  xlim_shared <- range(c(df_ctrl$PC1, df_ds$PC1), na.rm = TRUE)
+  ylim_shared <- range(c(df_ctrl$Age, df_ds$Age), na.rm = TRUE)
+
+  # fit clock on controls: Age ~ PC1 + sex
+  df_ctrl_fit <- df_ctrl %>% filter(is.finite(Age), is.finite(PC1), !is.na(sex))
+  clock_fit <- lm(Age ~ PC1 + sex, data = df_ctrl_fit)
+
+  # predictions (require sex present)
+  df_ctrl <- df_ctrl %>%
+    filter(!is.na(sex), is.finite(Age), is.finite(PC1)) %>%
+    mutate(ControlAge = as.numeric(predict(clock_fit, newdata = cur_data())),
+           DiffAge    = ControlAge - Age)
+
+  df_ds <- df_ds %>%
+    filter(!is.na(sex), is.finite(Age), is.finite(PC1)) %>%
+    mutate(ControlAge = as.numeric(predict(clock_fit, newdata = cur_data())),
+           DiffAge    = ControlAge - Age)
+
+  capture.output(print(summary(clock_fit)),
+                 file = file.path(dirs$pca, "clock_fit_summary.txt"))
+  write_csv(df_ctrl, file.path(dirs$pca, "controls_PC1_Age_ControlAge_DiffAge.csv"))
+  write_csv(df_ds,   file.path(dirs$pca, "ds_PC1_Age_ControlAge_DiffAge.csv"))
+
+  r2_ctrl <- round(summary(clock_fit)$r.squared, 2)
+
+  # ---- single overall line from sex-adjusted model + 95% CI band ----
+  co <- coef(clock_fit)
+
+  b0   <- unname(co["(Intercept)"])
+  bPC1 <- unname(co["PC1"])
+
+  sex_term <- "sexMale"
+  bMale <- if (sex_term %in% names(co)) unname(co[sex_term]) else 0
+
+  p_male <- mean(df_ctrl$sex == "Male", na.rm = TRUE)
+
+  intercept_overall <- b0 + bMale * p_male
+  slope_overall     <- bPC1
+
+  # CI band for mean prediction of the sex-marginalized line:
+  # y = (Intercept) + PC1*beta_PC1 + p_male*beta_sexMale
+  Vb <- vcov(clock_fit)
+  df_res <- df.residual(clock_fit)
+  tcrit <- qt(0.975, df = df_res)
+
+  pc_grid <- seq(xlim_shared[1], xlim_shared[2], length.out = 200)
+  # xvec = [1, PC1, p_male] in coefficient space
+  # coefficient order in vcov should match names(co)
+  # build x in the same order
+  coef_names <- names(co)
+
+  make_xvec <- function(pc1_val) {
+    x <- rep(0, length(coef_names))
+    names(x) <- coef_names
+    if ("(Intercept)" %in% coef_names) x["(Intercept)"] <- 1
+    if ("PC1" %in% coef_names)         x["PC1"] <- pc1_val
+    if (sex_term %in% coef_names)      x[sex_term] <- p_male
+    x
+  }
+
+  fit_vec <- numeric(length(pc_grid))
+  se_vec  <- numeric(length(pc_grid))
+
+  for (i in seq_along(pc_grid)) {
+    x <- make_xvec(pc_grid[i])
+    fit_vec[i] <- sum(x * co[names(x)])
+    se_vec[i]  <- sqrt(as.numeric(t(x) %*% Vb[names(x), names(x), drop = FALSE] %*% x))
+  }
+
+  df_ci <- tibble(
+    PC1 = pc_grid,
+    fit = fit_vec,
+    lwr = fit_vec - tcrit * se_vec,
+    upr = fit_vec + tcrit * se_vec
+  )
+
+  # ============================================================
+  # 09 ENERO 2026 PLOTTING AESTHETICS
+  # ============================================================
+  base_size <- 8
+  axis_lw   <- 0.125
+  smooth_lw <- 0.25
+
+  corr_geom_point <- function(pt_size, group_label) {
+    geom_point(
+      shape = 16,
+      size  = pt_size,
+      color = pal_group[group_label]
+    )
+  }
+
+  corr_theme <- theme_classic(base_size = base_size) +
+    theme(
+      axis.line  = element_line(linewidth = axis_lw, color = "black"),
+      axis.ticks = element_line(linewidth = axis_lw, color = "black"),
+      plot.title.position = "plot"
+    )
+
+  # ---- TC scatter: points + SAME CI ribbon + overall line ----
+  p_tc <- ggplot(df_ctrl, aes(x = PC1, y = Age)) +
+    geom_ribbon(
+      data = df_ci,
+      aes(x = PC1, ymin = lwr, ymax = upr),
+      inherit.aes = FALSE,
+      fill = "grey75",
+      alpha = 0.35
+    ) +
+    corr_geom_point(pt_size = 6, group_label = "TC") +
+    geom_abline(
+      intercept = intercept_overall,
+      slope     = slope_overall,
+      color     = "black",
+      linewidth = smooth_lw
+    ) +
+    annotate(
+      "text",
+      x = -Inf, y = Inf, label = paste0("R^2 = ", r2_ctrl),
+      hjust = 0, vjust = 1, size = 3
+    ) +
+    coord_cartesian(xlim = xlim_shared, ylim = ylim_shared) +
+    labs(
+      title = paste0("Controls (TC): Age vs PC1 — ", run_tag),
+      x = "PC1", y = "Age (years)"
+    ) +
+    corr_theme
+
+  # ---- DS scatter: points + SAME CI ribbon + overall line ----
+  p_ds <- ggplot(df_ds, aes(x = PC1, y = Age)) +
+    geom_ribbon(
+      data = df_ci,
+      aes(x = PC1, ymin = lwr, ymax = upr),
+      inherit.aes = FALSE,
+      fill = "grey75",
+      alpha = 0.35
+    ) +
+    corr_geom_point(pt_size = 6, group_label = "DS") +
+    geom_abline(
+      intercept = intercept_overall,
+      slope     = slope_overall,
+      color     = "black",
+      linewidth = smooth_lw
+    ) +
+    coord_cartesian(xlim = xlim_shared, ylim = ylim_shared) +
+    labs(
+      title = paste0("Down Syndrome (DS): Age vs PC1 (projected) — ", run_tag),
+      x = "PC1", y = "Age (years)"
+    ) +
+    corr_theme
+
+  # ---- Boxplot aesthetics (DiffAge) ----
+  df_box <- bind_rows(
+    df_ctrl %>% transmute(Group = "TC", DiffAge),
+    df_ds   %>% transmute(Group = "DS", DiffAge)
+  ) %>%
+    mutate(Group = factor(Group, levels = c("TC","DS")))
+
+  pval  <- tryCatch(wilcox.test(DiffAge ~ Group, data = df_box)$p.value, error = function(e) NA_real_)
+  p_lab <- if (is.na(pval)) "p = NA" else paste0("p = ", formatC(pval, format = "g", digits = 2))
+
+  med_TC    <- median(df_ctrl$DiffAge, na.rm = TRUE)
+  med_DS    <- median(df_ds$DiffAge,   na.rm = TRUE)
+  delta_med <- med_DS - med_TC
+  delta_lab <- paste0(sprintf("%+.1f", delta_med), " years (DS \u2212 TC)")
+
+  box_w    <- 0.50
+  inset    <- 0.04
+  jitter_w <- (box_w / 2) - inset
+
+  set.seed(1)
+
+  p_box <- ggplot(df_box, aes(x = Group, y = DiffAge)) +
+    geom_point(
+      aes(color = Group),
+      shape = 16,
+      size  = 6,
+      alpha = 1,
+      position = position_jitter(width = jitter_w, height = 0)
+    ) +
+    geom_boxplot(
+      aes(group = Group),
+      color = "black",
+      fill  = NA,
+      outlier.shape = NA,
+      width = box_w,
+      linewidth = 0.55
+    ) +
+    scale_color_manual(values = pal_group) +
+    geom_hline(yintercept = 0, linetype = 2, colour = "grey40") +
+    theme_bw() +
+    theme(
+      panel.grid = element_blank(),
+      legend.position = "none",
+      plot.title.position = "plot",
+      axis.line = element_line(linewidth = 0.125, color = "black"),
+      panel.border = element_rect(linewidth = 0.125, color = "black", fill = NA),
+      axis.ticks = element_line(linewidth = 0.125, color = "black"),
+      plot.margin = margin(t = 14, r = 8, b = 8, l = 8)
+    ) +
+    labs(
+      title = paste0("Immune age \u2013 chronological age (DiffAge) — ", run_tag),
+      x = NULL,
+      y = "DiffAge (years)"
+    )
+
+  yrng   <- range(df_box$DiffAge, na.rm = TRUE)
+  y_line <- yrng[2] + 0.10 * diff(yrng)
+  y_text <- y_line + 0.04 * diff(yrng)
+
+  x_min2 <- 1 + inset
+  x_max2 <- 2 - inset
+  x_mid  <- (x_min2 + x_max2) / 2
+
+  p_box <- p_box +
+    geom_segment(
+      aes(x = x_min2, xend = x_max2, y = y_line, yend = y_line),
+      inherit.aes = FALSE,
+      linewidth = 0.45,
+      color = "black"
+    ) +
+    geom_text(
+      aes(x = x_mid, y = y_text, label = p_lab),
+      inherit.aes = FALSE,
+      size = 4.2,
+      color = "black"
+    ) +
+    geom_text(
+      aes(x = x_mid, y = y_line - 0.06 * diff(yrng), label = delta_lab),
+      inherit.aes = FALSE,
+      size = 3,
+      color = "black"
+    ) +
+    coord_cartesian(ylim = c(yrng[1], y_text + 0.03 * diff(yrng)))
+
+  ggsave(file.path(dirs$pca, "panel_TC_PC1_vs_Age.pdf"), p_tc, width = 5.5, height = 4.5, device = cairo_pdf)
+  ggsave(file.path(dirs$pca, "panel_DS_PC1_vs_Age.pdf"), p_ds, width = 5.5, height = 4.5, device = cairo_pdf)
+  ggsave(file.path(dirs$pca, "panel_DiffAge_boxplot.pdf"), p_box, width = 5.0, height = 4.8, device = cairo_pdf)
+
+  ggsave(file.path(dirs$pca, "panel_TC_PC1_vs_Age.png"), p_tc, width = 5.5, height = 4.5, dpi = 300)
+  ggsave(file.path(dirs$pca, "panel_DS_PC1_vs_Age.png"), p_ds, width = 5.5, height = 4.5, dpi = 300)
+  ggsave(file.path(dirs$pca, "panel_DiffAge_boxplot.png"), p_box, width = 5.0, height = 4.8, dpi = 300)
+
+  message("STEP 3 done: PCA + clock + DiffAge -> ", dirs$pca)
+
+  # ---------------------------
+  # Per-subset z vs Age plots (TC + DS) + Spearman stats + table
+  # Keep your stats behavior; nudge visuals toward the reference.
+  # ---------------------------
+  dir.create(dirs$subsets, showWarnings = FALSE)
+
+  age_tbl <- d_t1 %>%
+    filter(sampleName %in% c(colnames(z_ctrl), colnames(z_ds))) %>%
+    transmute(
+      sampleName,
+      Age = suppressWarnings(as.numeric(ageAtDraw)),
+      patientType = as.character(patientType)
+    ) %>%
+    filter(is.finite(Age))
+
+  spearman_safe <- function(x, y) {
+    ok <- is.finite(x) & is.finite(y)
+    if (sum(ok) < 8) return(list(n = sum(ok), rho = NA_real_, p = NA_real_))
+    ct <- suppressWarnings(cor.test(x[ok], y[ok], method = "spearman", exact = FALSE))
+    list(n = sum(ok), rho = unname(ct$estimate), p = unname(ct$p.value))
+  }
+
+  subset_stats <- list()
+
+  plot_one_subset <- function(feat) {
+
+    d_tc <- tibble(sampleName = colnames(z_ctrl),
+                   z = as.numeric(z_ctrl[feat, ])) %>%
+      left_join(age_tbl, by = "sampleName") %>%
+      filter(patientType == "Control") %>%
+      mutate(Group = "TC")
+
+    d_ds <- tibble(sampleName = colnames(z_ds),
+                   z = as.numeric(z_ds[feat, ])) %>%
+      left_join(age_tbl, by = "sampleName") %>%
+      filter(patientType == "Down Syndrome") %>%
+      mutate(Group = "DS")
+
+    d <- bind_rows(d_tc, d_ds) %>% filter(is.finite(z), is.finite(Age))
+
+    s_tc <- spearman_safe(d_tc$z, d_tc$Age)
+    s_ds <- spearman_safe(d_ds$z, d_ds$Age)
+
+    subset_stats[[feat]] <<- tibble(
+      subset = feat,
+      n_TC = s_tc$n, rho_TC = s_tc$rho, p_TC = s_tc$p,
+      n_DS = s_ds$n, rho_DS = s_ds$rho, p_DS = s_ds$p
+    )
+
+    bits <- strsplit(feat, "/", fixed = TRUE)[[1]]
+    label <- if (length(bits) < 2) feat else paste0(paste(bits[-length(bits)], collapse="/"), "::", tail(bits,1))
+    label <- stringr::str_wrap(label, width = 38)
+
+    ann <- paste0(
+      "TC: \u03c1=", sprintf("%.2f", s_tc$rho), ", p=", format.pval(s_tc$p, digits = 2), "\n",
+      "DS: \u03c1=", sprintf("%.2f", s_ds$rho), ", p=", format.pval(s_ds$p, digits = 2)
+    )
+
+    ggplot(d, aes(x = Age, y = z, color = Group)) +
+      geom_point(alpha = 0.9, size = 2.2) +
+      geom_smooth(method = "lm", se = TRUE, linewidth = 0.7) +
+      scale_color_manual(values = pal_group) +
+      annotate("text", x = -Inf, y = Inf, label = ann, hjust = -0.05, vjust = 1.05, size = 3.0) +
+      labs(title = label, x = "Age (years)", y = "z-score (control-anchored)") +
+      theme_classic(base_size = 11) +
+      theme(
+        legend.position = "none",
+        plot.title = element_text(size = 10, hjust = 0, lineheight = 0.95),
+        plot.margin = margin(t = 6, r = 6, b = 6, l = 6)
+      )
+  }
+
+  feats <- rownames(z_ctrl)
+  plots <- vector("list", length(feats))
+  names(plots) <- feats
+
+  for (i in seq_along(feats)) {
+    feat <- feats[i]
+    p <- plot_one_subset(feat)
+    plots[[i]] <- p
+
+    fn <- sanitize_filename(feat)
+    ggsave(file.path(dirs$subsets, paste0("subset_", fn, ".pdf")),
+           p, width = 4.6, height = 3.6, device = cairo_pdf)
+    ggsave(file.path(dirs$subsets, paste0("subset_", fn, ".png")),
+           p, width = 4.6, height = 3.6, dpi = 300)
+  }
+
+  stats_df <- bind_rows(subset_stats)
+  write_csv(stats_df, file.path(dirs$subsets, "subset_age_spearman_stats_TC_DS.csv"))
+
+  master <- wrap_plots(plots, ncol = 2) +
+    plot_annotation(
+      title = paste0("Per-subset behavior: z-score vs Age (TC & DS) — ", run_tag),
+      theme = theme(plot.title = element_text(size = 12))
+    )
+
+  ggsave(file.path(dirs$subsets, "ALL_subsets_small_multiples.pdf"),
+         master, width = 12, height = 8, device = cairo_pdf)
+  ggsave(file.path(dirs$subsets, "ALL_subsets_small_multiples.png"),
+         master, width = 12, height = 8, dpi = 300)
+
+  message("Subset plots + stats table written to: ", dirs$subsets)
+
+  # ---------------------------
+  # PC1 loadings plot (lineage mapping if found)
+  # ---------------------------
+  loadings_fp <- file.path(dirs$pca, "pca_loadings_rotation.csv")
+
+  mapping_candidates <- c(
+    file.path(clock_dir, "lineageMappingTable.csv"),
+    file.path(cluster_dir, "lineageMappingTable.csv"),
+    file.path(dirname(cluster_dir), "lineageMappingTable.csv"),
+    file.path("/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered", "lineageMappingTable.csv"),
+    file.path("/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF", "lineageMappingTable.csv")
+  )
+  mapping_fp <- mapping_candidates[file.exists(mapping_candidates)][1]
+
+  L <- read_csv(loadings_fp, show_col_types = FALSE)
+  if (!"feature" %in% names(L)) stop("Loadings file missing 'feature' column: ", loadings_fp)
+  if (!"PC1" %in% names(L)) stop("Loadings file missing 'PC1' column: ", loadings_fp)
+
+  DF <- L %>%
+    mutate(feature = str_squish(feature)) %>%
+    transmute(feature, loading = PC1) %>%
+    mutate(abs_loading = abs(loading)) %>%
+    arrange(desc(abs_loading)) %>%
+    mutate(feature_f = factor(feature, levels = rev(feature)))
+
+  if (!is.na(mapping_fp)) {
+    M <- read_csv(mapping_fp, show_col_types = FALSE)
+    if (!all(c("subset","lineage") %in% names(M))) stop("Mapping file must have subset,lineage: ", mapping_fp)
+    M <- M %>% mutate(subset = str_squish(subset), lineage = str_squish(lineage))
+
+    DF <- DF %>% left_join(M %>% rename(feature = subset), by = "feature")
+
+    unmapped <- DF %>% filter(is.na(lineage)) %>% pull(feature)
+    if (length(unmapped) > 0) {
+      message("Warning: lineage mapping missing for ", length(unmapped), " feature(s).")
+    }
+
+    DF <- DF %>%
+      mutate(lineage = factor(lineage, levels = c("Bcells","Plasmablasts","CD8Teff","CD4Teff","NKT")))
+
+    pal_lineage <- c(
+      "Bcells"        = "#332288",
+      "Plasmablasts"  = "#117733",
+      "CD8Teff"       = "#88CCEE",
+      "CD4Teff"       = "#DDCC77",
+      "NKT"           = "#CC6677"
+    )
+
+    p_load <- ggplot(DF, aes(x = loading, y = feature_f, fill = lineage)) +
+      geom_col(width = 0.7, color = "grey30") +
+      geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+      scale_fill_manual(values = pal_lineage, drop = FALSE, name = "Lineage") +
+      labs(
+        title = paste0("PC1 loadings (Controls PCA) — ", run_tag),
+        subtitle = paste0("Lineage mapping: ", basename(mapping_fp)),
+        x = "PC1 loading (signed)", y = NULL
+      ) +
+      theme_classic(base_size = 12) +
+      theme(plot.title.position = "plot",
+            axis.text.y = element_text(size = 8),
+            legend.position = "right")
+  } else {
+    message("No lineageMappingTable.csv found; plotting PC1 loadings without lineage fill.")
+    p_load <- ggplot(DF, aes(x = loading, y = feature_f)) +
+      geom_col(width = 0.7, color = "grey30") +
+      geom_vline(xintercept = 0, linetype = 2, color = "grey50") +
+      labs(
+        title = paste0("PC1 loadings (Controls PCA) — ", run_tag),
+        subtitle = "No lineage mapping found",
+        x = "PC1 loading (signed)", y = NULL
+      ) +
+      theme_classic(base_size = 12) +
+      theme(plot.title.position = "plot",
+            axis.text.y = element_text(size = 8))
+  }
+
+  ggsave(file.path(dirs$loadings, "pc1_loadings.pdf"), p_load, width = 8.5, height = 7.5, device = cairo_pdf)
+  ggsave(file.path(dirs$loadings, "pc1_loadings.png"), p_load, width = 8.5, height = 7.5, dpi = 300)
+
+  message("PC1 loadings plot done -> ", dirs$loadings)
+
+  # ---------------------------
+  # Volcano (within-run age association in CONTROLS)
+  # Uses raw pctParent in Controls: pct ~ Age ; BH-FDR
+  # Aesthetics matched to your reference (wide, strong repel), threshold at FDR=0.05
+  # ---------------------------
+  ctrl_age <- d_t1 %>%
+    filter(patientType == "Control", sampleName %in% colnames(mat_ctrl)) %>%
+    select(sampleName, Age = ageAtDraw) %>%
+    filter(is.finite(Age))
+
+  calc_one <- function(feat) {
+    y <- as.numeric(mat_ctrl[feat, ctrl_age$sampleName])
+    df <- tibble(Age = ctrl_age$Age, pct = y) %>% filter(is.finite(pct), is.finite(Age))
+    if (nrow(df) < 8) return(tibble(feature = feat, slope_age = NA_real_, p_val = NA_real_))
+    fit <- tryCatch(lm(pct ~ Age, data = df), error = function(e) NULL)
+    if (is.null(fit)) return(tibble(feature = feat, slope_age = NA_real_, p_val = NA_real_))
+    co <- coef(summary(fit))
+    tibble(
+      feature  = feat,
+      slope_age = unname(co["Age","Estimate"]),
+      p_val     = unname(co["Age","Pr(>|t|)"])
+    )
+  }
+
+  V <- map_dfr(rownames(mat_ctrl), calc_one) %>%
+    mutate(
+      FDR = p.adjust(p_val, method = "BH"),
+      neglogFDR = -log10(pmax(FDR, 1e-300)),
+      Direction = if_else(slope_age >= 0, "\u2191 with age", "\u2193 with age")
+    )
+
+  write_csv(V, file.path(dirs$volcano, "volcano_ageAssoc_controls_pctParent.csv"))
+
+  pal_dir <- c("\u2191 with age" = "#1b9e77", "\u2193 with age" = "#d95f02")
+
+  y_top <- max(V$neglogFDR, na.rm = TRUE) + 0.1
+
+  p_vol <- ggplot(V, aes(x = slope_age, y = neglogFDR)) +
+    geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey65") +
+    geom_point(aes(color = Direction), size = 2.6, alpha = 0.95, show.legend = TRUE) +
+    scale_color_manual(values = pal_dir, name = NULL) +
+    scale_y_continuous(limits = c(0, y_top), expand = expansion(mult = c(0, 0.01))) +
+    labs(
+      title = paste0("Volcano: Controls age association (pctParent) — ", run_tag),
+      subtitle = "x = slope (pct points/year) from pct ~ Age in controls; y = \u2212log10(BH-FDR); dashed line = 0.05",
+      x = "slope_age (pp / year)",
+      y = expression(-log[10]*"(BH-FDR)")
+    ) +
+    theme_classic(base_size = 12) +
+    theme(
+      plot.title.position = "plot",
+      legend.position = "right",
+      plot.margin = margin(t = 10, r = 140, b = 10, l = 140)
+    ) +
+    ggrepel::geom_text_repel(
+      aes(label = feature, color = Direction),
+      direction = "both",
+      nudge_x = 0,
+      nudge_y = 0,
+      size = 3.2,
+      box.padding = 0.18,
+      point.padding = 0.20,
+      min.segment.length = 0,
+      segment.size = 0.25,
+      segment.color = "grey55",
+      segment.alpha = 0.7,
+      force = 2,
+      force_pull = 1,
+      max.overlaps = Inf,
+      max.iter = 200000,
+      max.time = 10,
+      show.legend = FALSE
+    ) +
+    coord_cartesian(clip = "off")
+
+  ggsave(file.path(dirs$volcano, "volcano_controls_ageAssoc_FDR.pdf"),
+         p_vol, width = 13, height = 8.5, device = cairo_pdf)
+  ggsave(file.path(dirs$volcano, "volcano_controls_ageAssoc_FDR.png"),
+         p_vol, width = 13, height = 8.5, dpi = 300)
+
+  message("Volcano done -> ", dirs$volcano)
+
+  # ---------------------------
+  # Mini-clocks (per-feature): controls fit Age ~ z + sex; predict; DiffAge_j DS vs TC
+  # ---------------------------
+  Zc_long <- tibble(feature = rownames(z_ctrl)) %>%
+    bind_cols(as_tibble(z_ctrl, rownames = NULL)) %>%
+    rename(subset = feature) %>%
+    pivot_longer(-subset, names_to = "sampleName", values_to = "z")
+
+  Zd_long <- tibble(feature = rownames(z_ds)) %>%
+    bind_cols(as_tibble(z_ds, rownames = NULL)) %>%
+    rename(subset = feature) %>%
+    pivot_longer(-subset, names_to = "sampleName", values_to = "z")
+
+  D_ctrl <- d_t1 %>%
+    filter(timePoint == "T1", patientType == "Control", sampleName %in% colnames(z_ctrl)) %>%
+    transmute(sampleName, Age = ageAtDraw, sex = normalize_sex(sex), Group = "TC") %>%
+    filter(is.finite(Age), sex %in% c("Male","Female")) %>%
+    mutate(sex = factor(sex, levels = c("Female","Male")))
+
+  D_ds <- d_t1 %>%
+    filter(timePoint == "T1", patientType == "Down Syndrome", sampleName %in% colnames(z_ds)) %>%
+    transmute(sampleName, Age = ageAtDraw, sex = normalize_sex(sex), Group = "DS") %>%
+    filter(is.finite(Age), sex %in% c("Male","Female")) %>%
+    mutate(sex = factor(sex, levels = levels(D_ctrl$sex)))
+
+  subs <- intersect(unique(Zc_long$subset), unique(Zd_long$subset))
+
+  fit_one <- function(sub) {
+    dc <- Zc_long %>% filter(subset == sub) %>%
+      left_join(D_ctrl, by = "sampleName") %>%
+      filter(is.finite(z), is.finite(Age), !is.na(sex))
+
+    if (nrow(dc) < 10) return(NULL)
+
+    fit <- tryCatch(lm(Age ~ z + sex, data = dc), error = function(e) NULL)
+    if (is.null(fit)) return(NULL)
+
+    dc_out <- dc %>%
+      mutate(ControlAge_j = as.numeric(predict(fit, newdata = dc)),
+             DiffAge_j = ControlAge_j - Age) %>%
+      transmute(subset = sub, sampleName, Group, DiffAge_j)
+
+    dd <- Zd_long %>% filter(subset == sub) %>%
+      left_join(D_ds, by = "sampleName") %>%
+      filter(is.finite(z), is.finite(Age), !is.na(sex))
+
+    if (nrow(dd) > 0) {
+      dd$sex <- factor(dd$sex, levels = levels(dc$sex))
+      dd_out <- dd %>%
+        mutate(ControlAge_j = as.numeric(predict(fit, newdata = dd)),
+               DiffAge_j = ControlAge_j - Age) %>%
+        transmute(subset = sub, sampleName, Group, DiffAge_j)
+      bind_rows(dc_out, dd_out)
+    } else {
+      dc_out
+    }
+  }
+
+  per_sample <- map(subs, fit_one) %>% bind_rows()
+  if (nrow(per_sample) == 0) stop("No mini-clocks could be fit for: ", run_tag)
+
+  summ <- per_sample %>%
+    group_by(subset) %>%
+    summarise(
+      n_TC = sum(Group == "TC"),
+      n_DS = sum(Group == "DS"),
+      med_TC = median(DiffAge_j[Group == "TC"], na.rm = TRUE),
+      med_DS = median(DiffAge_j[Group == "DS"], na.rm = TRUE),
+      delta = med_DS - med_TC,
+      p_val = tryCatch(wilcox.test(DiffAge_j ~ Group)$p.value, error = function(e) NA_real_),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      FDR = p.adjust(p_val, method = "BH"),
+      neglogP = -log10(pmax(p_val, 1e-300)),
+      neglogFDR = -log10(pmax(FDR, 1e-300)),
+      Direction = if_else(delta >= 0, "DS older (\u0394>0)", "DS younger (\u0394<0)")
+    )
+
+  write_csv(summ, file.path(dirs$miniclocks, "miniclock_DiffAge_by_subset.csv"))
+  write_csv(per_sample, file.path(dirs$miniclocks, "miniclock_per_sample_DiffAge_j.csv"))
+
+  pal_mini <- c("DS older (\u0394>0)" = "#1b9e77", "DS younger (\u0394<0)" = "#d95f02")
+
+  # match your reference volcano styling knobs
+  label_size_pt   <- 4.5
+  repel_box_pad   <- 0.55
+  repel_point_pad <- 0.30
+  repel_force     <- 2.2
+  repel_pull      <- 0.6
+  seg_size        <- 0.25
+
+  volcano_theme <- theme_classic(base_size = 12) +
+    theme(
+      plot.title.position = "plot",
+      plot.margin = margin(t = 10, r = 35, b = 10, l = 10)
+    )
+
+  p_mini_fdr <- ggplot(summ, aes(x = delta, y = neglogFDR, color = Direction)) +
+    geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey65") +
+    geom_point(size = 2.8, alpha = 0.95) +
+    ggrepel::geom_text_repel(
+      aes(label = subset),
+      size = label_size_pt,
+      max.overlaps = Inf,
+      show.legend = FALSE,
+      box.padding = repel_box_pad,
+      point.padding = repel_point_pad,
+      force = repel_force,
+      force_pull = repel_pull,
+      min.segment.length = 0,
+      segment.size = seg_size,
+      seed = 1
+    ) +
+    scale_color_manual(values = pal_mini, name = NULL) +
+    labs(
+      title = paste0("Mini-clock volcano: \u0394 median DiffAge (DS \u2212 TC) — ", run_tag),
+      subtitle = "Controls fit Age ~ z_subset + sex; DiffAge_subset = predicted(ControlAge_subset) \u2212 chronological",
+      x = expression(Delta*" median DiffAge (DS \u2212 TC) [years]"),
+      y = expression(-log[10]*"(FDR)")
+    ) +
+    volcano_theme +
+    coord_cartesian(clip = "off")
+
+  ggsave(file.path(dirs$miniclocks, "volcano_miniclock_DSvsTC_FDR.pdf"),
+         p_mini_fdr, width = 13, height = 8.5, device = cairo_pdf)
+  ggsave(file.path(dirs$miniclocks, "volcano_miniclock_DSvsTC_FDR.png"),
+         p_mini_fdr, width = 13, height = 8.5, dpi = 300)
+
+  message("Mini-clocks done -> ", dirs$miniclocks)
+
+  # ---------------------------
+  # Hand-check table
+  # ---------------------------
+  pred_tab <- per_sample %>%
+    left_join(bind_rows(D_ctrl, D_ds), by = c("sampleName","Group")) %>%
+    arrange(subset, Group, sampleName)
+
+  write_csv(pred_tab, file.path(dirs$handcheck, "per_subject_predictions.csv"))
+
+  message("Hand-check tables done -> ", dirs$handcheck)
+  message("DONE: ", run_tag, " -> ", clock_dir)
+
+  invisible(TRUE)
+}
+
+# ---------------------------
+# E) Run (6-cluster only)
+# ---------------------------
+walk(cluster_dirs, run_one)
+
+message("\nAll runs complete.")
+
+
+```
+
+## DiffAge Volcano Plots: 2025 + 2022 combined 20 enero 2026
+
+```{r Combined 2022 + 2025 mini-clock DiffAge volcano plots, echo=FALSE}
+suppressPackageStartupMessages({
+  library(readr); library(dplyr); library(tidyr); library(purrr)
+  library(ggplot2); library(ggrepel); library(scales); library(stringr)
+})
+
+# ============================================================
+# Figure 1 — Combined 2022 + 2025 mini-clock DiffAge volcano plots
+# - 2 PDFs:
+#   (1) ALL subsets (both models) with labels for FDR<0.05
+#   (2) SIG-ONLY subsets (FDR<0.05) with all labels
+# - PDF only
+# - All outputs appended with _figure_1
+# ============================================================
+
+# ---------------------------
+# 0) OUTPUT DIR (Figure 1)
+# ---------------------------
+out_dir <- "/Users/rgomez/Library/CloudStorage/Box-Box/2023 KhorLab DS COVIDvax response/RG Analysis/Plots/Jan_2026/Figure_1/ImmuneAge_2022_2025_combine_DiffAge_Volcano_Plot"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+tag <- "_figure_1"
+
+# ---------------------------
+# 1) INPUTS: 2025 UNFILTERED mini-clock inputs
+# ---------------------------
+base_unf  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/Clock_0.75_unfiltered"
+z_ctrl_fp <- file.path(base_unf, "z_ctrl.csv")      # Controls z (features x samples)
+z_ds_fp   <- file.path(base_unf, "z_ds.csv")        # DS z (features x samples)
+cache2_fp <- file.path(base_unf, "STEP2_cache.rds") # has src_cache (designs)
+
+# ---------------------------
+# 2) INPUTS: 2022 mini-clock per-sample table (precomputed)
+# ---------------------------
+mini2022_per_sample_fp <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/Clock/MiniClocks/miniclock_per_sample_DiffAge_j.csv"
+mini2022_by_subset_fp  <- "/Users/rgomez/Khor_covidvax_response_IMPACD/results_RG_2025_05/Age/CyTOF/supervised_signatures/Unfiltered_6_cluster_STM/Clock/MiniClocks/miniclock_DiffAge_by_subset.csv"
+
+# ---------------------------
+# 3) A tiny helper: lighten a hex color by mixing with white
+#    factor in [0,1]: 0 = unchanged, 1 = white
+# ---------------------------
+lighten_hex <- function(hex, factor = 0.35) {
+  stopifnot(is.character(hex), length(hex) == 1)
+  stopifnot(is.numeric(factor), factor >= 0, factor <= 1)
+
+  rgb0 <- grDevices::col2rgb(hex) / 255
+  rgb1 <- rgb0 + (1 - rgb0) * factor
+  grDevices::rgb(rgb1[1], rgb1[2], rgb1[3])
+}
+
+# ============================================================
+# PART A — Build 2025 mini-clock summary (UNFILTERED)
+# ============================================================
+
+if (!file.exists(z_ctrl_fp)) stop("Missing: ", z_ctrl_fp)
+if (!file.exists(z_ds_fp))   stop("Missing: ", z_ds_fp)
+if (!file.exists(cache2_fp)) stop("Missing: ", cache2_fp)
+
+Zc <- read_csv(z_ctrl_fp, show_col_types = FALSE) %>% rename(subset = feature)
+Zd <- read_csv(z_ds_fp,   show_col_types = FALSE) %>% rename(subset = feature)
+
+cache2 <- readRDS(cache2_fp)
+if (!"src_cache" %in% names(cache2)) stop("STEP2_cache.rds is missing 'src_cache'")
+src_cache <- cache2$src_cache
+
+# utility: design for a set of samples (add group label) — T1 only
+get_design_for <- function(samples, group) {
+  bind_rows(lapply(names(src_cache), function(sf) {
+    if (!"design" %in% names(src_cache[[sf]])) return(NULL)
+
+    src_cache[[sf]]$design %>%
+      filter(sampleName %in% samples, timePoint == "T1") %>%
+      transmute(sampleName,
+                Age = suppressWarnings(as.numeric(ageAtDraw)),
+                sex = as.factor(sex),
+                Group = group)
+  })) %>% distinct(sampleName, .keep_all = TRUE)
+}
+
+ctrl_samples <- setdiff(names(Zc), "subset")
+ds_samples   <- setdiff(names(Zd), "subset")
+
+Zc_long <- Zc %>% pivot_longer(-subset, names_to = "sampleName", values_to = "z")
+Zd_long <- Zd %>% pivot_longer(-subset, names_to = "sampleName", values_to = "z")
+
+D_ctrl <- get_design_for(ctrl_samples, "TC") %>% filter(is.finite(Age), !is.na(sex))
+D_ds   <- get_design_for(ds_samples,   "DS") %>% filter(is.finite(Age), !is.na(sex))
+
+Zc_long <- Zc_long %>% semi_join(D_ctrl, by = "sampleName")
+Zd_long <- Zd_long %>% semi_join(D_ds,   by = "sampleName")
+
+subs <- intersect(unique(Zc_long$subset), unique(Zd_long$subset))
+
+fit_one_2025 <- function(sub) {
+  dc <- Zc_long %>%
+    filter(subset == sub) %>%
+    left_join(D_ctrl, by = "sampleName") %>%
+    filter(is.finite(z), is.finite(Age))
+
+  # minimal guards
+  if (nrow(dc) < 10) return(NULL)
+
+  fit <- tryCatch(lm(Age ~ z + sex, data = dc), error = function(e) NULL)
+  if (is.null(fit)) return(NULL)
+
+  dd_ctrl <- dc %>%
+    mutate(ControlAge_j = as.numeric(predict(fit, newdata = dc)),
+           DiffAge_j    = ControlAge_j - Age) %>%
+    transmute(subset = sub, sampleName, Group, DiffAge_j)
+
+  dd_ds <- Zd_long %>%
+    filter(subset == sub) %>%
+    left_join(D_ds, by = "sampleName") %>%
+    filter(is.finite(z), is.finite(Age)) %>%
+    mutate(ControlAge_j = as.numeric(predict(fit, newdata = cur_data())),
+           DiffAge_j    = ControlAge_j - Age) %>%
+    transmute(subset = sub, sampleName, Group, DiffAge_j)
+
+  bind_rows(dd_ctrl, dd_ds)
+}
+
+per_sample_2025 <- map(subs, fit_one_2025) %>% bind_rows()
+if (nrow(per_sample_2025) == 0) stop("No 2025 mini-clocks could be fit with available Controls.")
+
+summ_2025 <- per_sample_2025 %>%
+  group_by(subset) %>%
+  summarise(
+    n_TC   = sum(Group == "TC"),
+    n_DS   = sum(Group == "DS"),
+    med_TC = median(DiffAge_j[Group == "TC"], na.rm = TRUE),
+    med_DS = median(DiffAge_j[Group == "DS"], na.rm = TRUE),
+    delta  = med_DS - med_TC,
+    p_val  = tryCatch(wilcox.test(DiffAge_j ~ Group)$p.value, error = function(e) NA_real_),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    FDR       = p.adjust(p_val, method = "BH"),
+    neglogFDR = -log10(pmax(FDR, 1e-300))
+  )
+
+# write 2025 outputs into Figure 1 folder
+write_csv(per_sample_2025, file.path(out_dir, paste0("miniclock_per_sample_DiffAge_j_2025", tag, ".csv")))
+write_csv(summ_2025,       file.path(out_dir, paste0("miniclock_DiffAge_by_subset_2025", tag, ".csv")))
+
+# ============================================================
+# PART B — Load 2022 per-sample and re-summarize identically
+# ============================================================
+
+if (!file.exists(mini2022_per_sample_fp)) stop("Missing 2022 per-sample table: ", mini2022_per_sample_fp)
+
+per_sample_2022 <- read_csv(mini2022_per_sample_fp, show_col_types = FALSE)
+
+req_cols <- c("subset", "sampleName", "Group", "DiffAge_j")
+miss_cols <- setdiff(req_cols, names(per_sample_2022))
+if (length(miss_cols) > 0) stop("2022 per-sample table missing column(s): ", paste(miss_cols, collapse = ", "))
+
+# clean Group tokens just in case (keeps behavior stable)
+per_sample_2022 <- per_sample_2022 %>%
+  mutate(
+    Group = as.character(Group),
+    Group = if_else(Group %in% c("Control","TC"), "TC", Group),
+    Group = if_else(Group %in% c("Down Syndrome","DS"), "DS", Group)
+  )
+
+summ_2022 <- per_sample_2022 %>%
+  group_by(subset) %>%
+  summarise(
+    n_TC   = sum(Group == "TC"),
+    n_DS   = sum(Group == "DS"),
+    med_TC = median(DiffAge_j[Group == "TC"], na.rm = TRUE),
+    med_DS = median(DiffAge_j[Group == "DS"], na.rm = TRUE),
+    delta  = med_DS - med_TC,
+    p_val  = tryCatch(wilcox.test(DiffAge_j ~ Group)$p.value, error = function(e) NA_real_),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    FDR       = p.adjust(p_val, method = "BH"),
+    neglogFDR = -log10(pmax(FDR, 1e-300))
+  )
+
+# write 2022 outputs into Figure 1 folder
+write_csv(per_sample_2022, file.path(out_dir, paste0("miniclock_per_sample_DiffAge_j_2022", tag, ".csv")))
+write_csv(summ_2022,       file.path(out_dir, paste0("miniclock_DiffAge_by_subset_2022", tag, ".csv")))
+
+# (Optional) also copy the original 2022 by-subset table you mentioned, for provenance
+if (file.exists(mini2022_by_subset_fp)) {
+  file.copy(mini2022_by_subset_fp,
+            file.path(out_dir, paste0("miniclock_DiffAge_by_subset_2022_ORIGINAL_from_pipeline", tag, ".csv")),
+            overwrite = TRUE)
+}
+
+# ============================================================
+# PART C — Combine for plotting
+# ============================================================
+
+prep_for_plot <- function(summ_tbl, year_label) {
+  summ_tbl %>%
+    mutate(
+      ModelYear = year_label,
+      DirectionBase = if_else(delta >= 0, "DS older", "DS younger"),
+      DirectionYear = paste0(DirectionBase, ": ", ModelYear)
+    )
+}
+
+plot_tbl <- bind_rows(
+  prep_for_plot(summ_2025, "2025"),
+  prep_for_plot(summ_2022, "2022")
+) %>%
+  filter(is.finite(delta), is.finite(neglogFDR), is.finite(FDR)) %>%
+  mutate(
+    DirectionYear = factor(
+      DirectionYear,
+      levels = c("DS older: 2025", "DS younger: 2025",
+                 "DS older: 2022", "DS younger: 2022")
+    )
+  )
+
+write_csv(plot_tbl, file.path(out_dir, paste0("miniclock_2022_2025_combined_for_volcano", tag, ".csv")))
+
+# ============================================================
+# PART D — Volcano aesthetics (match your Figure 2 style)
+# ============================================================
+
+# Base hues (2025)
+# green_2025  <- "#1b9e77"
+# orange_2025 <- "#d95f02"
+# 
+# # Lighter versions (2022)
+# green_2022  <- lighten_hex(green_2025,  factor = 0.40)
+# orange_2022 <- lighten_hex(orange_2025, factor = 0.40)
+# 
+# pal_dir_year <- c(
+#   "DS older: 2025"  = green_2025,
+#   "DS younger: 2025"= orange_2025,
+#   "DS older: 2022"  = green_2022,
+#   "DS younger: 2022"= orange_2022
+# )
+
+# Base hues (2025)
+green_2025  <- "#1b9e77"
+orange_2025 <- "#d95f02"
+
+# 2022: near-black green (high contrast vs 2025)
+green_2022  <- "#001a0d"   # almost black, still green-tinted
+orange_2022 <- orange_2025 # unchanged unless you want a darker orange too
+
+
+pal_dir_year <- c(
+  "DS older: 2025"   = green_2025,
+  "DS younger: 2025" = orange_2025,
+  "DS older: 2022"   = green_2022,
+  "DS younger: 2022" = orange_2022
+)
+
+
+# label/repel knobs (your “house” values)
+# label_size_pt   <- 5.2
+# repel_box_pad   <- 0.70
+# repel_point_pad <- 0.35
+# repel_force     <- 3.5
+# repel_pull      <- 0.4
+# seg_size        <- 0.25
+
+# ---- label/repel knobs (ALL subsets plot) ----
+# label_size_pt   <- 4.6   # tiny bit smaller (was 5.2)
+# repel_box_pad   <- 0.95  # more whitespace around labels
+# repel_point_pad <- 0.55  # push labels farther from points
+# repel_force     <- 8.0   # stronger repel
+# repel_pull      <- 0.15  # less pull-back toward point
+# seg_size        <- 0.22  # slightly thinner segments
+# repel_max_time  <- 5     # seconds allowed for repel optimization
+# repel_max_iter  <- 20000 # more iterations to resolve collisions
+
+# ---- label/repel knobs (ALL subsets plot) ----
+label_size_pt   <- 4.0   # tiny bit smaller (was 5.2)
+repel_box_pad   <- 0.95  # more whitespace around labels
+repel_point_pad <- 0.6  # push labels farther from points
+repel_force     <- 9.0   # stronger repel
+repel_pull      <- 0.15  # less pull-back toward point
+seg_size        <- 0.22  # slightly thinner segments
+repel_max_time  <- 25    # seconds allowed for repel optimization
+repel_max_iter  <- 20000 # more iterations to resolve collisions
+base_theme <- theme_classic(base_size = 12) +
+  theme(
+    plot.title.position = "plot"
+  )
+
+make_volcano <- function(df_plot, df_label, title_text, subtitle_text) {
+  ggplot(df_plot, aes(x = delta, y = neglogFDR, color = DirectionYear)) +
+    geom_hline(yintercept = -log10(0.05), linetype = 3, color = "grey70") +
+    geom_vline(xintercept = 0, linetype = 2, color = "grey65") +
+    geom_point(size = 2.8, alpha = 0.95) +
+    ggrepel::geom_text_repel(
+  data = df_label,
+  aes(label = subset),
+  size = label_size_pt,
+  max.overlaps = Inf,
+  show.legend = FALSE,
+  box.padding = repel_box_pad,
+  point.padding = repel_point_pad,
+  force = repel_force,
+  force_pull = repel_pull,
+  min.segment.length = 0,
+  segment.size = seg_size,
+  max.time = repel_max_time,
+  max.iter = repel_max_iter,
+  seed = 1
+)+
+  # ggrepel::geom_text_repel(
+    #   data = df_label,
+    #   aes(label = subset),
+    #   size = label_size_pt,
+    #   max.overlaps = Inf,
+    #   show.legend = FALSE,
+    #   box.padding = repel_box_pad,
+    #   point.padding = repel_point_pad,
+    #   force = repel_force,
+    #   force_pull = repel_pull,
+    #   min.segment.length = 0,
+    #   segment.size = seg_size,
+    #   seed = 1
+    # ) +
+    scale_color_manual(values = pal_dir_year, name = NULL, na.translate = FALSE, drop = TRUE) +
+    labs(
+      title = title_text,
+      subtitle = subtitle_text,
+      x = expression(Delta*" median DiffAge (DS − TC) [years]"),
+      y = expression(-log[10]*"(BH-FDR)")
+    ) +
+    base_theme +
+    coord_cartesian(clip = "off")
+}
+
+subtitle_common <- "Controls fit Age ~ z_subset + sex; DiffAge_j = predicted(ControlAge_subset) − chronological age; volcano uses BH-FDR from Wilcoxon(DS vs TC) per subset"
+
+# ---------------------------
+# Plot 1: ALL subsets (label only FDR<0.05 within each model)
+# ---------------------------
+#label_tbl_all <- plot_tbl %>% filter(is.finite(FDR) & FDR < 0.05)
+label_tbl_all <- plot_tbl %>% filter(is.finite(FDR))
+
+p_all <- make_volcano(
+  df_plot  = plot_tbl,
+  df_label = label_tbl_all,
+  title_text = "Figure 1: Mini-clock DiffAge volcano (2022 + 2025 overlay) — ALL subsets",
+  subtitle_text = subtitle_common
+)
+
+# ---------------------------
+# Plot 2: SIG ONLY subsets (FDR<0.05)
+# ---------------------------
+plot_tbl_sig <- plot_tbl %>% filter(is.finite(FDR) & FDR < 0.05)
+label_tbl_sig <- plot_tbl_sig
+
+p_sig <- make_volcano(
+  df_plot  = plot_tbl_sig,
+  df_label = label_tbl_sig,
+  title_text = "Figure 1: Mini-clock DiffAge volcano (2022 + 2025 overlay) — SIG ONLY (BH-FDR < 0.05)",
+  subtitle_text = subtitle_common
+)
+
+# ============================================================
+# PART E — Export (PDF only)
+# ============================================================
+
+ggsave(
+  filename = file.path(out_dir, paste0("volcano_miniclock_DiffAge_DSvsTC_FDR_ALL_subsets_2022_2025_overlay", tag, ".pdf")),
+  plot = p_all, width = 13, height = 8.5, device = cairo_pdf
+)
+
+ggsave(
+  filename = file.path(out_dir, paste0("volcano_miniclock_DiffAge_DSvsTC_FDR_SIG_ONLY_2022_2025_overlay", tag, ".pdf")),
+  plot = p_sig, width = 13, height = 8.5, device = cairo_pdf
+)
+
+message("DONE. Wrote Figure 1 tables + 2 volcano PDFs to: ", out_dir)
+
+```
+
+
